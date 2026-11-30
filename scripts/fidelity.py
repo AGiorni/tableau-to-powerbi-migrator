@@ -223,7 +223,15 @@ def _score_corpus(root: Path, out_root: Path, chat, live, names: list[str], rend
         evidence = out_root / "local" / folder.name
         project_dir = evidence / "project"
         # First pass only, validators on, the packaged extract as data (corpus.first_pass_context).
-        result = migrate(book, project_dir, corpus.first_pass_context(chat, live))
+        try:
+            result = migrate(book, project_dir, corpus.first_pass_context(chat, live))
+        except Exception as exc:  # noqa: BLE001 - a crash is the worst finding, not the end of the run
+            crash = corpus.record_crash(evidence, exc)
+            report[folder.name] = {"crash": crash}
+            errors += 1
+            kinds["crash"] += 1
+            print(f"  {folder.name[:28]:28} CRASHED: {crash['error'][:150]}")
+            continue
         corpus.assert_first_pass_only(result)
         workbook = parse_workbook(load_workbook(book))
         expected = derive_expectations(workbook, book.name)

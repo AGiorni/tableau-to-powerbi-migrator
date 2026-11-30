@@ -27,11 +27,34 @@ def render_semantic_model(model: PBIModel) -> dict[str, str]:
         "database.tmdl": _render_database(model),
         "model.tmdl": _render_model(model),
     }
+    used: set[str] = set()
     for table in model.tables:
-        files[f"tables/{table.name}.tmdl"] = _render_table(table)
+        files[f"tables/{table_file_name(table.name, used)}.tmdl"] = _render_table(table)
     if model.relationships:
         files["relationships.tmdl"] = _render_relationships(model.relationships)
     return files
+
+
+_RESERVED_FILE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def table_file_name(name: str, used: set[str]) -> str:
+    """A file name (without ``.tmdl``) for table ``name`` that Windows accepts, unique in ``used``
+    (case-insensitively), which it's added to.
+
+    The file name doesn't name the table: TMDL reads that from the ``table`` line inside, so any
+    file name loads. Table names come from Tableau, where ``|``, ``:``, ``?`` and the like are
+    allowed ("Sales Data Extract | Tableau Accelerators"); written as is, they fail the write.
+    """
+
+    stem = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in name).rstrip(" .") or "table"
+    if stem.split(".")[0].upper() in _RESERVED_FILE_NAMES:
+        stem = f"_{stem}"
+    candidate, n = stem, 2
+    while candidate.casefold() in used:
+        candidate, n = f"{stem} ({n})", n + 1
+    used.add(candidate.casefold())
+    return candidate
 
 
 def _render_database(model: PBIModel) -> str:

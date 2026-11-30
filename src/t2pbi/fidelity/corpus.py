@@ -4,6 +4,7 @@
 ``<out>/local/<name>/``::
 
     project/            the migrated .pbip (first pass only: never refined)
+    crash.json          only if the migration raised: the error and its traceback (nothing else)
     report.json         the migration report's issues
     errors.json         ERROR issues still in the project (MigrationResult.errors)
     validate.json       the validators' findings: PBIR (with the offending file), TMDL, references
@@ -155,6 +156,18 @@ async def render_evidence(folder: Path, pbip_path: Path, project: Project) -> tu
     _dump(folder / "desktop.json", status)
     _dump(folder / "data_facts.json", [asdict(f) for f in facts])
     return status, facts, captures
+
+
+def record_crash(folder: Path, exc: BaseException) -> dict:
+    """Write ``crash.json`` for a migration that raised (the worst outcome: no project at all)."""
+
+    import traceback
+
+    folder.mkdir(parents=True, exist_ok=True)
+    crash = {"error": f"{type(exc).__name__}: {exc}",
+             "traceback": "".join(traceback.format_exception(exc))[-6000:]}
+    _dump(folder / "crash.json", crash)
+    return crash
 
 
 def _issue(issue) -> dict:

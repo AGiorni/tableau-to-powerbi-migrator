@@ -13,6 +13,7 @@ from pathlib import Path
 
 _MEASURE_LINE = re.compile(r"^\tmeasure (?:'((?:[^']|'')+)'|(\S+)) =(.*)$")
 _COLUMN_LINE = re.compile(r"^\tcolumn (?:'((?:[^']|'')+)'|(\S+))\s*$")
+_TABLE_LINE = re.compile(r"^table (?:'((?:[^']|'')+)'|(\S+))\s*$")
 
 
 @dataclass
@@ -65,15 +66,27 @@ def read_project(project_dir: str | Path) -> Project:
     )
 
 
+def _table_name(tmdl: Path, lines: list[str]) -> str:
+    """The table a .tmdl file declares (``table 'Sales | 2024'``): the file name needn't be it,
+    since names with characters Windows forbids are written under a cleaned file name."""
+
+    for line in lines:
+        match = _TABLE_LINE.match(line)
+        if match:
+            return (match.group(1) or "").replace("''", "'") or match.group(2)
+    return tmdl.stem
+
+
 def _read_columns(tables_dir: Path) -> dict[str, list[str]]:
     columns: dict[str, list[str]] = {}
     for tmdl in sorted(tables_dir.glob("*.tmdl")):
         names = []
-        for line in tmdl.read_text(encoding="utf-8").splitlines():
+        lines = tmdl.read_text(encoding="utf-8").splitlines()
+        for line in lines:
             match = _COLUMN_LINE.match(line)
             if match:
                 names.append((match.group(1) or "").replace("''", "'") or match.group(2))
-        columns[tmdl.stem] = names
+        columns[_table_name(tmdl, lines)] = names
     return columns
 
 
@@ -156,7 +169,7 @@ def _read_measures(tables_dir: Path) -> dict[str, tuple[str, str]]:
     measures: dict[str, tuple[str, str]] = {}
     for tmdl in sorted(tables_dir.glob("*.tmdl")):
         lines = tmdl.read_text(encoding="utf-8").splitlines()
-        table = tmdl.stem
+        table = _table_name(tmdl, lines)
         for i, line in enumerate(lines):
             match = _MEASURE_LINE.match(line)
             if not match:

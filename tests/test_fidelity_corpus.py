@@ -58,6 +58,15 @@ def test_evidence_folder_layout(tmp_path):
     assert len(by_sheet) == len(expected.sheets)
 
 
+def test_a_crash_is_recorded(tmp_path):
+    try:
+        raise OSError("[Errno 22] Invalid argument: 'tables/A | B.tmdl'")
+    except OSError as exc:
+        crash = corpus.record_crash(tmp_path / "wb", exc)
+    saved = json.loads((tmp_path / "wb" / "crash.json").read_text(encoding="utf-8"))
+    assert saved == crash and crash["error"].startswith("OSError") and "Traceback" in crash["traceback"]
+
+
 def test_a_project_desktop_cannot_open_is_recorded_not_raised(tmp_path, monkeypatch):
     from t2pbi.desktop import bridge, session
 

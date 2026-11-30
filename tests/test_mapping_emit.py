@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from t2pbi.emit.tmdl_writer import render_semantic_model
+import pytest
+
+from t2pbi.emit.pbip_assembler import assemble_pbip
+from t2pbi.emit.tmdl_writer import render_semantic_model, table_file_name
 from t2pbi.fidelity.project import read_project
 from t2pbi.ir.powerbi_ir import PBIDataType, PBIMeasure, PBIModel, PBITable, SummarizeBy
 from t2pbi.mapping.model_mapper import UNTRANSLATED_DAX
+from t2pbi.validate.tmdl_cli import definition_dir, run_tmdl_validation
 
 
 def test_map_model_structure(superstore_twb, mapped):
@@ -77,3 +81,29 @@ def test_multiline_measure_keeps_its_properties(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     assert read_project(tmp_path).measures["Doubled"] == ("T", "VAR s = 1 RETURN s * 2")
+
+
+def test_table_file_names_are_valid_on_windows():
+    used: set[str] = set()
+    assert table_file_name("Sales Data Extract | Tableau Accelerators", used) == "Sales Data Extract _ Tableau Accelerators"
+    assert table_file_name("Sales Data Extract ? Tableau Accelerators", used) == "Sales Data Extract _ Tableau Accelerators (2)"
+    assert table_file_name("Orders", used) == "Orders"
+    assert table_file_name("orders", used) == "orders (2)"  # Windows file names ignore case
+    assert table_file_name("CON", used) == "_CON"
+    assert table_file_name("Totals.", used) == "Totals"
+    assert table_file_name("Orders", set()) == "Orders"  # nothing to clean: the name as is
+
+
+@pytest.mark.external("tmdl-validate")
+def test_table_named_with_forbidden_file_characters_writes_and_loads(tmp_path):
+    # Regression (spend_analytics, a Tableau Public workbook): a table named
+    # "Sales Data Extract | Tableau Accelerators" crashed the write, since its file was named after it.
+    name = "Sales Data Extract | Tableau Accelerators"
+    model = PBIModel(name="M", tables=[PBITable(name=name, measures=[PBIMeasure(name="One", expression="1")])])
+
+    pbip = assemble_pbip(model, tmp_path)
+
+    result = run_tmdl_validation(definition_dir(pbip))
+    assert result is not None and result.get("result") == "succeeded", result
+    # The table keeps its name: it comes from the `table` line, not the file name.
+    assert read_project(tmp_path).measures["One"] == (name, "1")
