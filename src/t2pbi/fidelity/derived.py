@@ -43,10 +43,11 @@ def derive_expectations(workbook: TableauWorkbook, workbook_file: str) -> Workbo
         strip_brackets(calc.name): calc for ds in workbook.datasources for calc in ds.calculated_fields
     }
     names = workbook.display_names()
+    parameters = frozenset(strip_brackets(p.name) for p in workbook.parameters)
     tooltip_sheets = {name for ws in workbook.worksheets for name in ws.tooltip_sheets}
     sheets = []
     for ws in workbook.worksheets:
-        sheet = _worksheet(ws, calcs, names, ws.name in tooltip_sheets)
+        sheet = _worksheet(ws, calcs, names, ws.name in tooltip_sheets, parameters)
         # What Tableau viewers see: a hidden sheet only inside a dashboard (the first one showing
         # it). A tooltip sheet keeps its page, as the tooltip.
         shown_on = [d.name for d in workbook.dashboards if ws.name in d.worksheet_names]
@@ -59,7 +60,7 @@ def derive_expectations(workbook: TableauWorkbook, workbook_file: str) -> Workbo
         contains = list(dict.fromkeys(z.worksheet for z in dashboard.zones if z.kind == "worksheet" and z.worksheet))
         slicers = []
         for zone in dashboard.zones:
-            spec = field_spec(zone.field, calcs, names) if zone.kind == "filter" and zone.field else None
+            spec = field_spec(zone.field, calcs, names, parameters) if zone.kind == "filter" and zone.field else None
             if spec is not None and spec.qualifier is None and spec not in slicers:
                 slicers.append(spec)  # filter cards on measures aren't slicers
         sheets.append(SheetExpectation(name=dashboard.name, kind="dashboard", contains=contains, slicers=slicers))
@@ -67,20 +68,25 @@ def derive_expectations(workbook: TableauWorkbook, workbook_file: str) -> Workbo
 
 
 def _worksheet(
-    ws: TableauWorksheet, calcs: dict[str, TableauCalculatedField], names: dict[str, str], is_tooltip: bool
+    ws: TableauWorksheet,
+    calcs: dict[str, TableauCalculatedField],
+    names: dict[str, str],
+    is_tooltip: bool,
+    parameters: frozenset[str] = frozenset(),
 ) -> SheetExpectation:
     refs = [*ws.rows, *ws.cols, *ws.measure_names]
     kinds = (*_ENCODINGS, "lod") if ws.is_map else _ENCODINGS
     refs += [e.field for e in ws.encodings if e.kind in kinds]
     fields: list[FieldSpec] = []
     for ref in refs:
-        spec = field_spec(ref, calcs, names)
+        spec = field_spec(ref, calcs, names, parameters)
         if spec is not None and spec not in fields:
             fields.append(spec)
 
     sort = None
     for s in ws.sorts:
-        by = field_spec(s.by, calcs, names) if s.by is not None else field_spec(s.dimension, calcs, names)
+        by = s.by if s.by is not None else s.dimension
+        by = field_spec(by, calcs, names, parameters)
         if by is not None:
             sort = (by, "ascending" if s.direction == "asc" else "descending")
             break
@@ -95,17 +101,23 @@ def _worksheet(
 
 
 def field_spec(
-    ref: TableauFieldRef, calcs: dict[str, TableauCalculatedField], names: dict[str, str] | None = None
+    ref: TableauFieldRef,
+    calcs: dict[str, TableauCalculatedField],
+    names: dict[str, str] | None = None,
+    parameters: frozenset[str] = frozenset(),
 ) -> FieldSpec | None:
     """The field spec a Tableau column instance should become in Power BI. ``names`` maps a
     column's internal name to the name Tableau shows (``TableauWorkbook.display_names``): the
-    migrated model is named after what users see."""
+    migrated model is named after what users see. ``parameters``: the workbook's parameters'
+    internal names; a parameter on a shelf shows its value, a measure in the model."""
 
     agg = ref.aggregation
     name = (names or {}).get(ref.field, ref.field)
     table = counted_table(ref)
     if table is not None:
         return FieldSpec(table, "rowcount")
+    if ref.field in parameters and agg == "none":
+        return FieldSpec(name, "measure")
     calc = calcs.get(ref.field)
     if calc is not None:
         if agg == "usr" or calc.role is TableauRole.MEASURE:

@@ -64,6 +64,12 @@ _AGGREGATION_MAP: dict[str, SummarizeBy] = {
 # still opens; the real expression is produced by the expression-translation stage.
 UNTRANSLATED_DAX = "BLANK()"
 
+# Display folder of the measures that stand for Tableau parameters; the expression translator
+# lists the measures in it to the LLM as the parameters' names.
+PARAMETERS_FOLDER = "Parameters"
+
+_DATE_LITERAL = re.compile(r"^#(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?)?#$")
+
 # Connection classes whose data is loaded from a file and needs strict type conversion.
 _FILE_SOURCES = {"textscan", "excel-direct"}
 
@@ -108,7 +114,40 @@ def map_model(
         )
 
     _add_row_count_measures(workbook, model, report)
+    _add_parameter_measures(workbook, model, report)
     return MappingResult(model=model, pending_expressions=pending)
+
+
+def _add_parameter_measures(workbook: TableauWorkbook, model: PBIModel, report: MigrationReport) -> None:
+    """Each Tableau parameter becomes a measure returning the value it was saved with, so the
+    calculations that read it ("[Parameters].[Current Year]") translate to DAX that works and
+    shows what the workbook showed. Without one the LLM invented a column for it, and every such
+    measure failed in the engine (12 of 14 corpus workbooks). The reader can't change the value
+    yet: a what-if parameter (a table, a slicer, and this measure reading the selection) would
+    keep the measure's name."""
+
+    if not workbook.parameters or not model.tables:
+        return
+    home = model.tables[0]
+    fixed, unread = [], []
+    for param in workbook.parameters:
+        dax = _dax_literal(param.current_value or "", _DATATYPE_MAP[param.datatype])
+        if dax is None:
+            unread.append(param.display_name)
+            continue
+        home.measures.append(PBIMeasure(
+            name=param.display_name, expression=dax, display_folder=PARAMETERS_FOLDER,
+            description="Tableau parameter, fixed at the value the workbook was saved with.",
+        ))
+        fixed.append(param.display_name)
+    if fixed:
+        report.add(IssueSeverity.WARNING, "model", PARAMETERS_FOLDER,
+                   "Tableau parameters migrated as measures fixed at their saved value (they can't be "
+                   "changed in the report yet): " + ", ".join(fixed) + ".")
+    if unread:
+        report.add(IssueSeverity.WARNING, "model", PARAMETERS_FOLDER,
+                   "Tableau parameters not migrated (their value couldn't be read); calculations using "
+                   "them won't translate: " + ", ".join(unread) + ".")
 
 
 def row_count_measure_name(counted: str) -> str:
@@ -319,7 +358,8 @@ def _group_dax(table: str, source: PBIColumn, group: TableauColumn) -> str | Non
 
 
 def _dax_literal(member: str, data_type: PBIDataType) -> str | None:
-    """A Tableau member (``"East"``, ``18``, ``true``) as a DAX literal of ``data_type``."""
+    """A Tableau member or value (``"East"``, ``18``, ``true``, ``#2024-12-29#``) as a DAX
+    literal of ``data_type``; None if it doesn't read as one."""
 
     text = member[1:-1].replace('""', '"') if len(member) >= 2 and member[0] == member[-1] == '"' else member
     if data_type is PBIDataType.STRING:
@@ -328,6 +368,10 @@ def _dax_literal(member: str, data_type: PBIDataType) -> str | None:
         return text if re.fullmatch(r"-?\d+(\.\d+)?", text) else None
     if data_type is PBIDataType.BOOLEAN:
         return {"true": "TRUE()", "false": "FALSE()"}.get(text.lower())
+    if data_type is PBIDataType.DATE_TIME and (m := _DATE_LITERAL.match(text)):
+        y, mo, d, h, mi, s = m.groups()
+        date = f"DATE({int(y)}, {int(mo)}, {int(d)})"
+        return f"{date} + TIME({int(h)}, {int(mi)}, {int(s)})" if h else date
     return None
 
 

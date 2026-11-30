@@ -15,7 +15,7 @@ from typing import Any
 from t2pbi.ir.powerbi_ir import PBIModel
 from t2pbi.ir.tableau_ir import TableauCalculatedField
 from t2pbi.llm import message_text, provider_error_message
-from t2pbi.mapping.model_mapper import UNTRANSLATED_DAX
+from t2pbi.mapping.model_mapper import PARAMETERS_FOLDER, UNTRANSLATED_DAX
 from t2pbi.validate import validate_dax
 
 _FENCE_RE = re.compile(r"^```[a-zA-Z]*\n?|\n?```$")
@@ -126,6 +126,13 @@ def schema_context(model: PBIModel, display_names: dict[str, str] | None = None)
     for table in model.tables:
         cols = ", ".join(f"[{c.name}]" for c in table.columns)
         lines.append(f"'{table.name}': {cols}")
+    parameters = [m.name for t in model.tables for m in t.measures if m.display_folder == PARAMETERS_FOLDER]
+    if parameters:
+        lines.append(
+            "Tableau parameters ([Parameters].[...] in the formulas) are measures holding the "
+            "parameter's value; reference them as [Name], never as a column: "
+            + ", ".join(f"[{p}]" for p in parameters)
+        )
     if display_names:
         lines.append("Field names in the Tableau formulas -> their names in this model:")
         lines += [f"[{internal}] -> [{shown}]" for internal, shown in display_names.items()]

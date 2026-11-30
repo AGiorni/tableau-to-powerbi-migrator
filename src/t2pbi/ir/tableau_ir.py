@@ -293,11 +293,12 @@ class TableauWorkbook(BaseModel):
         Ads", "Profit Ratio"), and the model's columns and measures are named after those."""
 
         names: dict[str, str] = {}
-        for ds in self.datasources:
-            for field in [*ds.columns, *ds.calculated_fields]:
-                internal = strip_brackets(field.name)
-                if field.display_name != internal:
-                    names.setdefault(internal, field.display_name)
+        fields = [f for ds in self.datasources for f in [*ds.columns, *ds.calculated_fields]]
+        # Parameters ("[Parameters].[Parameter 4]" in formulas) become measures named after them.
+        for field in [*fields, *self.parameters]:
+            internal = strip_brackets(field.name)
+            if field.display_name != internal:
+                names.setdefault(internal, field.display_name)
         return names
 
 

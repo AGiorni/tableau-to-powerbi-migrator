@@ -121,7 +121,7 @@ def test_repair_loop_fixes_unbalanced_dax(superstore_twb, tmp_path, fake_chat):
         "translate_expressions",
         "validate_expressions",
     ]
-    assert all(m.expression == _VALID for m in state.model.tables[0].measures)
+    assert all(m.expression == _VALID for m in state.model.tables[0].measures if m.display_folder != "Parameters")
     assert not [i for i in state.issues if i.severity is IssueSeverity.ERROR]
 
     # Only the rejected field is retried, and its prompt carries the rejection reason.
@@ -140,8 +140,9 @@ def test_attempt_budget_ends_loop_with_errors(superstore_twb, tmp_path, fake_cha
     assert visited.count("translate_expressions") == 3
     assert visited.count("validate_expressions") == 3
     for measure in state.model.tables[0].measures:
-        assert measure.expression == UNTRANSLATED_DAX
-    errors = [i for i in state.issues if i.severity is IssueSeverity.ERROR]
+        if measure.display_folder != "Parameters":
+            assert measure.expression == UNTRANSLATED_DAX
+    errors =[i for i in state.issues if i.severity is IssueSeverity.ERROR]
     assert len(errors) == 2
     assert all("Could not produce valid DAX" in i.message for i in errors)
 

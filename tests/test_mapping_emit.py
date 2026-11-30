@@ -30,8 +30,10 @@ def test_map_model_structure(superstore_twb, mapped):
     assert category.data_type is PBIDataType.STRING
     assert category.summarize_by is SummarizeBy.NONE
 
-    measure_names = {m.name for m in table.measures}
-    assert measure_names == {"Profit Ratio", "Sales per Customer"}
+    measures = {m.name: m for m in table.measures}
+    assert set(measures) == {"Profit Ratio", "Sales per Customer", "Target Margin"}
+    # The workbook's parameter, fixed at its saved value.
+    assert (measures["Target Margin"].expression, measures["Target Margin"].display_folder) == ("0.15", "Parameters")
 
 
 def test_pending_expressions_flagged(superstore_twb, mapped):
@@ -43,7 +45,8 @@ def test_pending_expressions_flagged(superstore_twb, mapped):
     }
     # Untranslated measures keep a valid placeholder body.
     for measure in result.model.tables[0].measures:
-        assert measure.expression == UNTRANSLATED_DAX
+        if measure.display_folder != "Parameters":
+            assert measure.expression == UNTRANSLATED_DAX
 
 
 def test_render_tmdl(superstore_twb, mapped):

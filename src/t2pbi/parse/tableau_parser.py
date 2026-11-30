@@ -56,6 +56,7 @@ def parse_workbook(loaded: LoadedWorkbook) -> TableauWorkbook:
         datasources.append(_parse_datasource(ds_el))
     _unique_calculation_names(datasources)
     _add_sheet_calculations(root, datasources)
+    _unique_parameter_names(parameters, datasources)
 
     hidden = _hidden_sheets(root)
     worksheets = [_parse_worksheet(ws) for ws in root.findall("./worksheets/worksheet")]
@@ -125,6 +126,21 @@ def _add_sheet_calculations(root: etree._Element, datasources: list[TableauDatas
                 ds.calculated_fields.append(calc)
                 known.add(calc.name)
                 taken.add(calc.display_name.casefold())
+
+
+def _unique_parameter_names(parameters: list[TableauParameter], datasources: list[TableauDatasource]) -> None:
+    """Parameters become measures too, so a caption any field (or an earlier parameter) already
+    has is suffixed "(Parameter)": Desktop refuses a model with two measures of one name, or a
+    measure named like a column of its table."""
+
+    taken = {f.display_name.casefold() for ds in datasources for f in [*ds.columns, *ds.calculated_fields]}
+    for param in parameters:
+        if param.display_name.casefold() in taken:
+            base = f"{param.display_name} (Parameter)"
+            param.caption, n = base, 2
+            while param.caption.casefold() in taken:
+                param.caption, n = f"{base} {n}", n + 1
+        taken.add(param.display_name.casefold())
 
 
 def _hidden_sheets(root: etree._Element) -> set[str]:
@@ -498,7 +514,8 @@ def _parse_parameters(ds_el: etree._Element) -> list[TableauParameter]:
         ]
         params.append(
             TableauParameter(
-                name=col_el.get("name") or "",
+                # Formulas reference "[Parameters].[X]"; some workbooks name the column that way.
+                name=(col_el.get("name") or "").removeprefix(f"[{_PARAMETERS_DATASOURCE}]."),
                 caption=col_el.get("caption"),
                 datatype=_map_datatype(col_el.get("datatype")),
                 current_value=col_el.get("value"),

@@ -18,7 +18,7 @@ from t2pbi.mapping.expression_translator import (
     clean_dax,
     translate_calc,
 )
-from t2pbi.mapping.model_mapper import UNTRANSLATED_DAX
+from t2pbi.mapping.model_mapper import PARAMETERS_FOLDER, UNTRANSLATED_DAX
 from t2pbi.mapping.report import IssueSeverity
 
 
@@ -30,6 +30,12 @@ def _by_formula(answers: dict[str, str]):
 
 def _migrate(twb, out_dir, chat):
     return migrate(twb, out_dir, MigrationContext(chat_model=chat, run_output_validation=False))
+
+
+def _calculations(result):
+    """The measures translated from calculations (not the parameters', fixed at their value)."""
+
+    return [m for m in result.model.tables[0].measures if m.display_folder != PARAMETERS_FOLDER]
 
 
 def _expression_issues(result):
@@ -58,7 +64,7 @@ def test_translate_updates_measures(superstore_twb, tmp_path, fake_chat):
 def test_no_model_leaves_placeholders_and_warns(superstore_twb, tmp_path, mapped):
     result = _migrate(superstore_twb, tmp_path, None)
 
-    for measure in result.model.tables[0].measures:
+    for measure in _calculations(result):
         assert measure.expression == UNTRANSLATED_DAX
     # Without an LLM, every pending field is a warning (awaiting translation), not an error.
     issues = _expression_issues(result)
@@ -71,7 +77,7 @@ def test_blank_response_flags_error(superstore_twb, tmp_path, mapped, fake_chat)
 
     result = _migrate(superstore_twb, tmp_path, fake)
 
-    for measure in result.model.tables[0].measures:
+    for measure in _calculations(result):
         assert measure.expression == UNTRANSLATED_DAX
     issues = _expression_issues(result)
     assert all(i.severity is IssueSeverity.ERROR for i in issues)
