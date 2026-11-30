@@ -616,8 +616,10 @@ def _parse_field_ref(ref: str | None) -> TableauFieldRef | None:
     if parts[-1].isdigit():  # an instance number: several copies of one field, e.g. with different table calcs
         parts = parts[:-1]
     table_calc = None
-    if len(parts) >= 4 and parts[0] in _TABLE_CALCS:  # pcto:sum:Sales:qk
-        table_calc, parts = parts[0], parts[1:]
+    # pcto:sum:Sales:qk, stacked (pcdf:cum:sum:Sales:qk), or a forecast (fVal:sum:Sales:qk). Only
+    # known prefixes: a field's own name may hold colons ("none:ga:channelGrouping:nk").
+    while len(parts) >= 4 and (parts[0] in _TABLE_CALCS or _FORECAST.match(parts[0])):
+        table_calc, parts = table_calc or parts[0], parts[1:]
     if len(parts) >= 4 and parts[-2].startswith("vt"):  # sum:Sales:vtmin:qk, a visual-total variant
         parts = [*parts[:-2], parts[-1]]
     if len(parts) >= 3:
@@ -633,8 +635,10 @@ def _parse_field_ref(ref: str | None) -> TableauFieldRef | None:
 # Quick table calculations Tableau writes in front of a column instance's aggregation.
 _TABLE_CALCS = {
     "pcto", "pcdf", "diff", "rsum", "ravg", "rmin", "rmax", "rcnt", "rank", "pctrank", "mavg", "msum",
-    "cumsum", "pcpt",
+    "cumsum", "cum", "pcpt",
 }
+# Forecast derivations: the forecast value and its prediction interval (fVal, fPIL, fPIU, ...).
+_FORECAST = re.compile(r"^f[A-Z][A-Za-z]*$")
 
 
 def _parse_dashboard(db_el: etree._Element) -> TableauDashboard:

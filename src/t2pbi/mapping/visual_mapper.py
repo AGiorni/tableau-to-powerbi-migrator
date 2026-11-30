@@ -459,12 +459,15 @@ def _map_worksheet(
 
     # Trellis dims (a dimension sharing the measure's shelf) default to small multiples ("Rows");
     # a colour-encoding dimension becomes an overlaid legend series ("Series").
+    # A measure on the other shelf (an Index() axis, a second measure) has no place in the chart:
+    # it stays in the tooltips rather than vanishing.
+    unplaced = [f for f in shelf_measures if f not in values]
     wells = {
         "Category": axis,
         "Y": values,
         "Rows": trellis,
         "Series": color_dims,
-        "Tooltips": [f for f in tooltip_measures if f not in values],
+        "Tooltips": _dedup([f for f in [*unplaced, *tooltip_measures] if f not in values]),
     }
     wells = {name: fields for name, fields in wells.items() if fields}
     if not wells:

@@ -116,6 +116,15 @@ def test_calculations_typed_on_a_shelf_are_parsed_and_mapped(tmp_path):
         ("[ds].[pcdf:avg:Order Transit Time:qk:1]", "Order Transit Time", "avg", "measure", "pcdf"),
         # A visual-total variant after the field.
         ("[ds].[sum:EmployeeCount:vtmin:qk]", "EmployeeCount", "sum", "measure", None),
+        # A running total, stacked under another quick calculation (sales_growth).
+        ("[ds].[cum:sum:Item Amplified Booking:qk:2]", "Item Amplified Booking", "sum", "measure", "cum"),
+        ("[ds].[pcdf:cum:sum:Item Amplified Booking:qk]", "Item Amplified Booking", "sum", "measure", "pcdf"),
+        # A forecast value and its prediction interval (sales_forecast, superstore_analysis).
+        ("[ds].[fVal:sum:Calculation_1327154559989264385:qk]", "Calculation_1327154559989264385", "sum", "measure", "fVal"),
+        ("[ds].[fPIU:sum:Profit:qk]", "Profit", "sum", "measure", "fPIU"),
+        # A field whose own name has a colon (Google Analytics) keeps it.
+        ("[ds].[none:ga:channelGrouping:nk]", "ga:channelGrouping", "none", "dimension", None),
+        ("[ds].[tmn:ga:date:qk]", "ga:date", "tmn", "measure", None),
     ],
 )
 def test_column_instance_forms(ref, field, aggregation, role, table_calc):

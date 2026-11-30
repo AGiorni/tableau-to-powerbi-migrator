@@ -206,6 +206,15 @@ def test_tableaus_waterfall_recipe_maps_to_a_waterfall_of_the_step():
     assert "gantt" not in pages  # unmatched without a router, as before
 
 
+def test_a_measure_the_chart_cannot_place_stays_in_its_tooltips():
+    # sales_summary: a line of Sales on Rows along a measure on Columns (Index()): the Columns
+    # measure was dropped without a trace.
+    line = _sheet(name="line", mark_class="Line", cols=[_ref("none:Region:nk"), _ref("sum:Profit:qk")],
+                  rows=[_ref("sum:Sales:qk")])
+    pages, _ = _map(line)
+    assert _roles(pages["line"].visuals[0]) == {"Category": ["Region"], "Y": ["Sales"], "Tooltips": ["Profit"]}
+
+
 def test_bars_split_by_a_colour_dimension_stack_as_tableau_does():
     from t2pbi.ir.tableau_ir import TableauEncoding
 
