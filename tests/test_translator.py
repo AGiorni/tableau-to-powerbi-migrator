@@ -89,6 +89,9 @@ def test_blank_response_flags_error(superstore_twb, tmp_path, mapped, fake_chat)
         ("  SUM('T'[x])  ", "SUM('T'[x])"),
         # A boolean-returning expression must NOT have its leading token stripped.
         ("[a] = [b]", "[a] = [b]"),
+        # A leading variable is DAX, not a measure-name prefix.
+        ("VAR StageName = SELECTEDVALUE('T'[s])\nRETURN StageName", "VAR StageName = SELECTEDVALUE('T'[s])\nRETURN StageName"),
+        ("var x = 1 RETURN x", "var x = 1 RETURN x"),
         (None, None),
         ("", None),
     ],

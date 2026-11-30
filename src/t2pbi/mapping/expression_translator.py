@@ -20,8 +20,10 @@ from t2pbi.validate import validate_dax
 
 _FENCE_RE = re.compile(r"^```[a-zA-Z]*\n?|\n?```$")
 # Strips an accidental "MeasureName =" / "'My Measure' =" prefix. Deliberately excludes
-# bracketed/quoted-value starts so it never eats a real DAX expression like "[a] = [b]".
-_LEADING_ASSIGN_RE = re.compile(r"^\s*'?[A-Za-z_][A-Za-z0-9_ ]*'?\s*=\s*")
+# bracketed/quoted-value starts so it never eats a real DAX expression like "[a] = [b]", and a
+# leading variable ("VAR x = ... RETURN ..."): stripping "VAR x =" left invalid DAX
+# (account_management, 3 measures).
+_LEADING_ASSIGN_RE = re.compile(r"^\s*(?![Vv][Aa][Rr]\s)'?[A-Za-z_][A-Za-z0-9_ ]*'?\s*=\s*")
 
 EMPTY_RESPONSE_FEEDBACK = "The previous response was empty; return a valid DAX expression."
 
