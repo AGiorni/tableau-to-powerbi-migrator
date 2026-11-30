@@ -215,6 +215,20 @@ def test_a_measure_the_chart_cannot_place_stays_in_its_tooltips():
     assert _roles(pages["line"].visuals[0]) == {"Category": ["Region"], "Y": ["Sales"], "Tooltips": ["Profit"]}
 
 
+def test_a_text_table_shows_its_text_and_colour_fields():
+    # A Text mark puts its numbers on the Text encoding: the table lost them (account_management,
+    # hr_attrition, web_traffic...), and the colour field too.
+    from t2pbi.ir.tableau_ir import TableauEncoding
+
+    table = _sheet(name="t", mark_class="Text", rows=[_ref("none:Region:nk")],
+                   encodings=[TableauEncoding(kind="text", field=_ref("sum:Sales:qk")),
+                              TableauEncoding(kind="text", field=_ref("none:Order Date:nk")),
+                              TableauEncoding(kind="color", field=_ref("none:Segment:nk"))])
+    pages, _ = _map(table)
+    assert pages["t"].visuals[0].visual_type == "tableEx"
+    assert _roles(pages["t"].visuals[0])["Values"] == ["Region", "Sales", "Order Date", "Segment"]
+
+
 def test_an_automatic_mark_along_a_continuous_date_is_a_line():
     # australian_skills "The Crossover": Automatic mark, continuous month on Columns -> Tableau draws lines.
     from t2pbi.ir.tableau_ir import TableauEncoding

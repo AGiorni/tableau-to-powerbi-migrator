@@ -433,7 +433,10 @@ def _map_worksheet(
 
     # A Measure Names/Measure Values sheet, a text/square mark, or a sheet with no measures -> table.
     if ws.measure_names or ws.mark_class in _TABLE_MARKS or not shelf_measures:
-        values = _dedup([*row_dims, *col_dims, *shelf_measures, *measure_values])
+        # A text table shows its Text/Label fields in the cells, and a colour field is part of the
+        # view: they are the table's columns too, after the headers.
+        marks = [f for e in ws.encodings if e.kind in ("text", "label") for f in resolve_all([e.field])]
+        values = _dedup([*row_dims, *col_dims, *marks, *color_dims, *shelf_measures, *measure_values])
         if values:
             return MappingDecision(
                 visual_type="tableEx",
