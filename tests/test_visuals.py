@@ -177,6 +177,35 @@ def _roles(visual) -> dict[str, list[str]]:
     return {role: [f.property for f in fields] for role, fields in visual.wells.items()}
 
 
+def test_tableaus_waterfall_recipe_maps_to_a_waterfall_of_the_step():
+    # Tableau has no waterfall mark: Gantt bars at RUNNING_SUM([X]), sized by -[X] (spend_analytics).
+    from t2pbi.ir.powerbi_ir import PBIMeasure
+    from t2pbi.ir.tableau_ir import (
+        TableauCalculatedField,
+        TableauDatasource,
+        TableauEncoding,
+        TableauWorkbook,
+    )
+
+    calcs = [TableauCalculatedField(name="[Calc_run]", caption="Running", formula="RUNNING_SUM(SUM([Sales]))"),
+             TableauCalculatedField(name="[Calc_neg]", caption="Neg", formula="-[Sales]")]
+    sheet = _sheet(name="wf", mark_class="GanttBar", cols=[_ref("none:Region:nk")], rows=[_ref("usr:Calc_run:qk")],
+                   encodings=[TableauEncoding(kind="size", field=_ref("usr:Calc_neg:qk"))])
+    gantt = sheet.model_copy(update={"name": "gantt", "encodings": []})  # no -[X] size: not a waterfall
+    workbook = TableauWorkbook(source_name="W", worksheets=[sheet, gantt],
+                               datasources=[TableauDatasource(name="ds", calculated_fields=calcs)])
+    model = _orders_model()
+    model.tables[0].measures = [PBIMeasure(name="Running", expression="1"), PBIMeasure(name="Neg", expression="1")]
+
+    pages = {p.display_name: p for p in map_visuals(workbook, model, MigrationReport())}
+
+    waterfall = pages["wf"].visuals[0]
+    assert waterfall.visual_type == "waterfallChart"
+    assert _roles(waterfall) == {"Category": ["Region"], "Y": ["Sales"]}
+    assert waterfall.wells["Y"][0].function == 0  # SUM of the step
+    assert "gantt" not in pages  # unmatched without a router, as before
+
+
 def test_bars_split_by_a_colour_dimension_stack_as_tableau_does():
     from t2pbi.ir.tableau_ir import TableauEncoding
 

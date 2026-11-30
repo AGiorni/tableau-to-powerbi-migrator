@@ -36,6 +36,7 @@ from t2pbi.ir.tableau_ir import (
 )
 
 _PARAMETERS_DATASOURCE = "Parameters"
+_USER_NS = "http://www.tableausoftware.com/xml/user"
 _LOD_PATTERN = re.compile(r"\{\s*(FIXED|INCLUDE|EXCLUDE)\b", re.IGNORECASE)
 
 
@@ -51,6 +52,7 @@ def parse_workbook(loaded: LoadedWorkbook) -> TableauWorkbook:
             parameters.extend(_parse_parameters(ds_el))
             continue
         datasources.append(_parse_datasource(ds_el))
+    _add_sheet_calculations(root, datasources)
 
     hidden = _hidden_sheets(root)
     worksheets = [_parse_worksheet(ws) for ws in root.findall("./worksheets/worksheet")]
@@ -65,6 +67,41 @@ def parse_workbook(loaded: LoadedWorkbook) -> TableauWorkbook:
         worksheets=worksheets,
         dashboards=dashboards,
     )
+
+
+def _add_sheet_calculations(root: etree._Element, datasources: list[TableauDatasource]) -> None:
+    """Add the calculations a worksheet declares only for itself to their datasource.
+
+    A calculation typed straight onto a shelf (Tableau calls it unnamed, ``user:unnamed='<sheet>'``)
+    is declared in that sheet's ``<datasource-dependencies>``, never in the datasource: without it,
+    every shelf reference to it is unresolvable and the sheet is dropped. Its caption is often the
+    formula itself, a constant ("0"), or nothing, and several sheets reuse them, so one already
+    taken by another field is suffixed with the sheet's name, keeping measure names unique.
+    """
+
+    by_name = {ds.name: ds for ds in datasources}
+    # Measure names are unique in the whole model, and fields resolve by name across datasources.
+    taken = {f.display_name.casefold() for ds in datasources for f in [*ds.columns, *ds.calculated_fields]}
+    for ws_el in root.findall("./worksheets/worksheet"):
+        for dep in ws_el.findall("./table/view/datasource-dependencies"):
+            ds = by_name.get(dep.get("datasource") or "")
+            if ds is None:
+                continue
+            known = {f.name for f in [*ds.columns, *ds.calculated_fields]}
+            for col_el in dep.findall("./column"):
+                calc_el = col_el.find("./calculation")
+                if calc_el is None or calc_el.get("formula") is None or col_el.get("name") in known:
+                    continue
+                calc = _parse_calculated_field(col_el, calc_el)
+                if not calc.caption or calc.display_name.casefold() in taken:
+                    sheet = col_el.get(f"{{{_USER_NS}}}unnamed") or ws_el.get("name") or "sheet"
+                    base = f"{calc.caption or 'Calculation'} ({sheet})"
+                    calc.caption, n = base, 2
+                    while calc.caption.casefold() in taken:
+                        calc.caption, n = f"{base} {n}", n + 1
+                ds.calculated_fields.append(calc)
+                known.add(calc.name)
+                taken.add(calc.display_name.casefold())
 
 
 def _hidden_sheets(root: etree._Element) -> set[str]:

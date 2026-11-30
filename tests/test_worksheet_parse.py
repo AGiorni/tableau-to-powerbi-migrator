@@ -53,6 +53,57 @@ def test_worksheet_parse_book1_if_present(tmp_path):
     assert any(e.kind == "tooltip" for e in sheet.encodings)
 
 
+def test_calculations_typed_on_a_shelf_are_parsed_and_mapped(tmp_path):
+    # Regression (hr_attrition, web_traffic, call_center: Tableau Public): a calculation typed
+    # straight onto a shelf is declared only in its sheet's <datasource-dependencies>. Unparsed,
+    # its sheet had "no mappable fields" and was dropped: here a KPI card.
+    from t2pbi.ir.powerbi_ir import FieldKind
+    from t2pbi.mapping.model_mapper import map_model
+    from t2pbi.mapping.report import MigrationReport
+    from t2pbi.mapping.visual_mapper import map_visuals
+
+    def sheet(name, calc_id, caption, mark="Text"):
+        return (
+            f"<worksheet name='{name}'><table><view>"
+            "<datasources><datasource name='ds' /></datasources>"
+            "<datasource-dependencies datasource='ds'>"
+            f"<column caption='{caption}' datatype='real' name='[{calc_id}]' role='measure' type='quantitative' "
+            f"user:unnamed='{name}'><calculation class='tableau' formula='SUM([Sales])*100' /></column>"
+            "</datasource-dependencies></view>"
+            f"<panes><pane><mark class='{mark}' /><encodings><text column='[ds].[usr:{calc_id}:qk]' /></encodings>"
+            "</pane></panes><rows /><cols /></table></worksheet>"
+        )
+
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?>"
+        "<workbook xmlns:user='http://www.tableausoftware.com/xml/user'><datasources>"
+        "<datasource caption='Sales' name='ds'><connection class='textscan' filename='s.csv' />"
+        "<column datatype='real' name='[Sales]' role='measure' type='quantitative' /></datasource>"
+        "</datasources><worksheets>"
+        + sheet("KPI 1", "Calculation_1", "SUM([Sales])*100")
+        + sheet("Zero A", "Calculation_2", "0")
+        + sheet("Zero B", "Calculation_3", "0")  # same caption, another calculation
+        + sheet("Zero A again", "Calculation_2", "0")  # the same calculation on a second sheet
+        + sheet("Zero B", "Calculation_4", "0")  # a second "0" made on that same sheet
+        + "</worksheets></workbook>",
+        encoding="utf-8",
+    )
+
+    workbook = parse_workbook(load_workbook(twb))
+    calcs = {c.name: c.display_name for c in workbook.datasources[0].calculated_fields}
+    assert calcs == {"[Calculation_1]": "SUM([Sales])*100", "[Calculation_2]": "0",
+                     "[Calculation_3]": "0 (Zero B)", "[Calculation_4]": "0 (Zero B) 2"}  # measures: unique
+
+    model = map_model(workbook, MigrationReport()).model
+    report = MigrationReport()
+    pages = map_visuals(workbook, model, report)
+    kpi = next(p for p in pages if p.display_name == "KPI 1").visuals[0]
+    assert kpi.visual_type == "cardVisual"
+    assert [(f.property, f.kind) for f in kpi.wells["Data"]] == [("SUM([Sales])*100", FieldKind.MEASURE)]
+    assert not [i for i in report.issues if "no mappable fields" in i.message]
+
+
 @pytest.mark.parametrize(
     ("ref", "field", "aggregation", "role", "table_calc"),
     [

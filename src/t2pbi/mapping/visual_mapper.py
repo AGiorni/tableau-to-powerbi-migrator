@@ -17,6 +17,8 @@ counts of a logical table, bound to the ``COUNTROWS`` measure the model mapper a
 
 from __future__ import annotations
 
+import re
+
 from t2pbi.ir.powerbi_ir import (
     FieldKind,
     PBIFieldRef,
@@ -28,9 +30,11 @@ from t2pbi.ir.powerbi_ir import (
 from t2pbi.ir.tableau_ir import (
     TableauDashboardZone,
     TableauFieldRef,
+    TableauRole,
     TableauWorkbook,
     TableauWorksheet,
     counted_table,
+    strip_brackets,
 )
 from t2pbi.mapping.model_mapper import row_count_measure_name
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
@@ -99,6 +103,8 @@ def map_visuals(
     # Shelves reference fields by internal name; the model's columns and measures carry the names
     # Tableau shows (captions). Resolve every reference through this map.
     display_names = workbook.display_names()
+    # Calculation formulas by internal name: a few chart recipes are recognised by them.
+    formulas = {strip_brackets(c.name): c.formula for ds in workbook.datasources for c in ds.calculated_fields}
     tooltip_sheets = {name for ws in workbook.worksheets for name in ws.tooltip_sheets}
     dashboards_of: dict[str, list[str]] = {}
     for dash in workbook.dashboards:
@@ -108,7 +114,7 @@ def map_visuals(
     pages: list[PBIReportPage] = []
     by_worksheet: dict[str, PBIVisual] = {}
     for ws in workbook.worksheets:
-        decision = _map_worksheet(ws, column_table, measure_table, display_names)
+        decision = _map_worksheet(ws, column_table, measure_table, display_names, formulas)
         if decision is None:
             report.add(
                 IssueSeverity.WARNING,
@@ -359,6 +365,7 @@ def _map_worksheet(
     column_table: dict[str, str],
     measure_table: dict[str, str],
     display_names: dict[str, str],
+    formulas: dict[str, str] | None = None,
 ) -> MappingDecision | None:
     def resolve_all(refs) -> list[PBIFieldRef]:
         return [f for r in refs if (f := _resolve_field(r, column_table, measure_table, display_names))]
@@ -415,6 +422,11 @@ def _map_worksheet(
             rationale="Empty shelves, Size measure, dimensions on the marks -> treemap.",
         )
 
+    # Tableau's waterfall recipe: Gantt bars along a dimension, sized by the negated step (-[X]).
+    waterfall = _waterfall(ws, row_dims or col_dims, tooltip_measures, resolve_all, formulas or {})
+    if waterfall is not None:
+        return waterfall
+
     # A Measure Names/Measure Values sheet, a text/square mark, or a sheet with no measures -> table.
     if ws.measure_names or ws.mark_class in _TABLE_MARKS or not shelf_measures:
         values = _dedup([*row_dims, *col_dims, *shelf_measures, *measure_values])
@@ -467,6 +479,31 @@ def _map_worksheet(
         sort_field=values[0] if values else None,
         rationale="cols=X (Category), rows=Y; trellis dim -> Rows (small multiples), colour -> Series.",
     )
+
+
+_NEGATED_FIELD = re.compile(r"^\s*-\s*\[([^\[\]]+)\]\s*$")
+
+
+def _waterfall(ws, axis, tooltip_measures, resolve_all, formulas: dict[str, str]) -> MappingDecision | None:
+    """Tableau has no waterfall mark; its recipe draws Gantt bars at the running total
+    (``RUNNING_SUM([X])`` on the measure shelf), each sized by the negated step (Size: ``-[X]``)
+    so it hangs down to the previous total. Power BI's waterfall takes the step itself: X."""
+
+    if ws.mark_class != "GanttBar" or not axis:
+        return None
+    for enc in ws.encodings:
+        match = _NEGATED_FIELD.match(formulas.get(enc.field.field, "")) if enc.kind == "size" else None
+        if match is None:
+            continue
+        step = resolve_all([TableauFieldRef(field=match.group(1), aggregation="sum", role=TableauRole.MEASURE)])
+        if step:
+            return MappingDecision(
+                visual_type="waterfallChart",
+                wells={"Category": axis[:1], "Y": step[:1],
+                       "Tooltips": [f for f in tooltip_measures if f not in step[:1]]},
+                rationale="Gantt bars sized by -[X] along a dimension: Tableau's waterfall -> waterfall of X.",
+            )
+    return None
 
 
 def _scatter(
