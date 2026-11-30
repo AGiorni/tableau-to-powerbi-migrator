@@ -21,7 +21,9 @@ import re
 
 from t2pbi.ir.powerbi_ir import (
     FieldKind,
+    PBIDataType,
     PBIFieldRef,
+    PBIFilter,
     PBIModel,
     PBIReportPage,
     PBIVisual,
@@ -100,6 +102,7 @@ def map_visuals(
     router = router or DefaultRouter()
     column_table = {c.name: t.name for t in model.tables for c in t.columns}
     measure_table = {m.name: t.name for t in model.tables for m in t.measures}
+    column_types = {(t.name, c.name): c.data_type for t in model.tables for c in t.columns}
     # Shelves reference fields by internal name; the model's columns and measures carry the names
     # Tableau shows (captions). Resolve every reference through this map.
     display_names = workbook.display_names()
@@ -171,6 +174,7 @@ def map_visuals(
         sort_field, descending = _sort_of(ws, wells, decision, column_table, measure_table, display_names)
         visual = _to_visual(decision, wells, ws.title or ws.name, sort_field, descending)
         visual.source_sheet = ws.name
+        visual.filters = _map_filters(ws, column_table, measure_table, display_names, column_types, report)
         by_worksheet[ws.name] = visual
         if _gets_own_page(ws, ws.name in tooltip_sheets, dashboards_of.get(ws.name, []), report):
             if ws.name in tooltip_sheets:
@@ -482,6 +486,92 @@ def _map_worksheet(
         sort_field=values[0] if values else None,
         rationale="cols=X (Category), rows=Y; trellis dim -> Rows (small multiples), colour -> Series.",
     )
+
+
+def _map_filters(
+    ws: TableauWorksheet,
+    column_table: dict[str, str],
+    measure_table: dict[str, str],
+    display_names: dict[str, str],
+    column_types: dict[tuple[str, str], PBIDataType],
+    report: MigrationReport,
+) -> list[PBIFilter]:
+    """The sheet's filters as visual-level filters: member lists typed as the model column is,
+    and Top/Bottom N ranked by the measure Tableau ranks by. One that can't be expressed is
+    reported, not guessed: the visual then shows more than the sheet did."""
+
+    out: list[PBIFilter] = []
+    skipped: list[str] = []
+    for flt in ws.filters:
+        field = _resolve_field(flt.field, column_table, measure_table, display_names)
+        name = display_names.get(flt.field.field, flt.field.field)
+        if field is None or field.kind is not FieldKind.COLUMN:
+            skipped.append(f"{name} (not a column of the model)")
+            continue
+        if flt.field.aggregation not in ("none", "attr"):
+            skipped.append(f"{name} (filters its {flt.field.aggregation} level)")
+            continue
+        if flt.kind in ("top", "bottom"):
+            order_by = _ranking_field(flt.by or "", column_table, measure_table, display_names)
+            if order_by is None or not flt.count:
+                skipped.append(f"{name} ({flt.kind} {flt.count} by {flt.by}: ranking not migrated)")
+                continue
+            out.append(PBIFilter(field=field, kind=flt.kind, count=flt.count, order_by=order_by))
+            continue
+        data_type = column_types.get((field.entity, field.property), PBIDataType.STRING)
+        values = [_filter_literal(m, data_type) for m in flt.members]
+        if not values or any(v is None for v in values):
+            skipped.append(f"{name} (values {flt.members[:3]} don't fit its {data_type.value} column)")
+            continue
+        out.append(PBIFilter(field=field, kind=flt.kind, values=[v for v in values if v is not None]))
+    if skipped:
+        report.add(IssueSeverity.WARNING, "visual", ws.name,
+                   "Filters not migrated, so the visual shows more than the sheet: " + "; ".join(skipped) + ".")
+    return out
+
+
+_RANKING = re.compile(r"^\s*(SUM|AVG|MIN|MAX|COUNT|COUNTD|MEDIAN)\s*\(\s*\[([^\[\]]+)\]\s*\)\s*$", re.IGNORECASE)
+_RANKING_AGGREGATIONS = {"SUM": "sum", "AVG": "avg", "MIN": "min", "MAX": "max", "COUNT": "cnt",
+                         "COUNTD": "cntd", "MEDIAN": "median"}
+
+
+def _ranking_field(expression: str, column_table, measure_table, display_names) -> PBIFieldRef | None:
+    """What a Top N filter ranks by: ``SUM([Sales])`` (an aggregation) or ``[Profit Ratio]`` (a
+    calculation, a measure of the model)."""
+
+    match = _RANKING.match(expression)
+    if match:
+        ref = TableauFieldRef(field=match.group(2), aggregation=_RANKING_AGGREGATIONS[match.group(1).upper()],
+                              role=TableauRole.MEASURE)
+    elif (bare := re.match(r"^\s*\[([^\[\]]+)\]\s*$", expression)) is not None:
+        ref = TableauFieldRef(field=bare.group(1), aggregation="usr", role=TableauRole.MEASURE)
+    else:
+        return None
+    field = _resolve_field(ref, column_table, measure_table, display_names)
+    return field if field is not None and field.kind is not FieldKind.COLUMN else None
+
+
+_TABLEAU_DATE = re.compile(r"^#(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}:\d{2}))?(?:\.\d+)?#$")
+
+
+def _filter_literal(member: str | None, data_type: PBIDataType) -> str | None:
+    """A Tableau filter member as a PBIR literal of the column's type; None if it isn't one."""
+
+    if member is None:
+        return "null"
+    text = member[1:-1].replace('""', '"') if len(member) >= 2 and member[0] == member[-1] == '"' else member
+    if data_type is PBIDataType.STRING:
+        return "'" + text.replace("'", "''") + "'"
+    if data_type is PBIDataType.BOOLEAN:
+        return text.lower() if text.lower() in ("true", "false") else None
+    if data_type is PBIDataType.INT64:
+        return f"{int(text)}L" if re.fullmatch(r"-?\d+", text) else None
+    if data_type in (PBIDataType.DOUBLE, PBIDataType.DECIMAL):
+        return f"{float(text)!r}D" if re.fullmatch(r"-?\d+(\.\d+)?([eE]-?\d+)?", text) else None
+    if data_type is PBIDataType.DATE_TIME:
+        date = _TABLEAU_DATE.match(text)
+        return f"datetime'{date.group(1)}T{date.group(2) or '00:00:00'}'" if date else None
+    return None
 
 
 _NEGATED_FIELD = re.compile(r"^\s*-\s*\[([^\[\]]+)\]\s*$")

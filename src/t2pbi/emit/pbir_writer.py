@@ -6,7 +6,14 @@ The JSON shapes mirror a Power BI Desktop-generated report exactly (see the visu
 
 from __future__ import annotations
 
-from t2pbi.ir.powerbi_ir import FieldKind, PBIFieldRef, PBIReportPage, PBIVisual, new_object_name
+from t2pbi.ir.powerbi_ir import (
+    FieldKind,
+    PBIFieldRef,
+    PBIFilter,
+    PBIReportPage,
+    PBIVisual,
+    new_object_name,
+)
 
 # Root of every Fabric/PBIR JSON schema URL the emitter writes.
 SCHEMA_BASE = "https://developer.microsoft.com/json-schemas/fabric"
@@ -59,8 +66,69 @@ def build_visual_json(visual: PBIVisual) -> dict:
             "tabOrder": visual.tab_order,
         },
         "visual": _visual_body(visual, query),
+        **({"filterConfig": {"filters": [filter_json(f, i) for i, f in enumerate(visual.filters)]}}
+           if visual.filters else {}),
         **({"annotations": [{"name": SHEET_ANNOTATION, "value": visual.source_sheet}]} if visual.source_sheet else {}),
     }
+
+
+def filter_json(flt: PBIFilter, index: int = 0) -> dict:
+    """A visual-level filter as Power BI Desktop writes it: a Categorical filter (``In``, or
+    ``Not In`` to leave members out), or a TopN filter keeping the members a subquery ranks first.
+    ``index`` keeps source aliases unique across the visual's filters (``f0t0``, ``f1t0``): one
+    alias naming different tables in two filters reads as the wrong table to a per-file reader."""
+
+    aliases: dict[str, str] = {}
+
+    def source(entity: str) -> str:
+        return aliases.setdefault(entity, f"f{index}t{len(aliases)}")
+
+    def ref(field: PBIFieldRef) -> dict:
+        inner = {"Expression": {"SourceRef": {"Source": source(field.entity)}}, "Property": field.property}
+        if field.kind is FieldKind.MEASURE:
+            return {"Measure": inner}
+        if field.kind is FieldKind.AGGREGATION:
+            return {"Aggregation": {"Expression": {"Column": inner}, "Function": field.function}}
+        return {"Column": inner}
+
+    column = ref(flt.field)
+    if flt.kind in ("include", "exclude"):
+        condition: dict = {"In": {"Expressions": [column], "Values": [[{"Literal": {"Value": v}}] for v in flt.values]}}
+        if flt.kind == "exclude":
+            condition = {"Not": {"Expression": condition}}
+        return {
+            "name": new_object_name(),
+            "field": field_expression(flt.field),
+            "type": "Categorical",
+            "filter": {"Version": 2, "From": _from(aliases), "Where": [{"Condition": condition}]},
+            "howCreated": "User",
+        }
+    assert flt.order_by is not None and flt.count
+    order = ref(flt.order_by)
+    subquery = {
+        "Version": 2,
+        "From": _from(aliases),
+        "Select": [{**column, "Name": "field"}],
+        "OrderBy": [{"Direction": 2 if flt.kind == "top" else 1, "Expression": order}],
+        "Top": flt.count,
+    }
+    outer = {source(flt.field.entity): flt.field.entity}
+    return {
+        "name": new_object_name(),
+        "field": field_expression(flt.field),
+        "type": "TopN",
+        "filter": {
+            "Version": 2,
+            "From": [{"Name": "subquery", "Expression": {"Subquery": {"Query": subquery}}, "Type": 2},
+                     *({"Name": a, "Entity": e, "Type": 0} for a, e in outer.items())],
+            "Where": [{"Condition": {"In": {"Expressions": [column], "Table": {"SourceRef": {"Source": "subquery"}}}}}],
+        },
+        "howCreated": "User",
+    }
+
+
+def _from(aliases: dict[str, str]) -> list[dict]:
+    return [{"Name": alias, "Entity": entity, "Type": 0} for entity, alias in aliases.items()]
 
 
 def _visual_body(visual: PBIVisual, query: dict) -> dict:

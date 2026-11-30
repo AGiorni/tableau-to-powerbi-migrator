@@ -193,6 +193,21 @@ class TableauSort(BaseModel):
     by: TableauFieldRef | None = None
 
 
+class TableauFilter(BaseModel):
+    """A filter on a worksheet's Filters shelf that changes what it shows.
+
+    ``include``/``exclude``: the listed members of ``field`` (``None`` is Tableau's Null).
+    ``top``/``bottom``: the ``count`` members of ``field`` ranked by ``by``, a Tableau aggregate
+    expression such as ``SUM([job_ads])``.
+    """
+
+    field: TableauFieldRef
+    kind: Literal["include", "exclude", "top", "bottom"]
+    members: list[str | None] = Field(default_factory=list)
+    count: int | None = None
+    by: str | None = None
+
+
 class TableauWorksheet(BaseModel):
     """A worksheet: its mark type and the fields on its shelves and encodings."""
 
@@ -217,6 +232,7 @@ class TableauWorksheet(BaseModel):
         default_factory=list, description="Sheets embedded in this sheet's tooltip (viz in tooltip)."
     )
     sorts: list[TableauSort] = Field(default_factory=list)
+    filters: list[TableauFilter] = Field(default_factory=list)
     hidden: bool = Field(
         default=False,
         description="Hidden in Tableau: no tab of its own, so viewers see it only inside the "

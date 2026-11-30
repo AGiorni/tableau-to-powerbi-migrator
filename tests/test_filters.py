@@ -1,0 +1,112 @@
+"""Worksheet filters: parsed from the Filters shelf, typed by the model column, written as
+visual-level filters (Categorical In / Not In, TopN). Seen across the Tableau Public corpus:
+australian_skills' "Top 20 Demand vs Shortage" (Top 20 by SUM), member lists everywhere."""
+
+from __future__ import annotations
+
+from t2pbi.emit.pbir_writer import build_visual_json
+from t2pbi.ingest import load_workbook
+from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBITable
+from t2pbi.mapping.report import MigrationReport
+from t2pbi.mapping.visual_mapper import _filter_literal, map_visuals
+from t2pbi.parse import parse_workbook
+
+
+def _workbook(tmp_path, filters: str):
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?>"
+        "<workbook xmlns:user='http://www.tableausoftware.com/xml/user'><worksheets>"
+        "<worksheet name='S'><table><view><datasources><datasource name='ds' /></datasources>"
+        f"{filters}</view>"
+        "<panes><pane><mark class='Bar' /></pane></panes>"
+        "<rows>[ds].[none:Region:nk]</rows><cols>[ds].[sum:Sales:qk]</cols></table></worksheet>"
+        "</worksheets></workbook>",
+        encoding="utf-8",
+    )
+    return parse_workbook(load_workbook(twb))
+
+
+def _model():
+    columns = [PBIColumn(name="Region", data_type=PBIDataType.STRING, source_column="Region"),
+               PBIColumn(name="Year", data_type=PBIDataType.INT64, source_column="Year"),
+               PBIColumn(name="Sales", data_type=PBIDataType.DOUBLE, source_column="Sales")]
+    return PBIModel(name="M", tables=[PBITable(name="Orders", columns=columns)])
+
+
+_INCLUDE = (
+    "<filter class='categorical' column='[ds].[none:Region:nk]'>"
+    "<groupfilter function='union' user:ui-enumeration='inclusive'>"
+    "<groupfilter function='member' level='[none:Region:nk]' member='&quot;East&quot;' />"
+    "<groupfilter function='member' level='[none:Region:nk]' member='&quot;O&apos;Hare&quot;' />"
+    "</groupfilter></filter>"
+)
+_EXCLUDE = (
+    "<filter class='categorical' column='[ds].[none:Year:nk]'>"
+    "<groupfilter function='except' user:ui-enumeration='exclusive'>"
+    "<groupfilter function='level-members' level='[none:Year:nk]' />"
+    "<groupfilter function='member' level='[none:Year:nk]' member='2019' /></groupfilter></filter>"
+)
+_TOP = (
+    "<filter class='categorical' column='[ds].[none:Region:nk]'>"
+    "<groupfilter count='20' end='top' function='end' units='records' user:ui-marker='end'>"
+    "<groupfilter direction='DESC' expression='SUM([Sales])' function='order'>"
+    "<groupfilter function='level-members' level='[none:Region:nk]' /></groupfilter></groupfilter></filter>"
+)
+# Keeps every member: changes nothing. A dashboard action's filter: the viewer's selection.
+_NO_OPS = (
+    "<filter class='categorical' column='[ds].[none:Region:nk]'>"
+    "<groupfilter function='level-members' level='[none:Region:nk]' /></filter>"
+    "<filter class='categorical' column='[ds].[none:Region:nk]'>"
+    "<groupfilter function='member' level='[none:Region:nk]' member='&quot;West&quot;' "
+    "user:ui-action-filter='[Action1]' /></filter>"
+)
+
+
+def test_filters_are_parsed_from_the_filters_shelf(tmp_path):
+    sheet = _workbook(tmp_path, _INCLUDE + _EXCLUDE + _TOP + _NO_OPS).worksheets[0]
+    assert [(f.kind, f.field.field, f.members, f.count, f.by) for f in sheet.filters] == [
+        ("include", "Region", ['"East"', "\"O'Hare\""], None, None),
+        ("exclude", "Year", ["2019"], None, None),
+        ("top", "Region", [], 20, "SUM([Sales])"),
+    ]
+
+
+def test_filters_become_visual_level_filters(tmp_path):
+    workbook = _workbook(tmp_path, _INCLUDE + _EXCLUDE + _TOP)
+    report = MigrationReport()
+    visual = map_visuals(workbook, _model(), report)[0].visuals[0]
+
+    filters = build_visual_json(visual)["filterConfig"]["filters"]
+
+    include, exclude, top = filters
+    assert include["type"] == "Categorical"
+    assert include["filter"]["From"] == [{"Name": "f0t0", "Entity": "Orders", "Type": 0}]
+    values = include["filter"]["Where"][0]["Condition"]["In"]["Values"]
+    assert values == [[{"Literal": {"Value": "'East'"}}], [{"Literal": {"Value": "'O''Hare'"}}]]
+    assert exclude["filter"]["Where"][0]["Condition"]["Not"]["Expression"]["In"]["Values"] == [
+        [{"Literal": {"Value": "2019L"}}]]
+    assert top["type"] == "TopN"
+    query = top["filter"]["From"][0]["Expression"]["Subquery"]["Query"]
+    assert query["Top"] == 20 and query["OrderBy"][0]["Direction"] == 2
+    assert query["OrderBy"][0]["Expression"]["Aggregation"]["Function"] == 0  # SUM of Sales
+    assert top["filter"]["Where"][0]["Condition"]["In"]["Table"] == {"SourceRef": {"Source": "subquery"}}
+    assert not [i for i in report.issues if "Filters not migrated" in i.message]
+
+
+def test_a_filter_that_cannot_be_expressed_is_reported(tmp_path):
+    bad = _EXCLUDE.replace("2019", "&quot;twenty&quot;")  # a text member of a whole-number column
+    report = MigrationReport()
+    visual = map_visuals(_workbook(tmp_path, bad), _model(), report)[0].visuals[0]
+    assert not visual.filters
+    assert any("Filters not migrated" in i.message and "Year" in i.message for i in report.issues)
+
+
+def test_filter_literals_follow_the_column_type():
+    assert _filter_literal('"East"', PBIDataType.STRING) == "'East'"
+    assert _filter_literal("3", PBIDataType.INT64) == "3L"
+    assert _filter_literal("2.5", PBIDataType.DOUBLE) == "2.5D"
+    assert _filter_literal("true", PBIDataType.BOOLEAN) == "true"
+    assert _filter_literal("#2018-03-01 00:00:00#", PBIDataType.DATE_TIME) == "datetime'2018-03-01T00:00:00'"
+    assert _filter_literal(None, PBIDataType.STRING) == "null"
+    assert _filter_literal('"x"', PBIDataType.INT64) is None

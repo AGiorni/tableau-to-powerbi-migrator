@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -130,6 +131,17 @@ class PBIFieldRef(BaseModel):
     function: int | None = None
 
 
+class PBIFilter(BaseModel):
+    """A visual-level filter. ``values`` are PBIR literal texts (``'East'``, ``3L``, ``true``,
+    ``null``) for an include/exclude list; ``count`` and ``order_by`` rank a Top N filter."""
+
+    field: PBIFieldRef
+    kind: Literal["include", "exclude", "top", "bottom"]
+    values: list[str] = Field(default_factory=list)
+    count: int | None = None
+    order_by: PBIFieldRef | None = None
+
+
 class PBIVisual(BaseModel):
     """A single report visual."""
 
@@ -146,6 +158,7 @@ class PBIVisual(BaseModel):
     wells: dict[str, list[PBIFieldRef]] = Field(default_factory=dict)
     sort_field: PBIFieldRef | None = Field(default=None, description="Field to sort the visual by.")
     sort_descending: bool = True
+    filters: list[PBIFilter] = Field(default_factory=list)
     tooltip_page: str | None = Field(
         default=None, description="Name of the report-page tooltip shown on hover (a viz in tooltip)."
     )

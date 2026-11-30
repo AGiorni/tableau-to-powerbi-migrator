@@ -25,6 +25,7 @@ from t2pbi.ir.tableau_ir import (
     TableauEncoding,
     TableauExtract,
     TableauFieldRef,
+    TableauFilter,
     TableauJoin,
     TableauParameter,
     TableauRelation,
@@ -500,7 +501,57 @@ def _parse_worksheet(ws_el: etree._Element) -> TableauWorksheet:
         title_fields=title_fields,
         tooltip_sheets=_parse_tooltip_sheets(ws_el),
         sorts=_parse_sorts(ws_el),
+        filters=_parse_filters(ws_el),
     )
+
+
+def _parse_filters(ws_el: etree._Element) -> list[TableauFilter]:
+    """The worksheet's categorical filters that change what it shows: member lists to keep or
+    leave out, and Top/Bottom N. A filter keeping every member, a dashboard action's filter (the
+    viewer's selection, not the author's) and forms not read yet (ranges, conditions, sets) are
+    left out; quantitative and relative-date filters aren't read yet either."""
+
+    filters: list[TableauFilter] = []
+    for flt in ws_el.findall("./table/view/filter"):
+        root = flt.find("./groupfilter")
+        ref = _parse_field_ref(flt.get("column"))
+        if flt.get("class") != "categorical" or root is None or ref is None:
+            continue
+        if any(g.get(f"{{{_USER_NS}}}ui-action-filter") for g in flt.iter("groupfilter")):
+            continue
+        parsed = _categorical_filter(ref, root)
+        if parsed is not None:
+            filters.append(parsed)
+    return filters
+
+
+def _categorical_filter(ref: TableauFieldRef, root: etree._Element) -> TableauFilter | None:
+    function = root.get("function")
+    children = root.findall("./groupfilter")
+    if function == "member":
+        return TableauFilter(field=ref, kind="include", members=[_member(root.get("member"))])
+    if function == "union" and children and all(c.get("function") == "member" for c in children):
+        return TableauFilter(field=ref, kind="include", members=[_member(c.get("member")) for c in children])
+    if (function == "except" and len(children) >= 2 and children[0].get("function") == "level-members"
+            and all(c.get("function") == "member" for c in children[1:])):
+        return TableauFilter(field=ref, kind="exclude", members=[_member(c.get("member")) for c in children[1:]])
+    if function == "end" and root.get("count", "").isdigit():
+        order = root.find("./groupfilter[@function='order']")
+        ranked = order.findall("./groupfilter") if order is not None else []
+        if order is None or not order.get("expression") or [c.get("function") for c in ranked] != ["level-members"]:
+            return None  # ranks a subset, or by something other than an expression
+        descending = (order.get("direction") or "DESC").upper() == "DESC"
+        top = (root.get("end") or "top") == "top"
+        return TableauFilter(field=ref, kind="top" if top == descending else "bottom",
+                             count=int(root.get("count") or 0), by=order.get("expression"))
+    return None
+
+
+def _member(text: str | None) -> str | None:
+    """A filter member as Tableau writes it: ``"East"`` (a string), ``2018``, ``true``,
+    ``#2018-01-01#``; Tableau's ``%null%`` is None."""
+
+    return None if text is None or text == "%null%" else text
 
 
 _TITLE_FIELD_INSERT = re.compile(r"<(\[[^<>]*\])>")
