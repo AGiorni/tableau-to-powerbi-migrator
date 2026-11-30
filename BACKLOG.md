@@ -94,6 +94,10 @@ doesn't diff every file.
   review then had no picture and, the item being judge-only, refused the change — safe, but a
   possibly good change was lost. Find out whether filled maps render at all in this Desktop
   (map visuals can be disabled in Options › Security) before adding a retry.
+  *(seen again 2026-11-30, first pass, two Desktops at once)* Book1's map page screenshot had no
+  map tiles in one Desktop and tiles but no data marks in the other, in both trials. The visual
+  judge would score an empty map. Check the screenshot settle time for map pages, and whether the
+  first pass's Azure Map plots anything at all (geocoding of Country/Region, State).
 - [x] **Edits can leave a required role empty.** *(seen 2026-11-26; resolved 2026-11-27)* The
   agent switched a visual to `stackedAreaChart` without its required `Category`; the PBIR
   validator caught it only in the review, which refused the change. Since 4.4b every save is

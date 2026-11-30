@@ -35,12 +35,12 @@ class DesktopSession:
         return bridge.screenshot_all(self.pid, out_dir)
 
 
-async def load_data(pbip: Path) -> None:
-    """Refresh the model of the Desktop window showing ``pbip`` (a freshly written project opens
-    empty). The data stays loaded after the modeling server disconnects, and across reloads."""
+async def load_data(desktop_pid: int) -> None:
+    """Refresh the model of Desktop ``desktop_pid`` (a freshly written project opens empty). The
+    data stays loaded after the modeling server disconnects, and across reloads."""
 
     async with ModelingServer(read_write=True) as server:
-        await server.connect_desktop(window_title=Path(pbip).stem)
+        await server.connect_desktop(desktop_pid)
         await server.refresh()
 
 
@@ -49,9 +49,8 @@ async def desktop_session(pbip: Path, refresh: bool = True) -> AsyncIterator[Des
     pbip = Path(pbip).resolve()
     pid = bridge.open_report(pbip)
     try:
-        bridge.wait_ready(pid, pbip)
         async with ModelingServer(read_write=True) as server:
-            await server.connect_desktop(window_title=pbip.stem)
+            await server.connect_desktop(pid)
             if refresh:
                 await server.refresh()
             yield DesktopSession(pid=pid, pbip=pbip, server=server)

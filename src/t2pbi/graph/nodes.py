@@ -395,8 +395,7 @@ def open_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> d
     pid = None
     try:
         pid = bridge.open_report(pbip)
-        bridge.wait_ready(pid, pbip)
-        asyncio.run(load_data(pbip))
+        asyncio.run(load_data(pid))
     except Exception as exc:  # noqa: BLE001 - Desktop trouble degrades to checks only
         if pid is not None:
             bridge.close(pid)

@@ -17,6 +17,7 @@ import json
 import os
 from typing import Any, Self
 
+from t2pbi.desktop.bridge import child_processes
 from t2pbi.toolchain import find_node_tool
 
 _SERVER = "powerbi-modeling-mcp-win32-x64"  # the platform binary the npm package installs
@@ -88,14 +89,20 @@ class ModelingServer:
             raise ModelingError(payload["message"])
         return payload
 
-    async def connect_desktop(self, window_title: str) -> str:
-        """Connect to the engine of the Desktop window titled ``window_title``; returns its name."""
+    async def connect_desktop(self, desktop_pid: int) -> str:
+        """Connect to the model engine of Desktop process ``desktop_pid``; returns its name.
+
+        Each Desktop runs its own Analysis Services engine (``msmdsrv``) as a child process, on a
+        port of its own. The engine is found by that parentage, not by window title: two Desktops
+        showing projects of the same name have the same title.
+        """
 
         listing = await self.call("connection_operations", {"operation": "ListLocalInstances"})
-        matches = [i for i in listing.get("data", []) if i.get("parentWindowTitle") == window_title]
+        engines = child_processes(desktop_pid)
+        matches = [i for i in listing.get("data", []) if i.get("processId") in engines]
         if len(matches) != 1:
             raise ModelingError(
-                f"expected one Power BI Desktop window titled {window_title!r}, found {len(matches)}"
+                f"expected one model engine started by Power BI Desktop (pid {desktop_pid}), found {len(matches)}"
             )
         connected = await self.call(
             "connection_operations",

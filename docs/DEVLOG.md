@@ -9,6 +9,43 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-11-30 — Several Power BI Desktops at once: each run finds its own
+
+**Why now.** Two Claude Code sessions are going to work side by side (a first-pass improvement
+loop and refiner development, on two git worktrees), each opening Power BI Desktop. The question
+was whether each could have a Desktop of its own.
+
+**Desktop itself: yes.** Checked with two Desktops open together on two copies of Book1 (same
+file name, same window title): each Desktop has its own bridge pipe
+(`\\.\pipe\pbi-desktop-bridge-<pid>`), its own Analysis Services engine (`msmdsrv`, a child
+process of that Desktop, on its own port), its own data (10,194 rows each after a refresh) and
+its own screenshots. Overlapping windows don't matter: the bridge has Desktop render the page.
+
+**t2pbi: no, three ways, now fixed.**
+1. The bridge CLI's `open` launches Desktop, then reports *the first Desktop it can connect to*
+   (`findBridge` with no pid). With one already open, that's the other one: in every trial
+   `open b` returned `a`'s pid. `bridge.open_report` now ignores that pid. Its Desktop is the one
+   with a **new pipe** (absent before the launch) whose `status --pid` shows **this run's project
+   file** open. Every run writes to its own folder, so the path is unique even when the names
+   aren't. `open_report` now also waits until that Desktop is ready (`wait_ready` is gone).
+2. The data refresh found its engine by **window title**, so two Desktops showing "Book1" failed
+   with "found 2". The bridge's `status` was supposed to give the engine's port (`serverName`),
+   but Desktop 2.160 omits it. So `ModelingServer.connect_desktop(desktop_pid)` takes the
+   Authoring MCP's `ListLocalInstances` (engine process id and port) and picks the engine whose
+   **parent process** is that Desktop (`bridge.child_processes`, from `Win32_Process`).
+3. The dangerous one. After the wrong pid from (1), waiting timed out and the run closed "its"
+   Desktop by that pid: **another run's Desktop**. Its own stayed open. It happened in the first
+   trial. Now a run closes only a Desktop it identified as above, or, on a timeout, the process it
+   launched itself (`launchedProcessId`).
+
+**Verified** with two `desktop_session`s started at the same moment, in two threads, on the two
+copies: each got its own Desktop (with its own folder's project open), refreshed 10,194 rows,
+screenshotted all 6 pages, and closed only its own. Unit tests replay the recorded bridge and MCP
+answers (`tests/test_desktop_instances.py`).
+
+**Seen on the way:** the map page's screenshot came out with no map tiles in one Desktop and with
+tiles but no data in the other, in both trials (BACKLOG: screenshots of map pages).
+
 ## 2026-11-27 — A packaged workbook's data: extracts unpacked to CSV, opt-in
 
 **Decision (the user's): opt-in, off by default.** In client work the input is a workbook

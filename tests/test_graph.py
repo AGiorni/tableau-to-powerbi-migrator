@@ -255,7 +255,6 @@ def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_twb, tmp_
     monkeypatch.setattr(nodes.bridge, "available", lambda: True)
     monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
     monkeypatch.setattr(nodes.bridge, "open_report", lambda pbip: opened.append(pbip) or 4242)
-    monkeypatch.setattr(nodes.bridge, "wait_ready", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(nodes, "load_data", no_data)
     project = migrate(book1_twb, tmp_path / "project", MigrationContext(run_output_validation=False))
     state = MigrationState(
@@ -301,7 +300,6 @@ def test_open_desktop_judges_pages_only(book1_hidden_twb, tmp_path, monkeypatch)
     monkeypatch.setattr(nodes.bridge, "available", lambda: True)
     monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
     monkeypatch.setattr(nodes.bridge, "open_report", lambda _pbip: 4242)
-    monkeypatch.setattr(nodes.bridge, "wait_ready", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(nodes, "load_data", no_data)
     project = migrate(book1_hidden_twb, tmp_path / "project", MigrationContext(run_output_validation=False))
     shots = tmp_path / "screenshots"
