@@ -206,7 +206,10 @@ def _score_corpus(root: Path, out_root: Path, chat, live, names: list[str], rend
     report: dict = {}
     kinds: Counter = Counter()
     passed = total = errors = 0
-    folders = sorted(p for p in root.iterdir() if p.is_dir() and (not names or p.name in names))
+    # Folders starting with "_" (incoming downloads, set-aside duplicates) aren't corpus workbooks.
+    folders = sorted(
+        p for p in root.iterdir() if p.is_dir() and not p.name.startswith("_") and (not names or p.name in names)
+    )
     missing = sorted(set(names) - {p.name for p in folders})
     if missing:
         print(f"No such corpus workbook(s) under {root}: {', '.join(missing)}", file=sys.stderr)

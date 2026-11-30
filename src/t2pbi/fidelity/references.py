@@ -31,9 +31,10 @@ _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
 
 
 def normalize_name(name: str) -> str:
-    """Lower-case letters and digits only: the key two names must share to match."""
+    """Case-folded letters and digits only, in any script: the key two names must share to match.
+    Non-Latin letters count ("仪表板 1" and "故事 1" stay apart)."""
 
-    return re.sub(r"[^0-9a-z]", "", name.lower())
+    return re.sub(r"[\W_]", "", name.casefold())
 
 
 @dataclass

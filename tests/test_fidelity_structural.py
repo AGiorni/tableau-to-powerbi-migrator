@@ -103,6 +103,18 @@ def test_screenshots_are_one_folder_per_sheet(tmp_path):
     assert not match_screenshots(None, sheets).images
 
 
+def test_screenshot_names_in_other_scripts_stay_apart(tmp_path):
+    # Dropping non-Latin letters would reduce both names to "1", and neither sheet would get its screenshots.
+    for name in ("仪表板 1", "故事 1"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "view.png").write_bytes(b"")
+
+    shots = match_screenshots(tmp_path, ["仪表板 1", "故事 1"])
+
+    assert not shots.ambiguous
+    assert sorted(shots.images) == ["仪表板 1", "故事 1"]
+
+
 def test_known_gap_must_name_a_real_check(tmp_path):
     path = tmp_path / "x.toml"
     path.write_text(
