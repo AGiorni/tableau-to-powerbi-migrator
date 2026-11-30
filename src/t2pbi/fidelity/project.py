@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _MEASURE_LINE = re.compile(r"^\tmeasure (?:'((?:[^']|'')+)'|(\S+)) =(.*)$")
-_COLUMN_LINE = re.compile(r"^\tcolumn (?:'((?:[^']|'')+)'|(\S+))\s*$")
+# A column line, or a calculated column's (``column 'Age group' = SWITCH(...)``).
+_COLUMN_LINE = re.compile(r"^\tcolumn (?:'((?:[^']|'')+)'|([^\s=]+))\s*(?:=.*)?$")
 _TABLE_LINE = re.compile(r"^table (?:'((?:[^']|'')+)'|(\S+))\s*$")
 
 

@@ -73,6 +73,14 @@ class ColumnOrigin(BaseModel):
     source_column: str = Field(description="Physical column name, e.g. 'Sales'.")
 
 
+class TableauBin(BaseModel):
+    """One group of a grouped column: its label and the members it gathers, as Tableau writes
+    them (``"East"``, ``18``); None is Tableau's Null."""
+
+    label: str | None
+    members: list[str | None] = Field(default_factory=list)
+
+
 class TableauColumn(BaseModel):
     """A physical or logical column exposed by a datasource."""
 
@@ -84,6 +92,9 @@ class TableauColumn(BaseModel):
         default=None, description="Default aggregation, e.g. 'Sum', 'Count', 'Year'."
     )
     hidden: bool = False
+    # A group (Tableau's "categorical-bin"): members of ``group_of`` gathered under labels.
+    group_of: str | None = Field(default=None, description="Internal name of the grouped column.")
+    bins: list[TableauBin] = Field(default_factory=list)
 
     @property
     def display_name(self) -> str:

@@ -15,6 +15,7 @@ from lxml import etree
 from t2pbi.ingest.loader import LoadedWorkbook
 from t2pbi.ir.tableau_ir import (
     ColumnOrigin,
+    TableauBin,
     TableauCalculatedField,
     TableauColumn,
     TableauConnection,
@@ -150,6 +151,11 @@ def _parse_datasource(ds_el: etree._Element) -> TableauDatasource:
     logical_tables = {r.name for r in relations}
 
     overrides, calculated = _parse_column_overrides(ds_el)
+    # A group of a duplicated field (a calculation that is just [Age]) groups that column.
+    copies = {c.name: m.group(1) for c in calculated if (m := re.fullmatch(r"\s*(\[[^\[\]]+\])\s*", c.formula))}
+    for column in overrides.values():
+        if column.group_of in copies:
+            column.group_of = copies[column.group_of]
     columns, column_origins = _build_columns(ds_el, logical_tables, overrides)
     joins.extend(_parse_logical_relationships(ds_el, column_origins))
 
@@ -326,7 +332,14 @@ def _parse_column_overrides(
         if calc_el is not None and calc_el.get("formula") is not None:
             calculated.append(_parse_calculated_field(col_el, calc_el))
         elif col_el.get("name"):
-            overrides[col_el.get("name") or ""] = _parse_column(col_el)
+            column = _parse_column(col_el)
+            if calc_el is not None and calc_el.get("class") == "categorical-bin" and calc_el.get("column"):
+                column.group_of = calc_el.get("column")
+                column.bins = [
+                    TableauBin(label=_member(b.get("value")), members=[_member(v.text) for v in b.findall("./value")])
+                    for b in calc_el.findall("./bin")
+                ]
+            overrides[col_el.get("name") or ""] = column
     return overrides, calculated
 
 
@@ -355,6 +368,11 @@ def _build_columns(
         override = overrides.get(local)
         columns.append(_merge_column(local, dtype, override))
         origins[local] = ColumnOrigin(table=table, source_column=remote)
+    # A group isn't a physical column: it lives beside the column it groups, in the same table.
+    for name, column in overrides.items():
+        if column.group_of and column.group_of in origins and name not in origins:
+            columns.append(column)
+            origins[name] = ColumnOrigin(table=origins[column.group_of].table, source_column="")
     return columns, origins
 
 

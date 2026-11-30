@@ -97,12 +97,16 @@ def _render_table(table: PBITable) -> str:
 
 
 def _render_column(column: PBIColumn) -> list[str]:
-    lines = [f"{_TAB}column {_name(column.name)}"]
+    if column.expression is not None:  # a calculated column: its DAX, and no source column
+        lines = _render_expression_property(f"column {_name(column.name)}", column.expression, 1)
+    else:
+        lines = [f"{_TAB}column {_name(column.name)}"]
     lines.append(f"{_TAB}{_TAB}dataType: {column.data_type.value}")
     if column.is_hidden:
         lines.append(f"{_TAB}{_TAB}isHidden")
     lines.append(f"{_TAB}{_TAB}summarizeBy: {column.summarize_by.value}")
-    lines.append(f"{_TAB}{_TAB}sourceColumn: {_quote_value(column.source_column)}")
+    if column.expression is None:
+        lines.append(f"{_TAB}{_TAB}sourceColumn: {_quote_value(column.source_column)}")
     if column.format_string:
         lines.append(f"{_TAB}{_TAB}formatString: {column.format_string}")
     return lines

@@ -57,6 +57,8 @@ class PBIColumn(BaseModel):
     summarize_by: SummarizeBy = SummarizeBy.NONE
     is_hidden: bool = False
     format_string: str | None = None
+    # A calculated column's DAX (computed in the model, not loaded: source_column is unused).
+    expression: str | None = None
 
 
 class PBIMeasure(BaseModel):

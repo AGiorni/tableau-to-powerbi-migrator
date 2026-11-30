@@ -177,12 +177,16 @@ def _map_datasource(
 
     # Group physical columns by the relation they originate from.
     grouped: dict[str, list[PBIColumn]] = {r.name: [] for r in relations}
+    groups: list[tuple[PBIColumn, TableauColumn, str]] = []
     for col in ds.columns:
         if col.hidden:
             continue
         origin = ds.column_origins.get(col.name)
         target = origin.table if origin and origin.table in grouped else primary
-        grouped[target].append(_map_column(col, origin))
+        mapped = _map_column(col, origin)
+        grouped[target].append(mapped)
+        if col.group_of:
+            groups.append((mapped, col, target))
 
     tables: list[PBITable] = []
     # Partition sources are built last (see below) so type transforms include hidden key columns.
@@ -196,6 +200,22 @@ def _map_datasource(
             relation,
             conn_by_name.get(relation.connection_name) or sole_conn,
         )
+
+    # Groups are computed in the model from the column they group, a calculated column each.
+    names = {r.name: _sanitize_name(ds.display_name if single_table else r.name) for r in relations}
+    by_internal = {c.name: c for c in ds.columns}
+    for column, group, relation_name in groups:
+        source = by_internal.get(group.group_of or "")
+        table = next(t for t in tables if t.name == names[relation_name])
+        source_column = next((c for c in table.columns if source and c.name == source.display_name), None)
+        dax = _group_dax(table.name, source_column, group) if source_column else None
+        if dax is None:
+            report.add(IssueSeverity.WARNING, "model", f"{table.name}.{column.name}",
+                       f"Group of {strip_brackets(group.group_of or '')} not migrated (its column or members "
+                       "couldn't be read); left blank.")
+            table.columns.remove(column)
+            continue
+        column.expression, column.data_type, column.summarize_by = dax, PBIDataType.STRING, SummarizeBy.NONE
 
     relationships = _map_joins(ds, single_table, report)
     sources = {strip_brackets(name): origin.source_column for name, origin in ds.column_origins.items()
@@ -241,6 +261,8 @@ def _extract_partition(
         by_words.setdefault(_words(name), []).append(name)
     present, absent = [], []
     for i, column in enumerate(table.columns):
+        if column.expression is not None:  # a calculated column: computed in the model, not loaded
+            continue
         if column.source_column not in header:
             loose = by_words.get(_words(column.source_column), [])
             if column.name in header:
@@ -272,6 +294,41 @@ def flattened_table(relation_names: list[str], tables: dict[str, ExportedTable])
     if any(table_for(name, tables, single_table=False) is not None for name in relation_names):
         return None
     return next(iter(tables.values()))
+
+
+def _group_dax(table: str, source: PBIColumn, group: TableauColumn) -> str | None:
+    """A Tableau group as DAX: each bin's label for its members, any other member as itself
+    (Tableau leaves an ungrouped member under its own name). None if a member can't be read."""
+
+    ref = "'" + table.replace("'", "''") + "'[" + source.name.replace("]", "]]") + "]"
+    branches: list[str] = []
+    for b in group.bins:
+        values = [_dax_literal(m, source.data_type) for m in b.members if m is not None]
+        if any(v is None for v in values) or b.label is None:
+            return None
+        conditions = [f"{ref} IN {{{', '.join(v for v in values if v is not None)}}}"] if values else []
+        if None in b.members:
+            conditions.append(f"ISBLANK({ref})")
+        if conditions:
+            label = _dax_literal(b.label, PBIDataType.STRING)
+            branches.append(f"{' || '.join(conditions)}, {label}")
+    if not branches:
+        return None
+    other = ref if source.data_type is PBIDataType.STRING else f"CONVERT({ref}, STRING)"
+    return f"SWITCH(TRUE(), {', '.join(branches)}, {other})"
+
+
+def _dax_literal(member: str, data_type: PBIDataType) -> str | None:
+    """A Tableau member (``"East"``, ``18``, ``true``) as a DAX literal of ``data_type``."""
+
+    text = member[1:-1].replace('""', '"') if len(member) >= 2 and member[0] == member[-1] == '"' else member
+    if data_type is PBIDataType.STRING:
+        return '"' + text.replace('"', '""') + '"'
+    if data_type in (PBIDataType.INT64, PBIDataType.DOUBLE, PBIDataType.DECIMAL):
+        return text if re.fullmatch(r"-?\d+(\.\d+)?", text) else None
+    if data_type is PBIDataType.BOOLEAN:
+        return {"true": "TRUE()", "false": "FALSE()"}.get(text.lower())
+    return None
 
 
 def _words(name: str) -> str:
@@ -424,7 +481,8 @@ def _build_partition(
 ) -> PBIPartition:
     """Build a table partition with a real Power Query source when the connection is supported."""
 
-    m_source, warning = build_m_source(connection, relation, table.columns)
+    loaded = [c for c in table.columns if c.expression is None]  # calculated columns aren't in the source
+    m_source, warning = build_m_source(connection, relation, loaded)
     if warning:
         report.add(IssueSeverity.WARNING, "model", table.name, warning)
     elif connection is not None and connection.cls in _FILE_SOURCES:
