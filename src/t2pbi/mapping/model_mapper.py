@@ -221,10 +221,20 @@ def _extract_partition(table: PBITable, unpacked: ExportedTable, report: Migrati
     model, filled with blanks, and is reported."""
 
     header = set(unpacked.columns)
+    # Tableau can keep a source name padded the way the original file had it ("\nOrder Date   ")
+    # while its extract holds the clean column ("Order Date"): match ignoring whitespace, when
+    # that names exactly one column of the file.
+    by_words: dict[str, list[str]] = {}
+    for name in unpacked.columns:
+        by_words.setdefault(_words(name), []).append(name)
     present, absent = [], []
     for i, column in enumerate(table.columns):
-        if column.source_column not in header and column.name in header:
-            column = column.model_copy(update={"source_column": column.name})
+        if column.source_column not in header:
+            loose = by_words.get(_words(column.source_column), [])
+            if column.name in header:
+                column = column.model_copy(update={"source_column": column.name})
+            elif len(loose) == 1:
+                column = column.model_copy(update={"source_column": loose[0]})
             table.columns[i] = column
         (present if column.source_column in header else absent).append(column)
     if absent:
@@ -237,6 +247,12 @@ def _extract_partition(table: PBITable, unpacked: ExportedTable, report: Migrati
         f"Loads from the data packaged in the workbook ({Path(unpacked.path).name}, {unpacked.rows:,} rows).",
     )
     return PBIPartition(name=f"{table.name}-partition", m_source=csv_file_source(unpacked.path, present, absent))
+
+
+def _words(name: str) -> str:
+    """A name with its whitespace collapsed: newlines, tabs and runs of spaces are one space."""
+
+    return " ".join(name.split())
 
 
 def _ensure_relationship_columns(
@@ -255,8 +271,8 @@ def _ensure_relationship_columns(
     for rel in relationships:
         from_table = by_name.get(rel.from_table)
         to_table = by_name.get(rel.to_table)
-        _ensure_key_column(from_table, rel.from_column, to_table, rel.to_column, sources or {})
-        _ensure_key_column(to_table, rel.to_column, from_table, rel.from_column, sources or {})
+        rel.from_column = _ensure_key_column(from_table, rel.from_column, to_table, rel.to_column, sources or {})
+        rel.to_column = _ensure_key_column(to_table, rel.to_column, from_table, rel.from_column, sources or {})
 
 
 def _ensure_key_column(
@@ -265,19 +281,35 @@ def _ensure_key_column(
     other_table: PBITable | None,
     other_column: str,
     sources: dict[str, str],
-) -> None:
-    if table is None or any(c.name == column for c in table.columns):
-        return
+) -> str:
+    """The name of ``table``'s column for the key ``column``, added hidden if the table lacks it.
+
+    A column the table already has is reused: the same name, the same name in another case
+    (Power BI names ignore case, so a second one wouldn't load), or one loading the same source
+    column (a key Tableau shows under a caption: "state" is the column "State").
+    """
+
+    if table is None:
+        return column
+    source = sources.get(column, column)
+    existing = (
+        next((c for c in table.columns if c.name == column), None)
+        or next((c for c in table.columns if c.name.casefold() == column.casefold()), None)
+        or next((c for c in table.columns if c.source_column == source), None)
+    )
+    if existing is not None:
+        return existing.name
     data_type = _column_type(other_table, other_column) or PBIDataType.INT64
     table.columns.append(
         PBIColumn(
             name=column,
             data_type=data_type,
-            source_column=sources.get(column, column),
+            source_column=source,
             summarize_by=SummarizeBy.NONE,
             is_hidden=True,
         )
     )
+    return column
 
 
 def _column_type(table: PBITable | None, column: str) -> PBIDataType | None:

@@ -131,3 +131,29 @@ def test_a_datasource_that_is_an_extract_keeps_its_table(tmp_path):
     ds = parse_workbook(load_workbook(twb)).datasources[0]
     assert [r.name for r in ds.relations] == ["Extract"]
     assert (ds.extract.path, ds.extract.tables) == ("Data/Extracts/hyper_0.hyper", ["Extract"])
+
+
+def test_a_padded_source_name_finds_its_extract_column():
+    # Regression (spend_analytics, Tableau Public): the workbook keeps the source name as
+    # "\nOrder Date        " while the extract's column is "Order Date"; the column was left blank,
+    # and its newline broke the TMDL file.
+    from t2pbi.ingest.extracts import ExportedTable
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBITable
+    from t2pbi.mapping.model_mapper import _extract_partition
+    from t2pbi.mapping.report import MigrationReport
+
+    table = PBITable(name="T", columns=[
+        PBIColumn(name="Order Date", data_type=PBIDataType.DATE_TIME, source_column="\nOrder Date        "),
+        PBIColumn(name="Sales", data_type=PBIDataType.DOUBLE, source_column="Sales Amount\t"),
+        PBIColumn(name="Region", data_type=PBIDataType.STRING, source_column="Region"),  # truly absent
+        PBIColumn(name="A", data_type=PBIDataType.STRING, source_column="Two  Ways"),  # two candidates: no guess
+    ])
+    exported = ExportedTable(path="x.csv", columns=["Order Date", "Sales Amount", "Two Ways", "Two\tWays"], rows=1)
+    report = MigrationReport()
+
+    partition = _extract_partition(table, exported, report)
+
+    assert [c.source_column for c in table.columns] == ["Order Date", "Sales Amount", "Region", "Two  Ways"]
+    assert "Table.AddColumn" in partition.m_source and '"Region"' in partition.m_source
+    assert "\n" not in "".join(c.source_column for c in table.columns)
+    assert "left blank: Region, A." in " ".join(i.message for i in report.issues)
