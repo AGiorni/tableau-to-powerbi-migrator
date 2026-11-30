@@ -386,6 +386,76 @@ def test_refine_loop_keeps_good_changes_and_reverts_bad_ones(book1_twb, tmp_path
     assert any(i.object_name == "budget" for i in state.issues)  # pages left for lack of agent runs
 
 
+def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_twb, tmp_path, monkeypatch,
+                                                                        scripted_agent_chat, first_pass_without):
+    """Desktop faked: the model engine says the map's measure is blank and that a visual which
+    stops cross-filtering has no rows. A change that empties a visual is refused; the judge is told
+    what the data says; a page's data facts the agent didn't touch stay on the books."""
+
+    monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
+    monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
+    monkeypatch.setattr(nodes, "validator_failures", lambda _path: {})
+    monkeypatch.setattr(nodes, "report_errors", lambda _path: [])
+    kpi, geo = "Key Performance Indicators", "profit ratio by geography"
+    first_pass_without(titles=[kpi])
+    for name, fake in {"available": lambda: True, "open_report": lambda _pbip: 4242,
+                       "reload": lambda _pid: None, "close": lambda _pid: None}.items():
+        monkeypatch.setattr(nodes.bridge, name, fake)
+    monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
+
+    async def no_data(_pid):
+        return None
+
+    monkeypatch.setattr(nodes, "load_data", no_data)
+    told: dict[str, list[list[str]]] = {}
+
+    def judge(chat, pid, page_id, sheet, references, out, facts=()):
+        told.setdefault(sheet.name, []).append(list(facts))
+        return nodes.pictures.PageJudgement(score=5)
+
+    monkeypatch.setattr(nodes.pictures, "judge_page", judge)
+    out = tmp_path / "out"
+    map_fact = f"{geo}::data: visual '{geo}' value[profit ratio]"
+
+    def engine(_pid, _project, pages=None):
+        facts = {map_fact: f"Visual '{geo}' shows no data for profit ratio."}
+        for visual_json in out.rglob("visual.json"):
+            data = json.loads(visual_json.read_text(encoding="utf-8"))
+            if data["visual"].get("drillFilterOtherVisuals") is False:
+                page = json.loads((visual_json.parents[2] / "page.json").read_text(encoding="utf-8"))["displayName"]
+                facts[f"{page}::data: visual '{data['name']}' rows"] = "no rows"
+        return {k: v for k, v in facts.items() if pages is None or k.split("::")[0] in pages}, None
+
+    monkeypatch.setattr(nodes, "_data_facts", engine)
+    refs = tmp_path / "refs"
+    for sheet in (kpi, geo):
+        (refs / sheet).mkdir(parents=True)
+        (refs / sheet / "view.png").write_bytes(b"")
+
+    def no_cross_filtering(visual: dict) -> None:
+        _title("Executive Overview - Profitability")(visual)
+        visual["visual"]["drillFilterOtherVisuals"] = False
+
+    chat = scripted_agent_chat(scripts=[
+        [("read_visual", {"visual": kpi}),
+         ("write_visual", lambda r: {"visual": kpi, "content": _edit(r[-1], no_cross_filtering)}),
+         "CHANGED: set the title, stopped cross-filtering"],
+        [("read_visual", {"visual": kpi}),
+         ("write_visual", lambda r: {"visual": kpi, "content": _edit(r[-1], _title("Executive Overview - Profitability"))}),
+         "CHANGED: set the title"],
+    ])
+    context = MigrationContext(chat_model=chat, refine=True, use_desktop=True, reference_images=str(refs),
+                               max_refine_items=2, max_translation_attempts=1)
+
+    _visited, state = _run(book1_twb, out, context)
+
+    assert [(o.page, o.outcome) for o in state.refine_log] == [(kpi, "rejected"), (kpi, "accepted")]
+    assert any("now failing" in r and "data: visual" in r for r in state.refine_log[0].reasons)
+    assert told[geo] == [[f"Visual '{geo}' shows no data for profit ratio."]]  # the judge heard the data
+    assert map_fact in state.failing_checks  # not the page under review: carried over, still failing
+    assert not [k for k in state.failing_checks if k.startswith(f"{kpi}::data:")]
+
+
 def _edit(text: str, change) -> str:
     """A file the agent read, changed by ``change`` (which edits the parsed JSON in place)."""
 

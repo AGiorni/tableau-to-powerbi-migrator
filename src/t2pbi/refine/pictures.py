@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from t2pbi.desktop import bridge
+from t2pbi.desktop.capture import capture_settled
 from t2pbi.fidelity.expectations import SheetExpectation
 from t2pbi.fidelity.visual import judge_sheet
 
@@ -45,16 +46,25 @@ class PageJudgement:
 
 
 def judge_page(
-    chat_model: Any, pid: int, page_id: str, sheet: SheetExpectation, references: Sequence[Path], out: Path
+    chat_model: Any,
+    pid: int,
+    page_id: str,
+    sheet: SheetExpectation,
+    references: Sequence[Path],
+    out: Path,
+    facts: Sequence[str] = (),
 ) -> PageJudgement:
-    """Screenshot one page in Desktop and have the judge compare it with the user's Tableau
-    screenshots of the sheet."""
+    """Screenshot one page in Desktop, once it has stopped changing, and have the judge compare it
+    with the user's Tableau screenshots of the sheet, told ``facts`` about its data. A page that
+    never stops changing isn't judged: its picture would score at random."""
 
     try:
-        bridge.screenshot_page(pid, page_id, out)
+        capture = capture_settled(pid, page_id, out)
     except bridge.BridgeError as exc:
         return PageJudgement(error=f"screenshot failed: {exc}")
-    verdict = judge_sheet(chat_model, sheet, references, out)
+    if not capture.settled:
+        return PageJudgement(error=capture.unsettled_reason)
+    verdict = judge_sheet(chat_model, sheet, references, out, facts)
     if verdict.error:
         return PageJudgement(error=verdict.error)
     notes = [(name, verdict.criteria[name].get("note", "")) for name in verdict.mismatches]

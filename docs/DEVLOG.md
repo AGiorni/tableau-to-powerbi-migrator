@@ -9,6 +9,51 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-11-30 — What a screenshot can be trusted for: settled pictures, and data facts
+
+**Why.** Screenshots are going to be the fidelity feedback for an unsupervised first-pass loop
+and for the refiner's review, so a picture must not say something false. Book1's map page came
+out two ways: no map tiles, and tiles with no data marks.
+
+**Two different causes, found by measuring.**
+- *No marks:* the map's measure (`profit ratio`) was an untranslated calculation, written as
+  `BLANK()`. The picture was right; nothing told the judge why the map was empty. With the
+  measure written by hand, the map plotted its bubbles.
+- *No tiles:* Desktop reports a page ready to capture before an Azure Map has finished. 8
+  captures 5 s apart changed 6–24 % of the pixels between consecutive shots (tiles streaming
+  in, the map panning to fit its data). The Bridge's snapshot is one call into Desktop, with no
+  option to wait longer. Ordinary pages are stable: the same page captured in two different
+  Desktops differed by 0.00 %.
+
+**Decision (the user's): judge a picture only once two captures in a row agree.** Not a longer
+fixed delay, and not changing the map's own settings (turning auto-zoom off was considered and
+rejected: then t2pbi would have to choose the map's view). `desktop.capture.capture_settled`
+captures until two consecutive shots differ by under 0.5 % of their pixels (a pixel counts as
+changed past 16 grey levels), at most 5 shots; the page is otherwise **unsettled**. An unsettled
+page isn't judged anywhere: `refine.pictures.judge_page` returns "not judged" (so the review
+decides on checks alone, as without Desktop), and `scripts/fidelity.py --render` skips it. The
+Bridge's one-shot `screenshot-all` is gone. Cost: one extra capture per page (about 5 s).
+Needs Pillow (a new dependency).
+
+**And the data says what a picture can't: `fidelity.data`.** For every visual, one DAX query
+counts, per value, the visual's groups with a non-blank value (`COUNTROWS(SUMMARIZECOLUMNS(<its
+columns>, "x", <value>))`); zero is a fact: "shows no data for profit ratio: it is blank for
+every Country/Region, State/Province", plus "a placeholder (BLANK()) for an untranslated
+calculation" when that's why. These facts go to the judge (to trust over the picture), onto the
+work list (source `data`), and into the review like the derived checks: a change that empties a
+visual is refused, one that gives it data counts as a fix. The review re-asks only the edited
+page; other pages' facts carry over (the agent edits one page), and if the engine can't be asked
+the page's facts stay as they were, so nothing counts as fixed by not looking. Visual and page
+filters aren't applied, and a visual whose query fails is skipped (the validators own broken
+references).
+
+**Verified in Desktop** on Book1: without the LLM, the facts named exactly the three untranslated
+measures on every visual showing them, and nothing else (10 visuals in 0.5 s); every page settled
+(the empty map on its third capture). With `profit ratio` written by hand, its facts went away;
+the map page stayed unsettled (28 % still moving after 5 captures), and so did the dashboard
+showing the same map (3 %). So **pages with a map currently get no picture verdict** (BACKLOG,
+with the follow-up: find where the page moves and, if it's one visual, judge around it).
+
 ## 2026-11-30 — Several Power BI Desktops at once: each run finds its own
 
 **Why now.** Two Claude Code sessions are going to work side by side (a first-pass improvement

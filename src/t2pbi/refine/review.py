@@ -2,16 +2,18 @@
 
 The agent only proposes; this decides, with checks the agent can't influence:
 
-1. **Validators and derived checks (hard), compared before and after.** Validator errors
-   (Microsoft's PBIR and TMDL checkers, and the reference check of the report against its model)
-   are failures keyed by page like the derived checks, so the same rule covers both: nothing that
+1. **Validators, derived checks and data facts (hard), compared before and after.** Validator
+   errors (Microsoft's PBIR and TMDL checkers, and the reference check of the report against its
+   model) and data facts (a visual with no data, with Desktop running) are failures keyed by page
+   like the derived checks, so the same rule covers all three: nothing that
    passed before may fail now (a new validator error is refused), and at least one of the page's
    own failing checks or validator errors must now pass, unless the page had none (its problems
    came from the report or the judge only), in which case the judge must see an improvement. An
    error the first pass left is a problem to fix, not a veto on every change.
 3. **Picture (soft).** With Desktop running, the judge's score for the page must not drop by
    more than ``JUDGE_TOLERANCE`` (the judge is an LLM: the same pair of images can score a point
-   apart on two calls).
+   apart on two calls). A page whose picture never stops changing (a map still drawing) isn't
+   judged at all, so its picture decides nothing (``t2pbi.desktop.capture``).
 
 Kept changes become a git commit; refused ones are reverted (see ``refine.workspace``).
 """
@@ -154,7 +156,7 @@ def judge_verdict(
 
     targets = {
         f"{item.page}::{p.check}" for p in item.problems
-        if p.source in (ProblemSource.DERIVED, ProblemSource.VALIDATOR)
+        if p.source in (ProblemSource.DERIVED, ProblemSource.VALIDATOR, ProblemSource.DATA)
     }
     fixed = sorted(t for t in targets if t in before and t not in after)
     judged = score_before is not None and score_after is not None

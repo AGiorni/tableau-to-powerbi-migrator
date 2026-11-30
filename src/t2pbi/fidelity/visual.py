@@ -59,9 +59,15 @@ class VisualVerdict:
 
 
 def judge_sheet(
-    chat_model: Any, sheet: SheetExpectation, tableau_images: Sequence[Path], powerbi_image: Path
+    chat_model: Any,
+    sheet: SheetExpectation,
+    tableau_images: Sequence[Path],
+    powerbi_image: Path,
+    facts: Sequence[str] = (),
 ) -> VisualVerdict:
-    """Ask the chat model to compare one sheet's Tableau screenshots with its Power BI page."""
+    """Ask the chat model to compare one sheet's Tableau screenshots with its Power BI page.
+    ``facts`` are what the model's data says about the page's visuals (:mod:`t2pbi.fidelity.data`),
+    so an empty visual is read as what it is rather than guessed at from the picture."""
 
     from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -75,6 +81,11 @@ def judge_sheet(
         {"type": "text", "text": f"Image {count + 1}: the migrated Power BI page."},
         image_block(powerbi_image),
     ]
+    if facts:
+        content.append({"type": "text", "text": (
+            "Facts from querying the migrated report's data (certain; trust them over the picture: "
+            "an empty visual below is empty in the data, not still loading):\n" + "\n".join(f"- {f}" for f in facts)
+        )})
     try:
         response = chat_model.invoke([SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=content)])
     except Exception as exc:  # noqa: BLE001 - a failed judgement is reported, never raised

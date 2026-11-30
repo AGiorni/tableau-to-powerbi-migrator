@@ -9,7 +9,9 @@ Built by the ``assess`` node from three sources (no hand-written oracle needed):
 - ``report``  — problems the first pass already reported for a page (fields it couldn't place,
   calculations left untranslated);
 - ``judge``   — the visual judge's mismatches, screenshot against the Tableau reference (from 4.4,
-  when Desktop is running).
+  when Desktop is running);
+- ``data``    — visuals the model engine says have no data to show (fidelity.data, when Desktop
+  is running): a blank measure, a visual with no rows.
 
 One item per page, not per check: fixes on one visual interact (binding Order Date by month also
 removes the "unexpected Order Date" failure), so the agent sees a page's problems together. A sheet
@@ -35,6 +37,7 @@ class ProblemSource(str, Enum):
     VALIDATOR = "validator"
     REPORT = "report"
     JUDGE = "judge"
+    DATA = "data"
 
 
 class Problem(BaseModel):
@@ -77,6 +80,7 @@ def build_work_list(
     project: Project,
     judge_mismatches: dict[str, list[tuple[str, str]]] | None = None,
     validator_errors: dict[str, str] | None = None,
+    data_facts: dict[str, str] | None = None,
 ) -> list[WorkItem]:
     """Group every problem by page; pages with the most problems first."""
 
@@ -118,6 +122,11 @@ def build_work_list(
                     check=f"report:measure[{issue.object_name}]",
                     detail=f"{issue.message} {issue.detail or ''}".strip(),
                 ))
+
+    for key, detail in (data_facts or {}).items():
+        page, _, check = key.partition("::")
+        if page in page_names:
+            add(page, Problem(source=ProblemSource.DATA, check=check, detail=detail))
 
     for page, mismatches in (judge_mismatches or {}).items():
         for criterion, note in mismatches:

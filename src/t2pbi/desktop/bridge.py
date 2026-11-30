@@ -23,7 +23,6 @@ import sys
 import time
 from pathlib import Path
 
-from t2pbi.fidelity.references import normalize_name
 from t2pbi.toolchain import command, find_node_tool
 
 _CLI = "powerbi-desktop"
@@ -172,26 +171,10 @@ def child_processes(pid: int) -> set[int]:
     return {int(line) for line in out.split() if line.strip().isdigit()}
 
 
-def screenshot_all(pid: int, out_dir: Path, scale: float = 1.0, settle_ms: int = 5000) -> dict[str, Path]:
-    """Capture every page as a PNG in ``out_dir``; returns page display name -> file."""
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    pages = (instance(pid) or {}).get("pages", [])
-    _run(
-        "screenshot-all", "--pid", str(pid), "--output-dir", str(out_dir), "--scale", str(scale),
-        "--settle", str(settle_ms), "--wait-seconds", "120", timeout=600,
-    )
-    files = {normalize_name(p.stem): p for p in out_dir.glob("*.png")}
-    shots = {}
-    for page in pages:
-        name = page.get("displayName", "")
-        if normalize_name(name) in files:
-            shots[name] = files[normalize_name(name)]
-    return shots
-
-
 def screenshot_page(pid: int, page_id: str, out_path: Path, scale: float = 1.0) -> Path:
-    """Capture one page (by its PBIR page id) as a PNG at ``out_path``."""
+    """Capture one page (by its PBIR page id) as a PNG at ``out_path``: a single capture, taken
+    when Desktop says the page is ready. Use :func:`t2pbi.desktop.capture.capture_settled` for a
+    picture to judge: a map, for one, is still drawing then."""
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     _run(

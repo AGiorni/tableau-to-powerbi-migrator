@@ -307,7 +307,7 @@ html { scroll-behavior: smooth; }
 
         <rect class="box-llm" x="236" y="1216" width="288" height="56" rx="6"/>
         <text class="t-name" x="252" y="1238">assess</text>
-        <text class="t-desc" x="252" y="1258">work: checks, validators, report, judge</text>
+        <text class="t-desc" x="252" y="1258">work: checks, validators, report, data, judge</text>
         <rect class="pill" x="478" y="1226" width="34" height="16" rx="8"/>
         <text class="t-pill" x="495" y="1238" text-anchor="middle">LLM</text>
         <line class="ln-route" x1="380" y1="1272" x2="380" y2="1326" marker-end="url(#aha)"/>
@@ -574,9 +574,9 @@ html { scroll-behavior: smooth; }
         </tr>
         <tr>
           <td class="llm">visual judge (assess, review_item)</td>
-          <td>Compare the user's screenshots of the Tableau sheet (one folder per sheet, one or more views) with the Desktop screenshot of the page on a fixed rubric: score 0–10 and the mismatches.</td>
+          <td>Compare the user's screenshots of the Tableau sheet (one folder per sheet, one or more views) with the Desktop screenshot of the page on a fixed rubric: score 0–10 and the mismatches. Told the page's data facts (which visuals the model engine says have no data), so an empty visual isn't guessed at.</td>
           <td>JSON parsed and clamped; a soft gate only (a drop of more than 1 point refuses a change), never the only evidence for a fix that checks can measure.</td>
-          <td>No Desktop or no user screenshot of the page (thumbnails don't count): that page is reviewed with the checks alone.</td>
+          <td>No Desktop or no user screenshot of the page (thumbnails don't count), or a page that never stops changing (a map still drawing: captured until two shots agree, at most 5): that page is reviewed with the checks and data facts alone.</td>
         </tr>
       </tbody>
     </table>
@@ -655,10 +655,10 @@ html { scroll-behavior: smooth; }
         <tr><td>emit/</td><td><code>tmdl_writer</code>, <code>pbir_writer</code>, <code>pbip_assembler</code> (folder layout, base theme).</td></tr>
         <tr><td>llm/client.py</td><td>Builds <code>AzureChatOpenAI</code>, or returns None.</td></tr>
         <tr><td>toolchain.py</td><td>Finds Microsoft's pinned tools (<code>tools/package.json</code>) before anything on PATH.</td></tr>
-        <tr><td>fidelity/</td><td>Scores the emitted project against <code>samples/&lt;workbook&gt;/expected.toml</code>: <code>structural</code> (pages, visual types, field bindings, read from the files), <code>numeric</code> (values queried in Desktop vs Tableau's numbers) and <code>visual</code> (LLM judge: Desktop screenshot vs the user's Tableau screenshot; <code>references</code> matches the screenshot folders, one per sheet, to sheets by name); known gaps listed per check. <code>derived</code> builds coverage checks from any workbook, with no oracle: the refinement agent's work list.</td></tr>
-        <tr><td>refine/</td><td><code>worklist</code> (what's wrong per page: derived checks, validator errors, report, judge), <code>workspace</code> (the output folder as a git repo: baseline, commit, revert), <code>report_files</code> (the page and visual files the agent may read and write), <code>agent</code> (brief, tools, one <code>create_agent</code> run per page), <code>review</code> (the gate), <code>pictures</code> (Power BI screenshots, judge).</td></tr>
+        <tr><td>fidelity/</td><td>Scores the emitted project against <code>samples/&lt;workbook&gt;/expected.toml</code>: <code>structural</code> (pages, visual types, field bindings, read from the files), <code>numeric</code> (values queried in Desktop vs Tableau's numbers), <code>data</code> (which visuals have no data at all, asked of the model engine: a blank measure, no rows) and <code>visual</code> (LLM judge: Desktop screenshot vs the user's Tableau screenshot; <code>references</code> matches the screenshot folders, one per sheet, to sheets by name); known gaps listed per check. <code>derived</code> builds coverage checks from any workbook, with no oracle: the refinement agent's work list.</td></tr>
+        <tr><td>refine/</td><td><code>worklist</code> (what's wrong per page: derived checks, validator errors, report, data facts, judge), <code>workspace</code> (the output folder as a git repo: baseline, commit, revert), <code>report_files</code> (the page and visual files the agent may read and write), <code>agent</code> (brief, tools, one <code>create_agent</code> run per page), <code>review</code> (the gate), <code>pictures</code> (Power BI screenshots, judge).</td></tr>
         <tr><td>observe/</td><td>Watching a run: <code>live</code> (a LangChain callback handler printing each graph step and the agent's model and tool calls; passed through <code>MigrationContext.callbacks</code>), <code>phoenix</code> (opt-in OpenTelemetry traces to a local Arize Phoenix, <code>T2PBI_PHOENIX=true</code>).</td></tr>
-        <tr><td>desktop/</td><td>Drives a running Power BI Desktop: <code>bridge</code> (open, screenshot, close via the Desktop Bridge CLI), <code>modeling</code> (refresh, DAX via the Authoring MCP server), <code>session</code> (both, always closing Desktop). Several runs can each have a Desktop of their own: a run's Desktop is the new one with its project file open, and its engine is the one that Desktop started, never "the first Desktop found" or a window title. Windows only; not in CI.</td></tr>
+        <tr><td>desktop/</td><td>Drives a running Power BI Desktop: <code>bridge</code> (open, screenshot, close via the Desktop Bridge CLI), <code>capture</code> (a page's picture only once two captures in a row agree; a page that never settles is "unsettled" and isn't judged), <code>modeling</code> (refresh, DAX via the Authoring MCP server), <code>session</code> (both, always closing Desktop). Several runs can each have a Desktop of their own: a run's Desktop is the new one with its project file open, and its engine is the one that Desktop started, never "the first Desktop found" or a window title. Windows only; not in CI.</td></tr>
       </tbody>
     </table>
   </div>
@@ -720,7 +720,7 @@ python scripts\snapshot_outputs.py compare a.json b.json</pre>
 </section>
 
 <footer>
-  Checked against <span class="mono">main</span> after several Power BI Desktops at once (each run finds its own), 30 Nov 2026. If the code has moved since, trust the code, and update this map.
+  Checked against <span class="mono">main</span> after settled screenshots and data facts for the judge and the review, 30 Nov 2026. If the code has moved since, trust the code, and update this map.
 </footer>
 
 </div>

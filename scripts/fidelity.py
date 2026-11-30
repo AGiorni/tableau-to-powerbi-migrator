@@ -10,9 +10,10 @@ Migrates each workbook through the normal graph (``migrate()``), then scores the
 
 - structural — pages, visual types, field bindings, against ``samples/<name>/expected.toml``;
 - numeric (``--render``) — the visuals' values, queried in Power BI Desktop, against Tableau's
-  numbers in the same file;
+  numbers in the same file, and which visuals have no data at all (``t2pbi.fidelity.data``);
 - visual (``--render``, needs Azure OpenAI) — each page's Desktop screenshot judged by the model
-  against the Tableau screenshots in ``samples/<name>/screenshots/``; sheets without any are skipped.
+  against the Tableau screenshots in ``samples/<name>/screenshots/``, told the data facts; sheets
+  without any are skipped, and so are pages that never stop changing (``t2pbi.desktop.capture``).
 
 ``--local`` scores a corpus instead: every workbook under ``samples/local/<name>/`` (third-party
 workbooks, gitignored), which has no hand-written oracle. Each is migrated with both validators on
@@ -128,12 +129,16 @@ def main(argv: list[str] | None = None) -> int:
             _print_checks(f"{name}: structural fidelity, derived expectations (no oracle)", derived)
 
         if args.render:
-            numeric, verdicts = asyncio.run(
+            numeric, facts, verdicts = asyncio.run(
                 _render(name, expected, project, result.pbip_path, out_root / f"{name}-render", chat)
             )
             report[name]["numeric"] = _summarize(numeric)
+            report[name]["data"] = [asdict(f) for f in facts]
             report[name]["visual"] = [asdict(v) for v in verdicts]
             _print_checks(f"{name}: numeric fidelity (Desktop)", numeric)
+            print(f"\n{name}: visuals without data (Desktop): {len(facts)}")
+            for fact in facts:
+                print(f"  [{fact.page}] {fact.detail}")
             _print_verdicts(f"{name}: visual fidelity (LLM judge)", verdicts)
 
     out_root.mkdir(parents=True, exist_ok=True)
@@ -143,14 +148,18 @@ def main(argv: list[str] | None = None) -> int:
 
 
 async def _render(name, expected, project, pbip_path, work_dir: Path, chat):
-    """Open the project in Desktop: query the numbers, screenshot the pages, then judge them."""
+    """Open the project in Desktop: query the numbers and which visuals have no data, screenshot
+    the pages once each stops changing, then judge them (told the data facts). A page that never
+    stops changing isn't judged."""
 
     from t2pbi.desktop.session import desktop_session
+    from t2pbi.fidelity.data import data_facts
     from t2pbi.fidelity.numeric import score_numeric
     from t2pbi.fidelity.visual import VisualVerdict, judge_sheet
 
     async with desktop_session(Path(pbip_path)) as desktop:
         numeric = await score_numeric(expected, project, desktop.query)
+        facts = await data_facts(project, desktop.query)
         shots = desktop.screenshot_pages(work_dir / "powerbi")
 
     references = match_screenshots(_SAMPLES / name / "screenshots", [sheet.name for sheet in expected.sheets])
@@ -169,8 +178,12 @@ async def _render(name, expected, project, pbip_path, work_dir: Path, chat):
                 why = "no Power BI page to screenshot"
             verdicts.append(VisualVerdict(sheet=sheet.name, reference="", error=f"skipped: {why}"))
             continue
-        verdicts.append(judge_sheet(chat, sheet, reference, shot))
-    return numeric, verdicts
+        if not shot.settled:
+            verdicts.append(VisualVerdict(sheet=sheet.name, reference="", error=f"skipped: {shot.unsettled_reason}"))
+            continue
+        page_facts = [f.detail for f in facts if f.page == sheet.page_name]
+        verdicts.append(judge_sheet(chat, sheet, reference, shot.path, page_facts))
+    return numeric, facts, verdicts
 
 
 def _score_corpus(root: Path, out_root: Path, chat, live) -> int:

@@ -123,10 +123,13 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
 - The output folder becomes a git repository: the first pass is the baseline commit, and every
   change the agent makes that is kept is one more commit (`git log`, `git diff` to review it).
 - The work list comes from checks derived from the workbook, validator errors, problems in the
-  report and — with Power BI Desktop — a visual judge comparing each page with your screenshots of the Tableau sheet
+  report and — with Power BI Desktop — which visuals have no data (asked of the model engine) and
+  a visual judge comparing each page with your screenshots of the Tableau sheet
   (`--reference-images`: one folder per sheet, named after it, with one or more images). Pages
   without screenshots aren't compared with a picture; without the option, Desktop isn't opened.
   The small thumbnails Tableau stores in the workbook are not used: too little detail to judge by.
+  A page is screenshotted until two captures in a row agree; one that never stops changing (a
+  map still drawing) isn't judged, and the judge is told what the data says about each visual.
 - The agent edits the report's PBIR JSON files directly, the way Microsoft's report-authoring
   tooling expects: it reads a page or visual file, looks up visual roles, formatting properties and
   literal encodings with `powerbi-report-author`, and saves the file. Every save is validated —

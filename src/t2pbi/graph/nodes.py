@@ -18,9 +18,10 @@ from langgraph.runtime import Runtime
 
 from t2pbi.desktop import bridge
 from t2pbi.desktop.modeling import eula_accepted
-from t2pbi.desktop.session import load_data
+from t2pbi.desktop.session import load_data, query_data_facts
 from t2pbi.emit import assemble_pbip
 from t2pbi.fidelity import read_project, score_structural
+from t2pbi.fidelity.data import DATA_CHECK
 from t2pbi.fidelity.derived import derive_expectations
 from t2pbi.fidelity.expectations import SheetExpectation
 from t2pbi.fidelity.project import Project
@@ -424,6 +425,11 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
 
     scores: dict[str, int] = {}
     mismatches: dict[str, list[tuple[str, str]]] = {}
+    data: dict[str, str] = {}
+    if state.desktop_pid is not None:
+        data, note = _data_facts(state.desktop_pid, project)
+        if note:
+            report.add(IssueSeverity.INFO, "refine", "data", note)
     chat = runtime.context.chat_model
     if state.desktop_pid is not None and chat is not None:
         sheets = {sheet.name: sheet for sheet in expected.sheets}
@@ -434,7 +440,8 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
             if not references or sheet is None:
                 continue
             judged = pictures.judge_page(
-                chat, state.desktop_pid, page.name, sheet, references, pictures.shot_path(work, page.name)
+                chat, state.desktop_pid, page.name, sheet, references, pictures.shot_path(work, page.name),
+                _facts_on(data, page.display_name),
             )
             if judged.score is None:
                 report.add(IssueSeverity.INFO, "refine", page.display_name, f"Not judged: {judged.error}.")
@@ -447,12 +454,13 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
             )
 
     errors = validator_failures(state.pbip_path)
-    items = build_work_list(results, state.issues, project, mismatches, errors)
-    failing = {**failures(results), **errors}
+    items = build_work_list(results, state.issues, project, mismatches, errors, data)
+    failing = {**failures(results), **errors, **data}
     if not items:
         report.add(
             IssueSeverity.INFO, "refine", "work list",
-            "Nothing to refine: every derived check passes and the validators report no errors.",
+            "Nothing to refine: every derived check passes, the validators report no errors and "
+            "every visual has data.",
         )
     for item in items:
         report.add(
@@ -547,11 +555,21 @@ def review_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
         report.add(IssueSeverity.INFO, "refine", item.page, f"No change made: {summary or 'no reason given'}.")
         return {"current_item": None, "refine_log": [*state.refine_log, outcome], "issues": report.issues}
 
+    project = read_project(project_dir)
+    data_before = {k: v for k, v in state.failing_checks.items() if _is_data_key(k)}
+    data_after = dict(data_before)
+    if state.desktop_pid is not None:
+        found, note = _data_facts(state.desktop_pid, project, [item.page])
+        if note:
+            report.add(IssueSeverity.INFO, "refine", item.page, f"{note}; its data facts are left as they were.")
+        else:
+            data_after = {k: v for k, v in data_before.items() if not k.startswith(f"{item.page}::")} | found
     after = {
         **derived_failures(state.workbook, Path(state.input_path).name, project_dir),
         **validator_failures(state.pbip_path),
+        **data_after,
     }
-    page_id = _page_id(read_project(project_dir), item.page)
+    page_id = _page_id(project, item.page)
     work = pictures.work_dir(state.out_dir)
     score_before, score_after = state.page_scores.get(item.page), None
     chat = runtime.context.chat_model
@@ -564,7 +582,7 @@ def review_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
             sheet = SheetExpectation(name=item.page, kind=_page_kind(state, item.page))
             judged = pictures.judge_page(
                 chat, state.desktop_pid, page_id, sheet, [Path(p) for p in state.references[item.page]],
-                pictures.shot_path(work, page_id, candidate=True),
+                pictures.shot_path(work, page_id, candidate=True), _facts_on(data_after, item.page),
             )
             score_after = judged.score
             if judged.error:
@@ -642,6 +660,25 @@ def _commit_message(page: str, summary: str, reasons: list[str]) -> str:
         subject = subject[:71].rsplit(" ", 1)[0] + "…"
         body.insert(0, summary)
     return subject + "\n\n" + "\n".join(body)
+
+
+def _data_facts(pid: int, project: Project, pages: list[str] | None = None) -> tuple[dict[str, str], str | None]:
+    """Visuals with no data, from Desktop's model engine: ``{"<page>::data: ...": detail}``, and
+    why they couldn't be checked (then empty)."""
+
+    try:
+        found = asyncio.run(query_data_facts(pid, project, pages))
+    except Exception as exc:  # noqa: BLE001 - unchecked data degrades to the other checks
+        return {}, f"Data not checked: the model engine couldn't be queried ({exc})"
+    return {fact.key: fact.detail for fact in found}, None
+
+
+def _is_data_key(key: str) -> bool:
+    return key.split("::", 1)[-1].startswith(DATA_CHECK)
+
+
+def _facts_on(data: dict[str, str], page: str) -> list[str]:
+    return [detail for key, detail in data.items() if key.startswith(f"{page}::")]
 
 
 def _page_id(project: Project, display_name: str) -> str | None:

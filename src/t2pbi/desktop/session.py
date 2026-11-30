@@ -11,13 +11,23 @@ opens empty). Desktop is always closed on exit, even on errors.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from t2pbi.desktop import bridge
+from t2pbi.desktop.capture import Capture, capture_settled
 from t2pbi.desktop.modeling import ModelingServer
+from t2pbi.fidelity.data import DataFact, data_facts
+from t2pbi.fidelity.project import Project
+
+
+def safe_file_name(name: str) -> str:
+    """A page name usable as a file name on Windows."""
+
+    cleaned = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in name).strip(" .")
+    return cleaned or "page"
 
 
 @dataclass
@@ -29,10 +39,20 @@ class DesktopSession:
     async def query(self, dax: str) -> list[dict[str, str]]:
         return await self.server.query(dax)
 
-    def screenshot_pages(self, out_dir: Path) -> dict[str, Path]:
-        """Every report page as a PNG; page display name -> file."""
+    def screenshot_pages(self, out_dir: Path) -> dict[str, Capture]:
+        """Every report page as a PNG, once it has stopped changing (or marked unsettled); page
+        display name -> capture. A page whose capture fails is left out."""
 
-        return bridge.screenshot_all(self.pid, out_dir)
+        captures = {}
+        for page in (bridge.instance(self.pid) or {}).get("pages", []):
+            page_id, name = page.get("id"), page.get("displayName") or page.get("id")
+            if not page_id:
+                continue
+            try:
+                captures[name] = capture_settled(self.pid, page_id, Path(out_dir) / f"{safe_file_name(name)}.png")
+            except bridge.BridgeError:
+                continue
+        return captures
 
 
 async def load_data(desktop_pid: int) -> None:
@@ -42,6 +62,15 @@ async def load_data(desktop_pid: int) -> None:
     async with ModelingServer(read_write=True) as server:
         await server.connect_desktop(desktop_pid)
         await server.refresh()
+
+
+async def query_data_facts(desktop_pid: int, project: Project, pages: Iterable[str] | None = None) -> list[DataFact]:
+    """Ask the model engine of Desktop ``desktop_pid`` which visuals have no data
+    (:func:`t2pbi.fidelity.data.data_facts`). Raises ``ModelingError`` if it can't be reached."""
+
+    async with ModelingServer() as server:
+        await server.connect_desktop(desktop_pid)
+        return await data_facts(project, server.query, pages)
 
 
 @asynccontextmanager
