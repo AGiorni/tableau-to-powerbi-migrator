@@ -53,6 +53,7 @@ def parse_workbook(loaded: LoadedWorkbook) -> TableauWorkbook:
             parameters.extend(_parse_parameters(ds_el))
             continue
         datasources.append(_parse_datasource(ds_el))
+    _unique_calculation_names(datasources)
     _add_sheet_calculations(root, datasources)
 
     hidden = _hidden_sheets(root)
@@ -68,6 +69,23 @@ def parse_workbook(loaded: LoadedWorkbook) -> TableauWorkbook:
         worksheets=worksheets,
         dashboards=dashboards,
     )
+
+
+def _unique_calculation_names(datasources: list[TableauDatasource]) -> None:
+    """Give a calculation whose caption another datasource's calculation already has the
+    datasource's name ("1 (BrownAsset Extract)"). Calculations become measures, whose names are
+    unique in the whole model; two datasources' "1" left one visual bound to a measure its table
+    didn't have (account_management)."""
+
+    seen: set[str] = set()
+    for ds in datasources:
+        for calc in ds.calculated_fields:
+            if calc.display_name.casefold() in seen:
+                base = f"{calc.display_name} ({ds.display_name})"
+                calc.caption, n = base, 2
+                while calc.caption.casefold() in seen:
+                    calc.caption, n = f"{base} {n}", n + 1
+            seen.add(calc.display_name.casefold())
 
 
 def _add_sheet_calculations(root: etree._Element, datasources: list[TableauDatasource]) -> None:

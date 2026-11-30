@@ -104,6 +104,24 @@ def test_calculations_typed_on_a_shelf_are_parsed_and_mapped(tmp_path):
     assert not [i for i in report.issues if "no mappable fields" in i.message]
 
 
+def test_calculations_of_two_datasources_get_distinct_names(tmp_path):
+    # account_management: two datasources each with a calculation captioned "1" -> one measure name.
+    twb = tmp_path / "x.twb"
+    calc = ("<column caption='1' datatype='integer' name='[{id}]' role='measure' type='quantitative'>"
+            "<calculation class='tableau' formula='1' /></column>")
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources>"
+        f"<datasource caption='Info' name='a'>{calc.format(id='Calculation_1')}</datasource>"
+        f"<datasource caption='Brown' name='b'>{calc.format(id='Calculation_2')}</datasource>"
+        "</datasources></workbook>",
+        encoding="utf-8",
+    )
+    workbook = parse_workbook(load_workbook(twb))
+    names = [c.display_name for ds in workbook.datasources for c in ds.calculated_fields]
+    assert names == ["1", "1 (Brown)"]
+    assert workbook.display_names()["Calculation_2"] == "1 (Brown)"
+
+
 @pytest.mark.parametrize(
     ("ref", "field", "aggregation", "role", "table_calc"),
     [
