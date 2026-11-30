@@ -215,6 +215,20 @@ def test_a_measure_the_chart_cannot_place_stays_in_its_tooltips():
     assert _roles(pages["line"].visuals[0]) == {"Category": ["Region"], "Y": ["Sales"], "Tooltips": ["Profit"]}
 
 
+def test_an_automatic_mark_along_a_continuous_date_is_a_line():
+    # australian_skills "The Crossover": Automatic mark, continuous month on Columns -> Tableau draws lines.
+    from t2pbi.ir.tableau_ir import TableauEncoding
+
+    over_time = _sheet(name="time", cols=[_ref("tmn:Order Date:qk")], rows=[_ref("sum:Sales:qk")],
+                       encodings=[TableauEncoding(kind="color", field=_ref("none:Segment:nk"))])
+    by_year = _sheet(name="years", cols=[_ref("yr:Order Date:ok")], rows=[_ref("sum:Sales:qk")])  # discrete
+    by_region = _sheet(name="regions", cols=[_ref("none:Region:nk")], rows=[_ref("sum:Sales:qk")])
+    pages, _ = _map(over_time, by_year, by_region)
+    assert pages["time"].visuals[0].visual_type == "lineChart"  # split by colour: lines, not stacked
+    assert pages["years"].visuals[0].visual_type == "clusteredColumnChart"
+    assert pages["regions"].visuals[0].visual_type == "clusteredColumnChart"
+
+
 def test_bars_split_by_a_colour_dimension_stack_as_tableau_does():
     from t2pbi.ir.tableau_ir import TableauEncoding
 

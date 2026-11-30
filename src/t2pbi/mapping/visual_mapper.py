@@ -450,14 +450,16 @@ def _map_worksheet(
     if ws.mark_class not in _RECOGNIZED_MARKS:
         return _fallback(all_fields, features)
 
+    # Tableau's Automatic mark is a line along a continuous date axis, bars otherwise.
+    mark = "Line" if ws.mark_class == "Automatic" and _continuous_date(ws) else ws.mark_class
     # Tableau convention: cols = X axis, rows = Y axis. A measure on cols -> horizontal bars.
     horizontal = bool(col_measures) and not row_measures
     if horizontal:
         axis, values, trellis = row_dims, col_measures, col_dims
-        visual_type = _HORIZONTAL_TYPE.get(ws.mark_class, "clusteredBarChart")
+        visual_type = _HORIZONTAL_TYPE.get(mark, "clusteredBarChart")
     else:
         axis, values, trellis = col_dims, (row_measures or col_measures), row_dims
-        visual_type = _VERTICAL_TYPE.get(ws.mark_class, "clusteredColumnChart")
+        visual_type = _VERTICAL_TYPE.get(mark, "clusteredColumnChart")
     if color_dims:
         visual_type = _STACKED_TYPE.get(visual_type, visual_type)  # Tableau stacks split bars
 
@@ -486,6 +488,16 @@ def _map_worksheet(
         sort_field=values[0] if values else None,
         rationale="cols=X (Category), rows=Y; trellis dim -> Rows (small multiples), colour -> Series.",
     )
+
+
+# Tableau date levels: truncations (tmn = month of each year) and date parts (mn = month).
+_DATE_LEVEL_CODES = {"tyr", "tqr", "tmn", "twk", "tdy", "yr", "qr", "mn", "wk", "dy", "wd"}
+
+
+def _continuous_date(ws: TableauWorksheet) -> bool:
+    """A date on Columns or Rows drawn as a continuous axis (green pill: ``tmn:Order Date:qk``)."""
+
+    return any(r.aggregation in _DATE_LEVEL_CODES and r.role is TableauRole.MEASURE for r in [*ws.cols, *ws.rows])
 
 
 def _map_filters(
