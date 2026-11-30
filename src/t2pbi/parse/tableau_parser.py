@@ -79,11 +79,14 @@ def _unique_calculation_names(datasources: list[TableauDatasource]) -> None:
 
     seen: set[str] = set()
     for ds in datasources:
+        # A measure can't share its name with a column of its table either (account_management:
+        # a calculation "Ela?" beside the column "Ela?").
+        columns = {c.display_name.casefold() for c in ds.columns}
         for calc in ds.calculated_fields:
-            if calc.display_name.casefold() in seen:
+            if calc.display_name.casefold() in seen | columns:
                 base = f"{calc.display_name} ({ds.display_name})"
                 calc.caption, n = base, 2
-                while calc.caption.casefold() in seen:
+                while calc.caption.casefold() in seen | columns:
                     calc.caption, n = f"{base} {n}", n + 1
             seen.add(calc.display_name.casefold())
 
@@ -718,6 +721,9 @@ def _parse_dashboard(db_el: etree._Element) -> TableauDashboard:
         for z in primary.iter("zone"):
             type_v2 = z.get("type-v2")
             name = z.get("name")
+            # A zone the author hid (or one inside a hidden container) isn't on the dashboard as
+            # viewers open it; drawn visible, it covers the zone shown in its place (hospitality).
+            hidden = any(a.get("hidden-by-user") == "true" for a in [z, *z.iterancestors("zone")])
             geom = {
                 "x": int(z.get("x") or 0),
                 "y": int(z.get("y") or 0),
@@ -727,11 +733,12 @@ def _parse_dashboard(db_el: etree._Element) -> TableauDashboard:
             if type_v2 == "filter":
                 zones.append(
                     TableauDashboardZone(
-                        kind="filter", worksheet=name, field=_parse_field_ref(z.get("param")), **geom
+                        kind="filter", worksheet=name, field=_parse_field_ref(z.get("param")),
+                        hidden=hidden, **geom,
                     )
                 )
             elif name and type_v2 is None:  # worksheet zones carry a name and no type-v2
-                zones.append(TableauDashboardZone(kind="worksheet", worksheet=name, **geom))
+                zones.append(TableauDashboardZone(kind="worksheet", worksheet=name, hidden=hidden, **geom))
 
     worksheet_names = list(
         dict.fromkeys(z.worksheet for z in zones if z.kind == "worksheet" and z.worksheet)

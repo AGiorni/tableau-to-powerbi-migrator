@@ -104,6 +104,44 @@ def test_calculations_typed_on_a_shelf_are_parsed_and_mapped(tmp_path):
     assert not [i for i in report.issues if "no mappable fields" in i.message]
 
 
+def test_zones_the_author_hid_are_kept_hidden(tmp_path):
+    # hospitality "Overview": a hidden "#checkin by weekday" zone over the shown "trend checkin" one.
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><dashboards><dashboard name='D'><zones>"
+        "<zone id='1' type-v2='layout-basic' x='0' y='0' w='100' h='100'>"
+        "<zone id='2' name='trend' x='0' y='0' w='50' h='50' />"
+        "<zone id='3' name='weekday' hidden-by-user='true' x='0' y='0' w='50' h='50' />"
+        "<zone id='4' type-v2='layout-flow' hidden-by-user='true' x='50' y='0' w='50' h='50'>"
+        "<zone id='5' name='inside' x='50' y='0' w='50' h='50' /></zone>"
+        "<zone id='6' name='weekday' type-v2='color' x='90' y='0' w='10' h='10' />"  # its legend
+        "</zone></zones></dashboard></dashboards></workbook>",
+        encoding="utf-8",
+    )
+    workbook = parse_workbook(load_workbook(twb))
+    dashboard = workbook.dashboards[0]
+    assert [(z.worksheet, z.hidden) for z in dashboard.zones if z.kind == "worksheet"] == [
+        ("trend", False), ("weekday", True), ("inside", True)]  # the legend zone isn't a sheet
+    assert dashboard.worksheet_names == ["trend", "weekday", "inside"]
+
+    # On the Power BI page: every visual is there (a show/hide button can bring one back), the
+    # hidden ones written hidden so they don't cover the one shown.
+    from t2pbi.emit.pbir_writer import build_visual_json
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBITable
+    from t2pbi.ir.tableau_ir import TableauWorksheet
+    from t2pbi.mapping.report import MigrationReport
+    from t2pbi.mapping.visual_mapper import map_visuals
+
+    sheets = [TableauWorksheet(name=n, mark_class="Text", rows=[_parse_field_ref("[ds].[none:Region:nk]")])
+              for n in ("trend", "weekday", "inside")]
+    workbook = workbook.model_copy(update={"worksheets": sheets})
+    model = PBIModel(name="M", tables=[PBITable(name="T", columns=[
+        PBIColumn(name="Region", data_type=PBIDataType.STRING, source_column="Region")])])
+    page = next(p for p in map_visuals(workbook, model, MigrationReport()) if p.display_name == "D")
+    hidden = {v.source_sheet: build_visual_json(v).get("isHidden", False) for v in page.visuals}
+    assert hidden == {"trend": False, "weekday": True, "inside": True}
+
+
 def test_calculations_of_two_datasources_get_distinct_names(tmp_path):
     # account_management: two datasources each with a calculation captioned "1" -> one measure name.
     twb = tmp_path / "x.twb"
@@ -120,6 +158,20 @@ def test_calculations_of_two_datasources_get_distinct_names(tmp_path):
     names = [c.display_name for ds in workbook.datasources for c in ds.calculated_fields]
     assert names == ["1", "1 (Brown)"]
     assert workbook.display_names()["Calculation_2"] == "1 (Brown)"
+
+
+def test_a_calculation_named_like_a_column_of_its_datasource_is_renamed(tmp_path):
+    # account_management: calculation "Ela?" beside the column "Ela?": Desktop won't open the model.
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource caption='Teal' name='a'>"
+        "<column datatype='string' name='[Ela?]' role='dimension' type='nominal' />"
+        "<column caption='Ela?' datatype='string' name='[Calculation_1]' role='dimension' type='nominal'>"
+        "<calculation class='tableau' formula='[Ela?]' /></column></datasource></datasources></workbook>",
+        encoding="utf-8",
+    )
+    calc = parse_workbook(load_workbook(twb)).datasources[0].calculated_fields[0]
+    assert calc.display_name == "Ela? (Teal)"
 
 
 @pytest.mark.parametrize(

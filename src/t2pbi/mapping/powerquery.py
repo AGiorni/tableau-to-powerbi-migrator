@@ -64,17 +64,26 @@ def _csv(connection: TableauConnection, columns: list[PBIColumn]) -> str:
     return _finish(steps, "Headers", columns)
 
 
-def csv_file_source(path: str, columns: list[PBIColumn], absent: list[PBIColumn] | None = None) -> str:
+def csv_file_source(
+    path: str, columns: list[PBIColumn], absent: list[PBIColumn] | None = None, distinct: bool = False
+) -> str:
     """A query reading a CSV file t2pbi wrote (an unpacked extract). ``absent`` columns aren't in
-    the file: they're added empty, so the model's columns all exist when the table loads."""
+    the file: they're added empty, so the model's columns all exist when the table loads.
+    ``distinct`` keeps only ``columns``, each combination once (a table read from a file that
+    holds other tables' columns too)."""
 
     connection = TableauConnection(cls="textscan", filename=path)
     query = _csv(connection, columns)
-    if not absent:
+    if not absent and not distinct:
         return query
     body, last = query.rsplit("\nin\n    ", 1)
     steps = [body]
-    for column in absent:
+    if distinct and columns:
+        names = ", ".join(f'"{_esc(c.source_column)}"' for c in columns)
+        steps.append(f"Selected = Table.SelectColumns({last}, {{{names}}})")
+        steps.append("Distinct = Table.Distinct(Selected)")
+        last = "Distinct"
+    for column in absent or []:
         steps.append(
             f'Added{len(steps)} = Table.AddColumn({last}, "{_esc(column.source_column)}", each null, '
             f'{_M_TYPES.get(column.data_type, "type any")})'

@@ -327,7 +327,7 @@ def _map_dashboards(
                         f"Worksheet '{zone.worksheet}' has no migrated visual; omitted from dashboard.",
                     )
                     continue
-                visuals.append(source.model_copy(update={"name": new_object_name(), **box}))
+                visuals.append(source.model_copy(update={"name": new_object_name(), "hidden": zone.hidden, **box}))
             elif zone.kind == "filter" and zone.field is not None:
                 field = _resolve_field(zone.field, column_table, measure_table, display_names)
                 if field is None or (field.entity, field.property) in seen_fields:
@@ -347,7 +347,7 @@ def _map_dashboards(
                     visuals.append(
                         PBIVisual(
                             name=new_object_name(), visual_type="slicer", title=field.property,
-                            wells=wells, **box,
+                            wells=wells, hidden=zone.hidden, **box,
                         )
                     )
         if visuals:

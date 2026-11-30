@@ -203,11 +203,15 @@ def _map_datasource(
     _ensure_relationship_columns(tables, relationships, sources)
 
     # Build partitions after columns (incl. hidden keys) are final so M types the whole table.
+    flattened = flattened_table([r.name for r in relations], exported) if exported else None
     for table in tables:
         relation, connection = table_sources[table.name]
-        unpacked = table_for(relation.name, exported, single_table) if exported else None
+        unpacked = (table_for(relation.name, exported, single_table) or flattened) if exported else None
         if unpacked is not None:
-            table.partition = _extract_partition(table, unpacked, report)
+            # A flattened extract repeats a joined table's rows once per row of the primary one:
+            # keep its own columns, once each, so it can be the "one" side of its relationship.
+            lookup = flattened is not None and unpacked is flattened and relation.name != primary
+            table.partition = _extract_partition(table, unpacked, report, distinct=lookup)
         else:
             if exported:
                 report.add(
@@ -220,10 +224,13 @@ def _map_datasource(
     return tables, relationships
 
 
-def _extract_partition(table: PBITable, unpacked: ExportedTable, report: MigrationReport) -> PBIPartition:
+def _extract_partition(
+    table: PBITable, unpacked: ExportedTable, report: MigrationReport, distinct: bool = False
+) -> PBIPartition:
     """Load a table from the CSV its extract table was unpacked to. Each column is matched to
     the file's header by its source name, else its own name; one the file lacks stays in the
-    model, filled with blanks, and is reported."""
+    model, filled with blanks, and is reported. ``distinct``: keep only the table's columns, each
+    row once (a joined table read from a flattened extract)."""
 
     header = set(unpacked.columns)
     # Tableau can keep a source name padded the way the original file had it ("\nOrder Date   ")
@@ -251,7 +258,20 @@ def _extract_partition(table: PBITable, unpacked: ExportedTable, report: Migrati
         IssueSeverity.INFO, "model", table.name,
         f"Loads from the data packaged in the workbook ({Path(unpacked.path).name}, {unpacked.rows:,} rows).",
     )
-    return PBIPartition(name=f"{table.name}-partition", m_source=csv_file_source(unpacked.path, present, absent))
+    return PBIPartition(name=f"{table.name}-partition",
+                        m_source=csv_file_source(unpacked.path, present, absent, distinct=distinct))
+
+
+def flattened_table(relation_names: list[str], tables: dict[str, ExportedTable]) -> ExportedTable | None:
+    """The one table an extract stores a multi-table datasource in, flattened (Tableau's single
+    "Extract" table holding every joined table's columns), or None when the extract keeps a table
+    per logical table."""
+
+    if len(relation_names) < 2 or len(tables) != 1:
+        return None
+    if any(table_for(name, tables, single_table=False) is not None for name in relation_names):
+        return None
+    return next(iter(tables.values()))
 
 
 def _words(name: str) -> str:

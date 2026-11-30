@@ -68,6 +68,7 @@ def build_visual_json(visual: PBIVisual) -> dict:
         "visual": _visual_body(visual, query),
         **({"filterConfig": {"filters": [filter_json(f, i) for i, f in enumerate(visual.filters)]}}
            if visual.filters else {}),
+        **({"isHidden": True} if visual.hidden else {}),
         **({"annotations": [{"name": SHEET_ANNOTATION, "value": visual.source_sheet}]} if visual.source_sheet else {}),
     }
 

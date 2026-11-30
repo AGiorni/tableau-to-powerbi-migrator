@@ -133,6 +133,26 @@ def test_a_datasource_that_is_an_extract_keeps_its_table(tmp_path):
     assert (ds.extract.path, ds.extract.tables) == ("Data/Extracts/hyper_0.hyper", ["Extract"])
 
 
+def test_a_flattened_extract_loads_every_joined_table():
+    # call_center (Tableau Public): calls joined to a shapefile, extracted as one "Extract" table
+    # with both tables' columns. The calls table kept the author's path; nothing loaded.
+    from t2pbi.ingest.extracts import ExportedTable
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType
+    from t2pbi.mapping.model_mapper import flattened_table
+    from t2pbi.mapping.powerquery import csv_file_source
+
+    one = {"Extract": ExportedTable(path="x.csv", columns=["id", "state", "NAME"], rows=3)}
+    assert flattened_table(["Call Center.csv", "states.shp"], one) is one["Extract"]
+    assert flattened_table(["Call Center.csv"], one) is None  # a single table: not flattened
+    per_table = {"Orders_" + "A" * 32: ExportedTable(path="o.csv", columns=["id"], rows=1)}
+    assert flattened_table(["Orders", "Returns"], per_table) is None  # a table per logical table
+
+    lookup = csv_file_source("x.csv", [PBIColumn(name="Name", data_type=PBIDataType.STRING, source_column="NAME")],
+                             distinct=True)
+    assert 'Selected = Table.SelectColumns(Typed, {"NAME"})' in lookup
+    assert lookup.endswith("Distinct = Table.Distinct(Selected)\nin\n    Distinct")
+
+
 def test_a_padded_source_name_finds_its_extract_column():
     # Regression (spend_analytics, Tableau Public): the workbook keeps the source name as
     # "\nOrder Date        " while the extract's column is "Order Date"; the column was left blank,

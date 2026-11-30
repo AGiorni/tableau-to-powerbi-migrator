@@ -246,6 +246,11 @@ class TableauDashboardZone(BaseModel):
     kind: str = Field(description="'worksheet' or 'filter'.")
     worksheet: str | None = Field(default=None, description="Embedded/target worksheet name.")
     field: TableauFieldRef | None = Field(default=None, description="Filtered field (filter zones).")
+    hidden: bool = Field(
+        default=False,
+        description="Hidden by the author (itself or a container holding it): not shown when the "
+        "dashboard opens, though a show/hide button can bring it back.",
+    )
     # Position/size in Tableau's 100000 x 100000 dashboard grid.
     x: int = 0
     y: int = 0

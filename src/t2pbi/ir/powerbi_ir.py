@@ -159,6 +159,7 @@ class PBIVisual(BaseModel):
     sort_field: PBIFieldRef | None = Field(default=None, description="Field to sort the visual by.")
     sort_descending: bool = True
     filters: list[PBIFilter] = Field(default_factory=list)
+    hidden: bool = Field(default=False, description="On the page but hidden (a Tableau zone the author hid).")
     tooltip_page: str | None = Field(
         default=None, description="Name of the report-page tooltip shown on hover (a viz in tooltip)."
     )
