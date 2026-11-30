@@ -266,14 +266,18 @@ def _properties(node) -> list[str]:
 
 def _is_row_count(table: str, expr: dict, project: Project | None) -> bool:
     """A count of the table's rows: a Count aggregation over one of its columns, or a measure whose
-    DAX is ``COUNTROWS('<table>')``."""
+    DAX is ``COUNTROWS('<table>')``, or the measure Tableau's data pane names "<table> (Count)"
+    counting one table's rows (a single-table datasource's table is named after the datasource,
+    not its logical table)."""
 
     agg = expr.get("Aggregation")
     if agg and agg.get("Function") in (AGGREGATIONS["count"], AGGREGATIONS["countd"]):
         return _entity(agg["Expression"]) == table
     measure = expr.get("Measure")
     if measure and project is not None:
-        _, dax = project.measures.get(measure.get("Property", ""), ("", ""))
-        pattern = rf"^\s*COUNTROWS\s*\(\s*'?{re.escape(table)}'?\s*\)\s*$"
+        name = measure.get("Property", "")
+        _, dax = project.measures.get(name, ("", ""))
+        counted = re.escape(table) if name != f"{table} (Count)" else r"[^']+|'(?:[^']|'')+'"
+        pattern = rf"^\s*COUNTROWS\s*\(\s*(?:'{re.escape(table)}'|{counted})\s*\)\s*$"
         return re.match(pattern, dax, re.IGNORECASE) is not None
     return False

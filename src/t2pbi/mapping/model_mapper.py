@@ -131,7 +131,7 @@ def _add_row_count_measures(workbook: TableauWorkbook, model: PBIModel, report: 
                 wanted.append(table)
     existing = {m.name for t in model.tables for m in t.measures}
     for counted in wanted:
-        target = _count_target(counted, model)
+        target = _count_target(counted, model, workbook)
         if target is None:
             report.add(
                 IssueSeverity.WARNING, "model", counted,
@@ -146,12 +146,17 @@ def _add_row_count_measures(workbook: TableauWorkbook, model: PBIModel, report: 
         existing.add(name)
 
 
-def _count_target(counted: str, model: PBIModel) -> PBITable | None:
-    """The table a Tableau row count refers to: the one named after its logical table, or the
-    model's only table (a single-table datasource is named after the datasource instead)."""
+def _count_target(counted: str, model: PBIModel, workbook: TableauWorkbook) -> PBITable | None:
+    """The table a Tableau row count refers to: the one named after its logical table; for a
+    single-table datasource, which is named after the datasource instead, the table of the
+    datasource that has that logical table; else the model's only table."""
 
+    names = {counted, _sanitize_name(counted)}
+    for ds in workbook.datasources:
+        if len(ds.relations) == 1 and ds.relations[0].name == counted:
+            names.add(_sanitize_name(ds.display_name))
     for table in model.tables:
-        if table.name in (counted, _sanitize_name(counted)):
+        if table.name in names:
             return table
     return model.tables[0] if len(model.tables) == 1 else None
 

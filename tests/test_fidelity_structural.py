@@ -198,6 +198,13 @@ def test_matches_row_count_as_aggregation_or_countrows_measure():
     measure = {"Measure": {"Expression": {"SourceRef": {"Entity": "Orders"}}, "Property": "Order Count"}}
     assert matches(FieldSpec("Orders", "rowcount"), measure, project)
     assert not matches(FieldSpec("Returns", "rowcount"), measure, project)
+    # The data pane's "<logical table> (Count)" counting the table its datasource became.
+    project.measures["Hospitality.csv (Count)"] = ("Hospitality", "COUNTROWS('Hospitality')")
+    named = {"Measure": {"Expression": {"SourceRef": {"Entity": "Hospitality"}}, "Property": "Hospitality.csv (Count)"}}
+    assert matches(FieldSpec("Hospitality.csv", "rowcount"), named, project)
+    assert not matches(FieldSpec("Orders", "rowcount"), named, project)
+    project.measures["Hospitality.csv (Count)"] = ("Hospitality", "COUNTROWS(FILTER('Hospitality', 1))")
+    assert not matches(FieldSpec("Hospitality.csv", "rowcount"), named, project)  # not a plain row count
 
 
 def test_read_project_reads_titles_page_types_and_multiline_measures(tmp_path):

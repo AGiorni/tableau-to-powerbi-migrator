@@ -281,6 +281,31 @@ def test_a_row_count_of_a_single_table_source_finds_its_table():
     assert [(m.name, m.expression) for m in model.tables[0].measures] == [("Orders (Count)", "COUNTROWS('Sample - Superstore')")]
 
 
+def test_a_row_count_finds_its_single_table_source_among_several():
+    # Regression (hospitality, Tableau Public): two datasources, each one table named after the
+    # datasource ("Hospitality"), not its logical table ("Hospitality.csv"): the count was dropped.
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIModel, PBITable
+    from t2pbi.ir.tableau_ir import (
+        TableauDatasource,
+        TableauEncoding,
+        TableauRelation,
+        TableauWorkbook,
+    )
+    from t2pbi.mapping.model_mapper import _add_row_count_measures
+
+    def table(name):
+        return PBITable(name=name, columns=[PBIColumn(name="x", data_type="string", source_column="x")])
+
+    model = PBIModel(name="M", tables=[table("Property"), table("Hospitality")])
+    sources = [TableauDatasource(name="a", caption="Property", relations=[TableauRelation(name="Sheet1")]),
+               TableauDatasource(name="b", caption="Hospitality", relations=[TableauRelation(name="Hospitality.csv")])]
+    sheet = _sheet(encodings=[TableauEncoding(kind="text", field=_ref("cnt:Hospitality.csv_" + "E" * 32 + ":qk"))])
+    _add_row_count_measures(TableauWorkbook(source_name="W", worksheets=[sheet], datasources=sources), model, MigrationReport())
+    assert [(m.name, m.expression) for m in model.tables[1].measures] == [
+        ("Hospitality.csv (Count)", "COUNTROWS('Hospitality')")]
+    assert not model.tables[0].measures
+
+
 # ------------------------------------------------------------------------------------------------
 # Found by the local corpus (samples/local): fields with display names, sheets with no axis.
 # ------------------------------------------------------------------------------------------------
