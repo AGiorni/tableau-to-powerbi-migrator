@@ -28,6 +28,7 @@ from t2pbi.fidelity.project import Project
 from t2pbi.fidelity.references import match_screenshots
 from t2pbi.graph.state import MigrationContext, MigrationState
 from t2pbi.ingest import extracts, load_workbook
+from t2pbi.ir.tableau_ir import strip_brackets
 from t2pbi.mapping import expression_translator, model_mapper, visual_mapper
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_router_llm import LLMVisualRouter
@@ -122,6 +123,7 @@ def translate_expressions(state: MigrationState, runtime: Runtime[MigrationConte
     assert state.model is not None and state.workbook is not None
     chat = runtime.context.chat_model
     schema = expression_translator.schema_context(state.model, state.workbook.display_names())
+    views = expression_translator.view_contexts(state.workbook, state.model)
     translations = {
         key: expression_translator.translate_calc(
             calc,
@@ -129,6 +131,7 @@ def translate_expressions(state: MigrationState, runtime: Runtime[MigrationConte
             schema_context=schema,
             chat_model=chat,
             feedback=state.dax_feedback.get(key),
+            view_context=views.get(strip_brackets(calc.name)),
         )
         for key, calc in state.pending_expressions.items()
     }

@@ -35,6 +35,7 @@ from t2pbi.ir.tableau_ir import (
     TableauSort,
     TableauWorkbook,
     TableauWorksheet,
+    TableCalcAddressing,
     strip_brackets,
 )
 
@@ -668,6 +669,7 @@ def _parse_worksheet(ws_el: etree._Element) -> TableauWorksheet:
         encodings=encodings,
         measure_names=_parse_measure_names(ws_el),
         measure_values_on=measure_values_on,
+        table_calcs=_parse_table_calcs(ws_el),
         dual_axes=_parse_dual_axes(ws_el),
         is_map=_is_map_worksheet(ws_el),
         title=title,
@@ -802,6 +804,24 @@ def _is_map_worksheet(ws_el: etree._Element) -> bool:
         if shelf and "(generated)" in shelf and ("Latitude" in shelf or "Longitude" in shelf):
             return True
     return False
+
+
+def _parse_table_calcs(ws_el: etree._Element) -> list[TableCalcAddressing]:
+    """How the sheet computes its table calculations: each column instance's ``<table-calc>``
+    (``ordering-type`` Rows/Columns/Field/..., and ``ordering-field`` for Field)."""
+
+    out: list[TableCalcAddressing] = []
+    for inst in ws_el.iterfind("./table/view/datasource-dependencies/column-instance"):
+        calc = inst.find("./table-calc")
+        column = strip_brackets((inst.get("column") or "").rsplit(".[", 1)[-1])
+        if calc is None or not column or any(a.column == column for a in out):
+            continue
+        out.append(TableCalcAddressing(
+            column=column,
+            ordering=calc.get("ordering-type") or "Rows",
+            field=_parse_field_ref(calc.get("ordering-field")),
+        ))
+    return out
 
 
 def _parse_measure_names(ws_el: etree._Element) -> list[TableauFieldRef]:

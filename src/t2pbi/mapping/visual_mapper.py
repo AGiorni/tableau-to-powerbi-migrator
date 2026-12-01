@@ -18,6 +18,7 @@ counts of a logical table, bound to the ``COUNTROWS`` measure the model mapper a
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from t2pbi.ir.powerbi_ir import (
     FieldKind,
@@ -101,21 +102,8 @@ def map_visuals(
     """
 
     router = router or DefaultRouter()
-    column_table: dict = {c.name: t.name for t in model.tables for c in t.columns}
-    measure_table = {m.name: t.name for t in model.tables for m in t.measures}
+    column_table, measure_table, display_names = _lookups(workbook, model)
     column_types = {(t.name, c.name): c.data_type for t in model.tables for c in t.columns}
-    # Shelves reference fields by internal name; the model's columns and measures carry the names
-    # Tableau shows (captions). Resolve every reference through this map.
-    display_names: dict = workbook.display_names()
-    # Two datasources may each have a field of one internal name, shown differently ("Number of
-    # Records" / "Number of Records (Quota)"), and two tables a column of one name (call_center:
-    # "Call Center"): a shelf field resolves in its own datasource first, keyed (datasource, name).
-    for ds in workbook.datasources:
-        for f in [*ds.columns, *ds.calculated_fields, *ds.sets]:
-            display_names[(ds.name, strip_brackets(f.name))] = f.display_name
-    column_table.update(
-        {(t.source_datasource, c.name): t.name for t in model.tables if t.source_datasource for c in t.columns}
-    )
     # Calculation formulas by internal name: a few chart recipes are recognised by them.
     formulas = {strip_brackets(c.name): c.formula for ds in workbook.datasources for c in ds.calculated_fields}
     tooltip_sheets = {name for ws in workbook.worksheets for name in ws.tooltip_sheets}
@@ -243,6 +231,34 @@ def _to_visual(
         sort_descending=sort_descending,
         **_VISUAL_BOX,
     )
+
+
+def _lookups(workbook: TableauWorkbook, model: PBIModel) -> tuple[dict, dict[str, str], dict]:
+    """The maps a shelf field resolves through: column -> table, measure -> table, internal
+    name -> the name Tableau shows."""
+
+    column_table: dict = {c.name: t.name for t in model.tables for c in t.columns}
+    measure_table = {m.name: t.name for t in model.tables for m in t.measures}
+    # Shelves reference fields by internal name; the model's columns and measures carry the names
+    # Tableau shows (captions). Resolve every reference through this map.
+    display_names: dict = workbook.display_names()
+    # Two datasources may each have a field of one internal name, shown differently ("Number of
+    # Records" / "Number of Records (Quota)"), and two tables a column of one name (call_center:
+    # "Call Center"): a shelf field resolves in its own datasource first, keyed (datasource, name).
+    for ds in workbook.datasources:
+        for f in [*ds.columns, *ds.calculated_fields, *ds.sets]:
+            display_names[(ds.name, strip_brackets(f.name))] = f.display_name
+    column_table.update(
+        {(t.source_datasource, c.name): t.name for t in model.tables if t.source_datasource for c in t.columns}
+    )
+    return column_table, measure_table, display_names
+
+
+def field_resolver(workbook: TableauWorkbook, model: PBIModel) -> Callable[[TableauFieldRef], PBIFieldRef | None]:
+    """Resolve a shelf field to the model column, aggregation or measure a visual binds."""
+
+    column_table, measure_table, display_names = _lookups(workbook, model)
+    return lambda ref: _resolve_field(ref, column_table, measure_table, display_names)
 
 
 def _sort_of(

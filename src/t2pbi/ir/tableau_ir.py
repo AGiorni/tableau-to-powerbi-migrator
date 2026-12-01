@@ -207,6 +207,20 @@ class TableauEncoding(BaseModel):
     field: TableauFieldRef
 
 
+class TableCalcAddressing(BaseModel):
+    """How a sheet computes a table calculation (Tableau's "Compute using"), from the
+    ``<table-calc>`` of its column instance."""
+
+    column: str = Field(description="Internal name of the field the table calculation is (Calculation_1).")
+    ordering: str = Field(
+        default="Rows",
+        description="Tableau ordering-type, the direction of travel: Columns (table down: along the "
+        "Rows dimensions), Rows (table across: along the Columns dimensions), Field (along "
+        "``field``), Pane, Table, ...",
+    )
+    field: TableauFieldRef | None = Field(default=None, description="The field computed along, for Field.")
+
+
 class TableauSort(BaseModel):
     """A sort on a shelf: ``dimension`` ordered by ``by`` (a measure), or by itself when None."""
 
@@ -258,6 +272,9 @@ class TableauWorksheet(BaseModel):
     measure_values_on: list[str] = Field(
         default_factory=list,
         description="The shelves ('rows'/'cols') that hold Measure Values as an axis.",
+    )
+    table_calcs: list[TableCalcAddressing] = Field(
+        default_factory=list, description="How this sheet computes the table calculations it shows."
     )
     dual_axes: dict[str, list[str]] = Field(
         default_factory=dict,

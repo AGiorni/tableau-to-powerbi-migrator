@@ -219,6 +219,26 @@ def test_a_calculated_column_grouping_its_own_table_is_rejected(own, dax, reject
     assert rejected is any("groups its own table" in r for r in check.rejections)
 
 
+@pytest.mark.parametrize(
+    ("own", "dax", "rejected"),
+    [
+        # spend_analytics: {fixed: min([Date])} kept the row's other filters; Desktop refused the model.
+        ("T::Doubled", "CALCULATE(MIN('T'[Amount]), ALL('T'[Amount]))", True),
+        ("T::Doubled", "CALCULATE(MIN('T'[Amount]), REMOVEFILTERS('T'[Amount]))", True),
+        ("T::Doubled", "CALCULATE(MIN('T'[Amount]), ALL('T'))", False),
+        ("T::Doubled", "CALCULATE(SUM('T'[Amount]), ALLEXCEPT('T', 'T'[Amount]))", False),
+        ("T::Doubled", "'T'[Amount] * 2", False),
+        # A measure has no row to transition from.
+        ("T::Avg", "CALCULATE(MIN('T'[Amount]), ALL('T'[Amount]))", False),
+    ],
+)
+def test_a_calculated_column_keeping_its_rows_filters_in_calculate_is_rejected(own, dax, rejected):
+    check = check_dax(dax, _model_for_cycles(), own=own)
+
+    assert check.accepted is not rejected
+    assert rejected is any("CALCULATE filters every column of the current row" in r for r in check.rejections)
+
+
 def test_a_self_referencing_translation_is_retried_with_the_reason(superstore_twb, tmp_path, fake_chat):
     # The first answer for Profit Ratio uses itself; the retry, sent the reason, doesn't.
     answers = iter(["DIVIDE([Profit Ratio], 2)", "DIVIDE(SUM('Superstore'[Sales]), 2)"])

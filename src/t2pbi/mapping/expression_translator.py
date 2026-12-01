@@ -12,8 +12,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from t2pbi.ir.powerbi_ir import PBIModel
-from t2pbi.ir.tableau_ir import TableauCalculatedField
+from t2pbi.ir.powerbi_ir import FieldKind, PBIFieldRef, PBIModel
+from t2pbi.ir.tableau_ir import TableauCalculatedField, TableauWorkbook, strip_brackets
 from t2pbi.llm import message_text, provider_error_message
 from t2pbi.mapping.model_mapper import PARAMETERS_FOLDER, UNTRANSLATED_DAX
 from t2pbi.validate import validate_dax
@@ -52,6 +52,24 @@ _SYSTEM_PROMPT = (
     "computed for the whole table) is MAX('T'[x]).\n"
     "- Translate LOD expressions ({FIXED}/{INCLUDE}/{EXCLUDE}) using CALCULATE + ALLEXCEPT/"
     "ALL/VALUES as appropriate.\n"
+    "- Tableau table calculations (INDEX, FIRST, LAST, LOOKUP, RUNNING_*, WINDOW_*, RANK*, TOTAL) "
+    "compute across the marks of a view. When the prompt says which columns the view computes "
+    "them along, use DAX window functions over R = ALLSELECTED(those columns), ordered as the "
+    "prompt says (by the columns, or ADDCOLUMNS(R, \"@v\", [Measure]) ordered by [@v] when the "
+    "view sorts by a measure):\n"
+    "  INDEX() -> ROWNUMBER(R, ORDERBY(...)); FIRST() = 0 -> ROWNUMBER(R, ORDERBY(...)) = 1; "
+    "LAST() = 0 -> ROWNUMBER(R, ORDERBY(...)) = COUNTROWS(R)\n"
+    "  LOOKUP(x, -n) -> CALCULATE(x, OFFSET(-n, R, ORDERBY(...)))\n"
+    "  RUNNING_SUM(x) -> SUMX(WINDOW(1, ABS, 0, REL, R, ORDERBY(...)), x); RUNNING_AVG/MIN/MAX "
+    "likewise with AVERAGEX/MINX/MAXX\n"
+    "  WINDOW_SUM/AVG/MIN/MAX(x) -> SUMX/AVERAGEX/MINX/MAXX(R, x); TOTAL(x) -> CALCULATE(x, R)\n"
+    "  RANK(x) -> RANK(SKIP, R, ORDERBY(x, DESC)); RANK_DENSE(x) -> RANK(DENSE, R, ORDERBY(x, DESC))\n"
+    "  x is evaluated per row of R, so write a measure or CALCULATE(aggregation) there, never a "
+    "bare column. Only the positional ones (INDEX, FIRST, LAST, LOOKUP, PREVIOUS_VALUE, RUNNING_*, "
+    "RANK*) are wrapped in IF(ISINSCOPE(<the last of those columns>), ..., BLANK()): a total row "
+    "has no current row to number or offset. Never wrap TOTAL or WINDOW_*: they have a value at a "
+    "total too, and a visual that doesn't group by that column would show nothing. Without such "
+    "columns, translate what the formula computes over the whole selection.\n"
     "- If a construct cannot be translated, return BLANK() and nothing else."
 )
 
@@ -74,10 +92,15 @@ _COLUMN_SYSTEM_PROMPT = (
     "{AGG([x])} without dimensions is CALCULATE(AGG('T'[x]), ALL('T')).\n"
     "- Keep the result's data type: a Tableau boolean is TRUE()/FALSE(), a missing value (NULL, "
     "an IF without ELSE) is BLANK().\n"
+    "- In a calculated column, VALUES('T'[c]) and ALL('T'[c]) are not filtered by the current row: "
+    "they hold every value in the table. Only CALCULATE(..., ALLEXCEPT('T', 'T'[c])) narrows to "
+    "the current row's c. So {FIXED [c] : SUM([x])} is CALCULATE(SUM('T'[x]), ALLEXCEPT('T', "
+    "'T'[c])), never an iterator over VALUES at the top level.\n"
     "- Never group the field's own table (SUMMARIZE, GROUPBY or ADDCOLUMNS over 'T', ALL('T') or "
     "FILTER('T', ...)): the column would depend on every other calculated column of 'T' and Power "
-    "BI refuses the model (circular dependency). Iterate the values of named columns instead, "
-    "e.g. MAXX(VALUES('T'[c]), CALCULATE(SUM('T'[x]), ALLEXCEPT('T', 'T'[c], 'T'[d]))).\n"
+    "BI refuses the model (circular dependency). For a nested LOD, iterate a named column inside "
+    "the outer FIXED: {FIXED [c] : MAX({FIXED [c], [d] : SUM([x])})} is "
+    "CALCULATE(MAXX(VALUES('T'[d]), CALCULATE(SUM('T'[x]))), ALLEXCEPT('T', 'T'[c])).\n"
     "- If a construct cannot be translated, return BLANK() and nothing else."
 )
 
@@ -113,8 +136,12 @@ def translate_calc(
     schema_context: str,
     chat_model: Any,
     feedback: list[str] | None = None,
+    view_context: str | None = None,
 ) -> Translation:
     """Ask the chat model for one DAX expression.
+
+    ``view_context``: for a table calculation, how the views that show it compute it
+    (:func:`view_contexts`).
 
     Never raises: a provider failure comes back as ``Translation(None, error)`` so the migration
     continues, but the reason reaches the report instead of being swallowed.
@@ -130,6 +157,8 @@ def translate_calc(
         f"Is LOD: {calc.is_lod}\n"
         f"Tableau formula:\n{calc.formula}"
     )
+    if view_context:
+        user += f"\n\n{view_context}"
     if feedback:
         user += "\n\nYour previous attempt was invalid: " + "; ".join(feedback) + "\nReturn corrected DAX."
     system = _COLUMN_SYSTEM_PROMPT if calc.row_level else _SYSTEM_PROMPT
@@ -140,6 +169,79 @@ def translate_calc(
     except Exception as exc:  # noqa: BLE001 - degrade gracefully on any provider error
         return Translation(None, provider_error_message(exc))
     return Translation(clean_dax(message_text(response) or None))
+
+
+# Functions that compute across the marks of a view (Tableau table calculations).
+_TABLE_CALC_CALL = re.compile(
+    r"\b(?:INDEX|FIRST|LAST|LOOKUP|PREVIOUS_VALUE|RUNNING_\w+|WINDOW_\w+|RANK\w*|TOTAL|SIZE)\s*\(", re.IGNORECASE
+)
+_DAX_AGGREGATION = {0: "SUM", 1: "AVERAGE", 2: "DISTINCTCOUNT", 3: "MIN", 4: "MAX", 5: "COUNT", 6: "MEDIAN"}
+
+
+def view_contexts(workbook: TableauWorkbook, model: PBIModel) -> dict[str, str]:
+    """For each table calculation the sheets show, how they compute it: the model columns it
+    runs along and the order, as a sentence for the translation prompt. Keyed by the
+    calculation's internal name.
+
+    A table calculation's result depends on the view: INDEX() numbers the marks along the
+    columns its sheet addresses (Tableau's "Compute using": Table down = the Rows dimensions,
+    written ordering-type="Columns"; across = the Columns ones, "Rows"; or one named field), in
+    the sheet's sort order. The formula
+    alone doesn't say which, so without this the model answered BLANK() (17 of the corpus's 27
+    fallbacks). DAX window functions need exactly these columns."""
+
+    from t2pbi.mapping.visual_mapper import field_resolver  # visual_mapper imports this module
+
+    resolve = field_resolver(workbook, model)
+    table_calcs = {strip_brackets(c.name) for ds in workbook.datasources for c in ds.calculated_fields
+                   if _TABLE_CALC_CALL.search(c.formula or "")}
+    found: dict[str, list[str]] = {}
+    for ws in workbook.worksheets:
+        refs = [*ws.rows, *ws.cols, *(e.field for e in ws.encodings), *(f.field for f in ws.filters),
+                *ws.measure_names]
+        addressing = {a.column: a for a in ws.table_calcs}
+        for name in sorted({r.field for r in refs} & table_calcs):
+            address = addressing.get(name)
+            ordering = address.ordering if address else "Rows"
+            if ordering == "Field" and address is not None and address.field is not None:
+                along_refs = [address.field]
+            elif ordering in ("Rows", "Columns"):
+                # The direction of travel: "Columns" runs down the table, along the Rows
+                # dimensions (call_center % by channel, Channel on Rows: 32% + 25% + 23% + 20%);
+                # "Rows" runs across, along the Columns dimensions.
+                along_refs = ws.rows if ordering == "Columns" else ws.cols
+            else:
+                along_refs = [*ws.rows, *ws.cols]
+            along: list[PBIFieldRef] = []
+            for ref in along_refs:
+                field = resolve(ref)
+                if field is not None and field.kind is FieldKind.COLUMN and field not in along:
+                    along.append(field)
+            if not along:
+                continue
+            text = "along " + ", ".join(_dax_field(f) for f in along)
+            sort = next((s for s in ws.sorts if s.by is not None and resolve(s.dimension) in along), None)
+            by = resolve(sort.by) if sort is not None and sort.by is not None else None
+            if sort is not None and by is not None:
+                text += f", ordered by {_dax_field(by)} {'descending' if sort.direction == 'desc' else 'ascending'}"
+            else:
+                text += ", in that order, ascending"
+            if text not in found.setdefault(name, []):
+                found[name].append(text)
+    return {
+        name: "This is a Tableau table calculation. In the views that show it, Tableau computes it "
+        + "; or ".join(texts[:3]) + "."
+        for name, texts in found.items()
+    }
+
+
+def _dax_field(field: PBIFieldRef) -> str:
+    if field.kind is FieldKind.MEASURE:
+        return f"[{field.property}]"
+    column = f"'{field.entity.replace(chr(39), chr(39) * 2)}'[{field.property}]"
+    if field.kind is FieldKind.AGGREGATION:
+        return f"{_DAX_AGGREGATION.get(field.function or 0, 'SUM')}({column})"
+    return column
 
 
 def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCheck:
@@ -164,8 +266,20 @@ def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCh
         rejections.append(
             f"This calculated column groups its own table '{table}' (SUMMARIZE/GROUPBY/ADDCOLUMNS over the "
             f"whole table): it then depends on every calculated column of '{table}' and Power BI refuses "
-            f"the model as a circular dependency. Iterate VALUES('{table}'[Column]) of the columns you "
-            f"need, with CALCULATE(..., ALLEXCEPT('{table}', ...)) for the aggregation."
+            f"the model as a circular dependency. Iterate VALUES('{table}'[Column]) of a named column "
+            f"inside CALCULATE(..., ALLEXCEPT('{table}', <the FIXED dimensions>)), which narrows it to "
+            f"the current row's group: CALCULATE(MAXX(VALUES('{table}'[d]), CALCULATE(SUM('{table}'[x]))), "
+            f"ALLEXCEPT('{table}', '{table}'[c]))."
+        )
+    if own and keeps_row_filters(own, dax, model):
+        table = own.partition("::")[0]
+        rejections.append(
+            f"In a calculated column, CALCULATE filters every column of the current row of '{table}', and "
+            f"ALL('{table}'[c]) removes only c's filter: the result is per row, and the column depends on "
+            f"every other calculated column of '{table}' (a circular dependency Power BI refuses). Remove the "
+            f"whole table's filters: ALL('{table}') for an LOD without dimensions ({{FIXED : MIN([x])}} is "
+            f"CALCULATE(MIN('{table}'[x]), ALL('{table}'))), ALLEXCEPT('{table}', <the FIXED dimensions>) "
+            "for one with dimensions."
         )
     return DaxCheck(
         rejections=rejections,
@@ -214,6 +328,30 @@ def groups_own_table(own: str, dax: str, model: PBIModel) -> bool:
         return False
     whole_table = re.compile(r"'" + re.escape(table.replace("'", "''")) + r"'(?!\s*\[)")
     return bool(whole_table.search(dax))
+
+
+_CALCULATE = re.compile(r"\bCALCULATE(?:TABLE)?\s*\(", re.IGNORECASE)
+
+
+def keeps_row_filters(own: str, dax: str, model: PBIModel) -> bool:
+    """Whether ``dax``, for the calculated column ``own`` ("Table::Name"), removes the filter of
+    a column of its own table inside CALCULATE but never the whole table's.
+
+    In a calculated column CALCULATE turns the current row into filters on every column of the
+    table, so ALL('T'[c]) frees only c: the result is per row, not over the table, and the column
+    depends on every other calculated column of 'T'. With one computed from it, Desktop refuses
+    the model (spend_analytics: {fixed: min([Date])} written as CALCULATE(MIN('T'[Date]),
+    ALL('T'[Date])), with "Days between First and Last Event" computed from it)."""
+
+    table, _, name = own.partition("::")
+    is_column = any(t.name == table and c.name == name and c.expression is not None
+                    for t in model.tables for c in t.columns)
+    if not is_column or not _CALCULATE.search(dax):
+        return False
+    quoted = re.escape("'" + table.replace("'", "''") + "'")
+    removes = r"\b(?:ALL|REMOVEFILTERS|ALLNOBLANKROW)\s*\(\s*" + quoted
+    whole = re.search(removes + r"\s*\)|\bALLEXCEPT\s*\(\s*" + quoted, dax, re.IGNORECASE)
+    return not whole and bool(re.search(removes + r"\s*\[", dax, re.IGNORECASE))
 
 
 def dependency_cycle(own: str, dax: str, model: PBIModel) -> list[str] | None:
