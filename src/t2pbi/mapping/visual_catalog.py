@@ -86,6 +86,16 @@ def enforce_wells(
             fields = fields[:cap]
         cleaned[role] = fields
 
+    # A chart with several measures on Y takes no Legend field (Microsoft Learn, line and column
+    # charts: "Charts with multiple measures in the Y-axis don't support adding a field to the
+    # Legend"); Desktop draws "There's too many columns in the Legend bucket" instead (web_traffic's
+    # value-vs-reference trends, coloured by a highlight field). The measures carry the analysis,
+    # the colour only marks some of them: drop the colour.
+    if cleaned.get("Series") and len(cleaned.get("Y", [])) > 1 and spec.max_per_role.get("Y") is None:
+        names = ", ".join(f.property for f in cleaned.pop("Series"))
+        warnings.append(f'Dropped legend field(s) {names} from "{visual_type}": a chart with several '
+                        "measures on Y takes no legend.")
+
     missing = [r for r in spec.required if not cleaned.get(r)]
     if missing:
         warnings.append(f'Visual "{visual_type}" is missing required role(s): {", ".join(missing)}.')
