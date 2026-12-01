@@ -264,6 +264,25 @@ def test_bare_columns_in_a_measure_are_rejected(own, dax, found):
     assert check_dax(dax, model, own=own).accepted is not found
 
 
+@pytest.mark.parametrize(
+    ("dax", "rejected"),
+    [
+        # medical_device_sales: day 0 when the week starts on the last day of the previous month.
+        ("DATE(YEAR('T'[d]), MONTH('T'[d]), DAY('T'[d]) - WEEKDAY('T'[d], 1) + 1)", True),
+        ("VAR d = 'T'[d] RETURN IF(ISBLANK(d), BLANK(), DATE(YEAR(d), MONTH(d), DAY(d) - 6))", True),
+        ("'T'[d] - WEEKDAY('T'[d], 1) + 1", False),
+        ("DATE(YEAR('T'[d]), MONTH('T'[d]), DAY('T'[d]))", False),
+        ("DATE(YEAR('T'[d]), MONTH('T'[d]) - 1, 1)", False),  # month 0 is December before
+        ("DATEDIFF('T'[d], 'T'[e], DAY) - 1", False),
+    ],
+)
+def test_a_date_whose_day_falls_before_the_first_is_rejected(dax, rejected):
+    from t2pbi.mapping.expression_translator import day_before_month_start
+
+    assert day_before_month_start(dax) is rejected
+    assert check_dax(dax, _model_for_cycles()).accepted is not rejected
+
+
 def test_a_text_column_switching_to_blank_is_typed():
     # web_traffic: the engine typed this SWITCH as Variant; the column held no data.
     from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIMeasure

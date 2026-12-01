@@ -266,6 +266,13 @@ def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCh
             "formula aggregates it (SUM([x]) -> SUM('T'[x])), or inside an iterator's row context "
             "(SUMX('T', 'T'[x]), FILTER('T', 'T'[x] = ...))."
         )
+    if day_before_month_start(dax):
+        rejections.append(
+            "DATE(YEAR(d), MONTH(d), DAY(d) - n) fails when the day falls before the 1st (Power BI: \"An "
+            "argument of function 'DATE' has the wrong data type or the result is too large or too small\"; "
+            "a day must be 1-31), and the whole column errors. Subtract from the date itself: a week start "
+            "is 'T'[d] - WEEKDAY('T'[d], 1) + 1."
+        )
     in_predicate = measures_in_filter_predicates(dax, model)
     if in_predicate:
         names = ", ".join(f"[{n}]" for n in in_predicate)
@@ -361,6 +368,27 @@ def measures_in_filter_predicates(dax: str, model: PBIModel) -> list[str]:
                 if name in measures and name not in column_names and name not in found:
                     found.append(name)
     return found
+
+
+_DATE_CALL = re.compile(r"\bDATE\s*\(", re.IGNORECASE)
+_DAY_CALL = re.compile(r"\bDAY\s*\(", re.IGNORECASE)
+
+
+def day_before_month_start(dax: str) -> bool:
+    """Whether ``dax`` builds a date with DATE(..., ..., DAY(x) - ...): a day computed by
+    subtracting from a day of the month.
+
+    DAX's DATE takes a day of 1-31 (MS Learn: "Negative integers are not supported"); the engine
+    fails at least on 0, and every row of a calculated column with it errors, taking down each
+    column and visual built on it (medical_device_sales: the week start DATE(YEAR(d), MONTH(d),
+    DAY(d) - WEEKDAY(d, 1) + 1) is 0 when the week begins on the last day of the previous month;
+    both inventory charts failed). Date arithmetic (d - WEEKDAY(d, 1) + 1) has no such limit."""
+
+    for call in _DATE_CALL.finditer(dax):
+        args, tops = _arguments(dax, call.end() - 1)
+        if len(args) == 3 and _DAY_CALL.search(args[2]) and "-" in tops[2]:
+            return True
+    return False
 
 
 def bare_columns_in_measure(own: str, dax: str, model: PBIModel) -> list[str]:
