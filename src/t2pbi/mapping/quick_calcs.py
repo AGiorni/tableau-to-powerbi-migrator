@@ -55,7 +55,8 @@ def addressed_columns(ws: TableauWorksheet, column: str, resolve: Resolver, defa
 
     Tableau writes the direction of travel: ordering-type "Columns" is Table (down), along the
     Rows dimensions; "Rows" is Table (across), along the Columns dimensions; "Field" is one
-    named field; anything else (Pane, Table, Cell) is taken as every dimension of the view.
+    named field; "Pane" is Pane (across), the innermost Columns field; anything else (Table,
+    Cell) is taken as every dimension of the view.
     ``default``: the addressing when the sheet doesn't state one (Tableau's Table (across))."""
 
     address = next((a for a in ws.table_calcs if a.column == column), None)
@@ -68,6 +69,17 @@ def addressed_columns(ws: TableauWorksheet, column: str, resolve: Resolver, defa
         refs = ws.cols
     else:
         refs = [*ws.rows, *ws.cols]
+    if ordering == "Pane":
+        # Pane (across): along the innermost Columns header only, restarting at each outer one
+        # (sales_growth: a running total per year, Year > Quarter on Columns). The outer headers
+        # stay in the visual's filter context, so a window over the inner column restarts there.
+        return (_columns(ws.cols, resolve) or _columns(ws.rows, resolve))[-1:]
+    return _columns(refs, resolve)
+
+
+def _columns(refs: list[TableauFieldRef], resolve: Resolver) -> list[PBIFieldRef]:
+    """The model columns ``refs`` resolve to, each once, in shelf order."""
+
     along: list[PBIFieldRef] = []
     for ref in refs:
         field = resolve(ref)

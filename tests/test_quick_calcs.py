@@ -13,7 +13,8 @@ from t2pbi.mapping.visual_mapper import field_resolver, map_visuals
 from t2pbi.parse import parse_workbook
 
 
-def _sheet(tmp_path, instance: str, addressing: str, rows: str = "[d].[none:Channel:nk]"):
+def _sheet(tmp_path, instance: str, addressing: str, rows: str = "[d].[none:Channel:nk]", cols: str | None = None):
+    cols = cols or f"[d].[{instance}]"
     twb = tmp_path / "x.twb"
     twb.write_text(
         "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource caption='Calls' name='d'>"
@@ -25,13 +26,14 @@ def _sheet(tmp_path, instance: str, addressing: str, rows: str = "[d].[none:Chan
         f"<column-instance column='[Minutes]' derivation='Sum' name='[{instance}]' pivot='key' type='quantitative'>"
         f"{addressing}</column-instance></datasource-dependencies></view>"
         "<panes><pane><mark class='Bar' /></pane></panes>"
-        f"<rows>{rows}</rows><cols>[d].[{instance}]</cols></table></worksheet></worksheets></workbook>",
+        f"<rows>{rows}</rows><cols>{cols}</cols></table></worksheet></worksheets></workbook>",
         encoding="utf-8",
     )
     workbook = parse_workbook(load_workbook(twb))
     model = map_model(workbook, MigrationReport()).model
     ws = workbook.worksheets[0]
-    return ws, ws.cols[0], field_resolver(workbook, model)
+    ref = next(r for r in [*ws.cols, *ws.rows] if r.table_calc)
+    return ws, ref, field_resolver(workbook, model)
 
 
 def test_percent_of_total_down_the_rows(tmp_path):
@@ -72,6 +74,15 @@ def test_each_ordered_column_gets_its_own_order(tmp_path):
                               rows="([d].[none:Region:nk] / [d].[none:Channel:nk])")
 
     assert "ORDERBY('Calls'[Region], ASC, 'Calls'[Channel], ASC)" in quick_calc(ws, ref, resolve).dax
+
+
+def test_a_pane_calc_restarts_at_each_outer_header(tmp_path):
+    # sales_growth: a running total per year, Year > Quarter across, ordering-type "Pane".
+    ws, ref, resolve = _sheet(tmp_path, "cum:sum:Minutes:qk", "<table-calc ordering-type='Pane' />",
+                              rows="[d].[cum:sum:Minutes:qk]", cols="([d].[none:Region:nk] / [d].[none:Channel:nk])")
+
+    dax = quick_calc(ws, ref, resolve).dax
+    assert "ALLSELECTED('Calls'[Channel])" in dax and "Region" not in dax
 
 
 def test_a_running_total_with_nothing_to_order_by_is_left_out(tmp_path):
