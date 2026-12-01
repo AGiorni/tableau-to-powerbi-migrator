@@ -9,6 +9,7 @@ produce a usable IR.
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 
 from lxml import etree
 
@@ -695,12 +696,18 @@ def _parse_filters(ws_el: etree._Element) -> list[TableauFilter]:
     """The worksheet's categorical filters that change what it shows: member lists to keep or
     leave out, and Top/Bottom N. A filter keeping every member, a dashboard action's filter (the
     viewer's selection, not the author's) and forms not read yet (ranges, conditions, sets) are
-    left out; quantitative and relative-date filters aren't read yet either."""
+    left out; quantitative filters aren't read yet either, nor a relative-date filter without an
+    anchor (it moves with today's date)."""
 
     filters: list[TableauFilter] = []
     for flt in ws_el.findall("./table/view/filter"):
         root = flt.find("./groupfilter")
         ref = _parse_field_ref(flt.get("column"))
+        if flt.get("class") == "relative-date" and ref is not None:
+            dated = _relative_date_filter(ref, flt)
+            if dated is not None:
+                filters.append(dated)
+            continue
         if flt.get("class") != "categorical" or root is None or ref is None:
             continue
         if any(g.get(f"{{{_USER_NS}}}ui-action-filter") for g in flt.iter("groupfilter")):
@@ -731,6 +738,43 @@ def _categorical_filter(ref: TableauFieldRef, root: etree._Element) -> TableauFi
         return TableauFilter(field=ref, kind="top" if top == descending else "bottom",
                              count=int(root.get("count") or 0), by=order.get("expression"))
     return None
+
+
+_PERIOD_MONTHS = {"year": 12, "quarter": 3, "month": 1}
+
+
+def _relative_date_filter(ref: TableauFieldRef, flt: etree._Element) -> TableauFilter | None:
+    """An anchored relative-date filter ("Last 3 years" as of 2018-08-31) as the dates it keeps.
+
+    Tableau counts whole periods from the one holding the anchor: first-period -2 to
+    last-period 0 by year is 2016-01-01 up to 2019-01-01 (left out). Without an anchor the range
+    moves with today's date; it isn't read."""
+
+    anchor = re.match(r"#(\d{4})-(\d{2})-(\d{2})", flt.get("period-anchor") or "")
+    period = flt.get("period-type-v2") or flt.get("period-type") or ""
+    try:
+        first, last = int(flt.get("first-period") or ""), int(flt.get("last-period") or "")
+    except ValueError:
+        return None
+    if anchor is None or first > last:
+        return None
+    day = date(int(anchor[1]), int(anchor[2]), int(anchor[3]))
+    if period in _PERIOD_MONTHS:
+        months = _PERIOD_MONTHS[period]
+        start = date(day.year, (day.month - 1) // months * months + 1, 1)
+
+        def shift(n: int) -> date:
+            index = start.year * 12 + start.month - 1 + n * months
+            return date(index // 12, index % 12 + 1, 1)
+    elif period in ("week", "day"):
+        days = 7 if period == "week" else 1
+        start = day - timedelta(days=(day.isoweekday() % 7) if period == "week" else 0)  # weeks start Sunday
+
+        def shift(n: int) -> date:
+            return start + timedelta(days=n * days)
+    else:
+        return None
+    return TableauFilter(field=ref, kind="range", low=shift(first).isoformat(), high=shift(last + 1).isoformat())
 
 
 def _member(text: str | None) -> str | None:

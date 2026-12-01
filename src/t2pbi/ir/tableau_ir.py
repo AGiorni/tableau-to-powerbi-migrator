@@ -235,13 +235,16 @@ class TableauFilter(BaseModel):
     ``include``/``exclude``: the listed members of ``field`` (``None`` is Tableau's Null).
     ``top``/``bottom``: the ``count`` members of ``field`` ranked by ``by``, a Tableau aggregate
     expression such as ``SUM([job_ads])``.
+    ``range``: dates from ``low`` (included) to ``high`` (left out), ISO ``YYYY-MM-DD``.
     """
 
     field: TableauFieldRef
-    kind: Literal["include", "exclude", "top", "bottom"]
+    kind: Literal["include", "exclude", "top", "bottom", "range"]
     members: list[str | None] = Field(default_factory=list)
     count: int | None = None
     by: str | None = None
+    low: str | None = None
+    high: str | None = None
 
 
 class TableauSet(BaseModel):

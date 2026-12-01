@@ -747,6 +747,14 @@ def _map_filters(
             out.append(PBIFilter(field=field, kind=flt.kind, count=flt.count, order_by=order_by))
             continue
         data_type = column_types.get((field.entity, field.property), PBIDataType.STRING)
+        if flt.kind == "range":
+            if data_type is not PBIDataType.DATE_TIME or not (flt.low and flt.high):
+                skipped.append(f"{name} (a date range on a {data_type.value} column)")
+                continue
+            # sales_growth "Last 3 years" as of 2018-08-31: 2016-01-01 <= date < 2019-01-01.
+            bounds = [f"datetime'{flt.low}T00:00:00'", f"datetime'{flt.high}T00:00:00'"]
+            out.append(PBIFilter(field=field, kind="range", values=bounds))
+            continue
         values = [_filter_literal(m, data_type) for m in flt.members]
         if not values or any(v is None for v in values):
             skipped.append(f"{name} (values {flt.members[:3]} don't fit its {data_type.value} column)")

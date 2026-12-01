@@ -104,6 +104,17 @@ def filter_json(flt: PBIFilter, index: int = 0) -> dict:
         return {"Column": inner}
 
     column = ref(flt.field)
+    if flt.kind == "range":
+        # QueryComparisonKind: 2 = GreaterThanOrEqual, 3 = LessThan.
+        low, high = ({"Comparison": {"ComparisonKind": kind, "Left": column, "Right": {"Literal": {"Value": v}}}}
+                     for kind, v in zip((2, 3), flt.values, strict=True))
+        return {
+            "name": new_object_name(),
+            "field": field_expression(flt.field),
+            "type": "Advanced",
+            "filter": {"Version": 2, "From": _from(aliases), "Where": [{"Condition": {"And": {"Left": low, "Right": high}}}]},
+            "howCreated": "User",
+        }
     if flt.kind in ("include", "exclude"):
         condition: dict = {"In": {"Expressions": [column], "Values": [[{"Literal": {"Value": v}}] for v in flt.values]}}
         if flt.kind == "exclude":

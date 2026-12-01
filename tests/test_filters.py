@@ -102,6 +102,37 @@ def test_a_filter_that_cannot_be_expressed_is_reported(tmp_path):
     assert any("Filters not migrated" in i.message and "Year" in i.message for i in report.issues)
 
 
+def _relative(period: str, first: int, last: int, anchor: str | None = "#2018-08-31 00:00:00#") -> str:
+    anchored = f" period-anchor='{anchor}'" if anchor else ""
+    return (f"<filter class='relative-date' column='[ds].[none:Closed:qk]' first-period='{first}' "
+            f"include-future='true' include-null='false' last-period='{last}'{anchored} period-type='{period}' />")
+
+
+def test_an_anchored_relative_date_filter_is_a_date_range(tmp_path):
+    # sales_growth "Last 3 years" as of 2018-08-31; sales_summary the last 14 quarters.
+    cases = [("year", -2, 0, "2016-01-01", "2019-01-01"), ("quarter", -13, 0, "2015-04-01", "2018-10-01"),
+             ("month", 0, 0, "2018-08-01", "2018-09-01"), ("week", -1, 0, "2018-08-19", "2018-09-02"),
+             ("day", -6, 0, "2018-08-25", "2018-09-01")]
+    for period, first, last, low, high in cases:
+        sheet = _workbook(tmp_path, _relative(period, first, last)).worksheets[0]
+        assert [(f.kind, f.low, f.high) for f in sheet.filters] == [("range", low, high)], period
+    # Without an anchor it moves with today's date: not read.
+    assert _workbook(tmp_path, _relative("year", -2, 0, anchor=None)).worksheets[0].filters == []
+
+
+def test_a_date_range_becomes_an_advanced_filter(tmp_path):
+    model = _model()
+    model.tables[0].columns.append(PBIColumn(name="Closed", data_type=PBIDataType.DATE_TIME, source_column="Closed"))
+    visual = map_visuals(_workbook(tmp_path, _relative("year", -2, 0)), model, MigrationReport())[0].visuals[0]
+
+    (flt,) = build_visual_json(visual)["filterConfig"]["filters"]
+    assert flt["type"] == "Advanced"
+    both = flt["filter"]["Where"][0]["Condition"]["And"]
+    assert [(c["Comparison"]["ComparisonKind"], c["Comparison"]["Right"]["Literal"]["Value"])
+            for c in (both["Left"], both["Right"])] == [(2, "datetime'2016-01-01T00:00:00'"),
+                                                        (3, "datetime'2019-01-01T00:00:00'")]
+
+
 def test_filter_literals_follow_the_column_type():
     assert _filter_literal('"East"', PBIDataType.STRING) == "'East'"
     assert _filter_literal("3", PBIDataType.INT64) == "3L"
