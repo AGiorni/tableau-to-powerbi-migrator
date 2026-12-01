@@ -30,6 +30,12 @@ def _sheet(tmp_path, rows: str, cols: str, mark: str = "Automatic", style: str =
         "type='quantitative'><calculation class='tableau' formula='COUNTD([Rep])' /></column>"
         "<column caption='1' datatype='integer' name='[Calculation_2]' role='measure' "
         "type='quantitative'><calculation class='tableau' formula='1' /></column>"
+        "<column caption='Full Bar' datatype='integer' name='[Calculation_3]' role='measure' type='quantitative'>"
+        "<calculation class='tableau' formula='{ FIXED : MAX({ FIXED [Stage] : SUM([Amount]) }) }' /></column>"
+        "<column caption='Top' datatype='real' name='[Calculation_4]' role='measure' type='quantitative'>"
+        "<calculation class='tableau' formula='WINDOW_MAX(SUM([Amount]))' /></column>"
+        "<column caption='Per Stage' datatype='real' name='[Calculation_5]' role='measure' type='quantitative'>"
+        "<calculation class='tableau' formula='{ FIXED [Stage] : SUM([Amount]) }' /></column>"
         "</datasource></datasources><worksheets><worksheet name='S'><table>"
         f"<view><datasources><datasource name='d' /></datasources></view>{style}"
         f"<panes><pane><mark class='{mark}' /><encodings>{encodings}</encodings></pane></panes>"
@@ -67,6 +73,14 @@ def test_measures_side_by_side_become_a_table(tmp_path):
     assert visual.visual_type == "tableEx"
     # MIN(1) only positions a shape or label: it is no column of data.
     assert _bound(visual) == {"Values": ["Stage", "Amount", "Deal Count"]}
+    assert visual.data_bars  # Automatic over discrete rows draws bars
+
+
+@pytest.mark.parametrize(("mark", "bars"), [("Bar", True), ("Circle", False)])
+def test_a_bar_table_draws_its_measures_as_data_bars(tmp_path, mark, bars):
+    _, visual = _sheet(tmp_path, "[d].[none:Rep:nk]", "([d].[sum:Amount:qk] + [d].[sum:Profit:qk])", mark=mark)
+
+    assert visual.visual_type == "tableEx" and visual.data_bars is bars
 
 
 def test_measures_side_by_side_per_member_become_a_matrix(tmp_path):
@@ -115,6 +129,22 @@ def test_two_dual_axes_are_two_panes(tmp_path):
 
     assert visual.visual_type == "tableEx"
     assert _bound(visual) == {"Values": ["Rep", "Amount", "Deal Count"]}
+
+
+@pytest.mark.parametrize(
+    ("track", "kept"),
+    [
+        ("sum:Calculation_3:qk", ["Amount"]),  # call_center sentiment: {FIXED : MAX(...)} behind the counts
+        ("usr:Calculation_4:qk", ["Amount"]),  # web_traffic referral sites: WINDOW_MAX(x) behind x
+        ("sum:Calculation_5:qk", ["Per Stage", "Amount"]),  # an LOD by Stage varies: data, kept
+    ],
+)
+def test_a_constant_track_behind_a_dual_axis_is_dropped(tmp_path, track, kept):
+    cols = f"([d].[{track}] + [d].[sum:Amount:qk])"
+    _, visual = _sheet(tmp_path, "[d].[none:Stage:nk]", cols, mark="Bar", style=_FOLD.format(field="sum:Amount:qk"))
+
+    assert visual.visual_type in ("clusteredBarChart", "barChart")
+    assert _bound(visual)["Y"] == kept and "Tooltips" not in _bound(visual)
 
 
 def test_discrete_fields_only_make_a_text_table(tmp_path):

@@ -48,6 +48,7 @@ class MappingDecision(BaseModel):
     wells: dict[str, list[PBIFieldRef]] = Field(default_factory=dict)
     sort_field: PBIFieldRef | None = None
     sort_descending: bool = True
+    data_bars: bool = False
     source: DecisionSource = DecisionSource.RULES
     confidence: float = 1.0
     rationale: str = ""

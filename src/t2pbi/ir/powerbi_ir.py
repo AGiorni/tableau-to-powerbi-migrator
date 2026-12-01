@@ -170,6 +170,9 @@ class PBIVisual(BaseModel):
     wells: dict[str, list[PBIFieldRef]] = Field(default_factory=dict)
     sort_field: PBIFieldRef | None = Field(default=None, description="Field to sort the visual by.")
     sort_descending: bool = True
+    data_bars: bool = Field(
+        default=False, description="A table or matrix whose measures are drawn as bars in their cells (a Tableau bar table)."
+    )
     filters: list[PBIFilter] = Field(default_factory=list)
     hidden: bool = Field(default=False, description="On the page but hidden (a Tableau zone the author hid).")
     tooltip_page: str | None = Field(

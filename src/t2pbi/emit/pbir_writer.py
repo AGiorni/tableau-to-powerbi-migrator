@@ -161,7 +161,33 @@ def _visual_body(visual: PBIVisual, query: dict) -> dict:
         }}]
     if container:
         body["visualContainerObjects"] = container
+    if visual.data_bars:
+        bars = data_bars_object(visual)
+        if bars:
+            body["objects"] = {"columnFormatting": bars}
     return body
+
+
+# Data bar colours: the default theme's first data colour (what the report's charts use) and its
+# red for negatives; no axis line.
+_BAR_COLOURS = {"positiveColor": "#118DFF", "negativeColor": "#D64550", "axisColor": "#FFFFFF"}
+
+
+def data_bars_object(visual: PBIVisual) -> list[dict]:
+    """The ``columnFormatting`` entries drawing each measure of a table or matrix as a bar in its
+    cells, the value beside it: Tableau's bar table (measures side by side, a bar per row).
+
+    tableEx and pivotTable take ``dataBars`` per field, selected by the projection's queryRef
+    (powerbi-core-visual-schema capabilities; Desktop-verified on sales_pipeline Stages and Size)."""
+
+    entries = []
+    for field in visual.wells.get("Values", []):
+        if field.kind is FieldKind.COLUMN:
+            continue
+        bars = {key: {"solid": {"color": literal(f"'{colour}'")}} for key, colour in _BAR_COLOURS.items()}
+        bars |= {"reverseDirection": literal("false"), "hideText": literal("false")}
+        entries.append({"properties": {"dataBars": bars}, "selector": {"metadata": _refs(field)[0]}})
+    return entries
 
 
 def title_object(title: str) -> list[dict]:

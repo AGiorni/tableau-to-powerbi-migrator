@@ -229,6 +229,7 @@ def _to_visual(
         wells=wells,
         sort_field=sort_field,
         sort_descending=sort_descending,
+        data_bars=decision.data_bars and decision.visual_type in ("tableEx", "pivotTable"),
         **_VISUAL_BOX,
     )
 
@@ -435,6 +436,11 @@ def _map_worksheet(
     # A field twice on one shelf is a dual axis of itself (bars + labels, line + dots): one binding.
     row_dims, row_measures = _split(_dedup(resolve_all(ws.rows)))
     col_dims, col_measures = _split(_dedup(resolve_all(ws.cols)))
+    # A track behind a dual axis's real bars has no place on Power BI's single axis: summed per
+    # member it dwarfs them (call_center sentiment: an axis to 140M under counts of 1-4K).
+    tracks = resolve_all(_tracks(ws, formulas or {}))
+    row_measures = [m for m in row_measures if m not in tracks] or row_measures
+    col_measures = [m for m in col_measures if m not in tracks] or col_measures
     color_dims, _ = _split(
         [f for e in ws.encodings if e.kind == "color" for f in resolve_all([e.field])]
     )
@@ -568,16 +574,21 @@ def _map_worksheet(
         data = [r for r in ws.cols if not _placeholder(r, formulas or {})]
         if _axis_panes(data, ws.dual_axes.get("cols", [])) >= 2:
             _, measures = _split(_dedup(resolve_all(data)))
+            measures = [m for m in measures if m not in tracks] or measures
+            # Bars in each pane (sales_pipeline Stages and Size): data bars keep them bars.
+            bars = ws.mark_class in ("Bar", "Automatic")
             if col_dims:
                 wells = {"Rows": row_dims, "Columns": col_dims, "Values": measures}
                 return MappingDecision(
                     visual_type="pivotTable",
                     wells={role: fields for role, fields in wells.items() if fields},
+                    data_bars=bars,
                     rationale="Measures side by side, repeated per Columns dimension -> matrix.",
                 )
             return MappingDecision(
                 visual_type="tableEx",
                 wells={"Values": _dedup([*row_dims, *measures])},
+                data_bars=bars,
                 rationale="Measures side by side on Columns (one axis each), dimensions on Rows -> table.",
             )
 
@@ -653,6 +664,42 @@ def _placeholder(ref: TableauFieldRef, formulas: dict[str, str]) -> bool:
 
     formula = formulas.get(ref.field)
     return formula is not None and bool(_CONSTANT.match(formula)) and ref.aggregation not in ("sum", "cnt")
+
+
+# A value that is the same at every mark of the view: a level-of-detail expression with no
+# dimension ({FIXED : MAX(...)}, {MAX(...)}), or a window over the whole view (WINDOW_MAX(x)).
+_VIEW_CONSTANT = re.compile(
+    r"^\s*(?:\{(?:\s*FIXED\s*:|(?!\s*(?:FIXED|INCLUDE|EXCLUDE)\b)).*\}|(?:WINDOW_(?:MAX|MIN|SUM|AVG)|TOTAL)\s*\(.*\))\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _tracks(ws: TableauWorksheet, formulas: dict[str, str]) -> list[TableauFieldRef]:
+    """The measures a dual axis draws only as a background "track" behind the real one.
+
+    Tableau folds two measures onto one axis pair and lets each keep its own scale: a constant
+    across the view (AVG(1), a dimensionless LOD such as {FIXED : MAX(...)}, WINDOW_MAX(x)) spans
+    the full length behind each bar, a progress bar's track (call_center sentiment and SLA,
+    medical inventory by week, web_traffic referral sites). Only the pair's other measure is data."""
+
+    found: list[TableauFieldRef] = []
+    for shelf, folded in ws.dual_axes.items():
+        refs = ws.cols if shelf == "cols" else ws.rows
+        for i, ref in enumerate(refs):
+            if i == 0 or ref.raw not in folded:
+                continue
+            pair = [refs[i - 1], ref]
+            constant = [r for r in pair if r.role is TableauRole.MEASURE and _constant_over_view(r, formulas)]
+            if len(constant) == 1 and pair[0].field != pair[1].field:
+                found.extend(constant)
+    return found
+
+
+def _constant_over_view(ref: TableauFieldRef, formulas: dict[str, str]) -> bool:
+    if _placeholder(ref, formulas):
+        return True
+    formula = re.sub(r"//[^\n]*", "", formulas.get(ref.field) or "")
+    return bool(formula.strip()) and bool(_VIEW_CONSTANT.match(formula))
 
 
 def _continuous_date(ws: TableauWorksheet) -> bool:

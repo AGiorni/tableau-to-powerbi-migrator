@@ -57,6 +57,23 @@ def test_nested_category_fields_are_expanded_except_on_maps(visual_type, active)
     assert [p.get("active") for p in projections] == active
 
 
+def test_a_bar_table_formats_each_measure_with_data_bars():
+    # sales_pipeline Stages and Size: a column of bars per measure, beside the stage names.
+    from t2pbi.ir.powerbi_ir import FieldKind
+
+    visual = PBIVisual(name="v1", visual_type="tableEx", data_bars=True, wells={"Values": [
+        PBIFieldRef(entity="T", property="Stage"),
+        PBIFieldRef(entity="T", property="Amount", kind=FieldKind.AGGREGATION, function=0),
+        PBIFieldRef(entity="T", property="Deals", kind=FieldKind.MEASURE),
+    ]})
+    body = build_visual_json(visual)["visual"]
+
+    entries = body["objects"]["columnFormatting"]
+    assert [e["selector"]["metadata"] for e in entries] == ["Sum(T.Amount)", "T.Deals"]
+    assert set(entries[0]["properties"]["dataBars"]) >= {"positiveColor", "negativeColor", "hideText"}
+    assert "objects" not in build_visual_json(visual.model_copy(update={"data_bars": False}))["visual"]
+
+
 def test_visual_title_emitted_from_name():
     visual = PBIVisual(
         name="v1",
