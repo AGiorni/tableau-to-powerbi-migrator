@@ -13,18 +13,19 @@ from t2pbi.mapping.visual_mapper import field_resolver, map_visuals
 from t2pbi.parse import parse_workbook
 
 
-def _sheet(tmp_path, instance: str, addressing: str):
+def _sheet(tmp_path, instance: str, addressing: str, rows: str = "[d].[none:Channel:nk]"):
     twb = tmp_path / "x.twb"
     twb.write_text(
         "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource caption='Calls' name='d'>"
         "<column datatype='string' name='[Channel]' role='dimension' type='nominal' />"
+        "<column datatype='string' name='[Region]' role='dimension' type='nominal' />"
         "<column datatype='real' name='[Minutes]' role='measure' type='quantitative' />"
         "</datasource></datasources><worksheets><worksheet name='S'><table><view>"
         "<datasources><datasource name='d' /></datasources><datasource-dependencies datasource='d'>"
         f"<column-instance column='[Minutes]' derivation='Sum' name='[{instance}]' pivot='key' type='quantitative'>"
         f"{addressing}</column-instance></datasource-dependencies></view>"
         "<panes><pane><mark class='Bar' /></pane></panes>"
-        f"<rows>[d].[none:Channel:nk]</rows><cols>[d].[{instance}]</cols></table></worksheet></worksheets></workbook>",
+        f"<rows>{rows}</rows><cols>[d].[{instance}]</cols></table></worksheet></worksheets></workbook>",
         encoding="utf-8",
     )
     workbook = parse_workbook(load_workbook(twb))
@@ -53,7 +54,7 @@ def test_percent_of_total_with_nothing_addressed_is_of_the_grand_total(tmp_path)
     ("instance", "body"),
     [
         ("cum:sum:Minutes:qk", ("SUMX(WINDOW(1, ABS, 0, REL, ALLSELECTED('Calls'[Channel]), "
-                                "ORDERBY('Calls'[Channel])), CALCULATE(SUM('Calls'[Minutes])))")),
+                                "ORDERBY('Calls'[Channel], ASC)), CALCULATE(SUM('Calls'[Minutes])))")),
         ("pcdf:sum:Minutes:qk", "RETURN DIVIDE(cur - prev, ABS(prev))"),
         ("diff:sum:Minutes:qk", "RETURN IF(NOT ISBLANK(prev), cur - prev)"),
     ],
@@ -63,6 +64,14 @@ def test_running_and_difference_calcs_run_along_the_addressed_columns(tmp_path, 
 
     dax = quick_calc(ws, ref, resolve).dax
     assert dax.startswith("IF(ISINSCOPE('Calls'[Channel]), ") and body in dax
+
+
+def test_each_ordered_column_gets_its_own_order(tmp_path):
+    # sales_growth: ORDERBY(Year, Quarter) reads Quarter as Year's order; the engine fails the query.
+    ws, ref, resolve = _sheet(tmp_path, "cum:sum:Minutes:qk", "<table-calc ordering-type='Columns' />",
+                              rows="([d].[none:Region:nk] / [d].[none:Channel:nk])")
+
+    assert "ORDERBY('Calls'[Region], ASC, 'Calls'[Channel], ASC)" in quick_calc(ws, ref, resolve).dax
 
 
 def test_a_running_total_with_nothing_to_order_by_is_left_out(tmp_path):

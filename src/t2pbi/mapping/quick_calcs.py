@@ -100,7 +100,10 @@ def quick_calc(ws: TableauWorksheet, ref: TableauFieldRef, resolve: Resolver) ->
         return None
     else:
         columns = ", ".join(dax_ref(c) for c in along)
-        relation, order = f"ALLSELECTED({columns})", f"ORDERBY({columns})"
+        # ORDERBY takes (column, order) pairs: a bare second column is read as the first one's
+        # order, and the engine fails the query ("Unexpected value for ORDER argument").
+        relation = f"ALLSELECTED({columns})"
+        order = "ORDERBY(" + ", ".join(f"{dax_ref(c)}, ASC" for c in along) + ")"
         if kind == "cum":
             body = f"SUMX(WINDOW(1, ABS, 0, REL, {relation}, {order}), CALCULATE({b}))"
         else:
