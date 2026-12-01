@@ -813,7 +813,10 @@ def _parse_table_calcs(ws_el: etree._Element) -> list[TableCalcAddressing]:
     out: list[TableCalcAddressing] = []
     for inst in ws_el.iterfind("./table/view/datasource-dependencies/column-instance"):
         calc = inst.find("./table-calc")
-        column = strip_brackets((inst.get("column") or "").rsplit(".[", 1)[-1])
+        # "[Sales]", or qualified: "[__tableau_internal_object_id__].[Calls.csv_F115...]" (a count of
+        # the table, call_center): the last bracketed name.
+        named = re.search(r"\[((?:[^\]]|\]\])*)\]\s*$", inst.get("column") or "")
+        column = named.group(1).replace("]]", "]") if named else ""
         if calc is None or not column or any(a.column == column for a in out):
             continue
         out.append(TableCalcAddressing(

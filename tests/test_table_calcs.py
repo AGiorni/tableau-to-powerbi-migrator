@@ -46,6 +46,26 @@ def test_table_down_runs_along_the_rows_dimensions_in_the_sheets_sort(tmp_path):
     assert "along 'Deals'[Rep], ordered by SUM('Deals'[Amount]) descending" in contexts["Calculation_1"]
 
 
+def test_a_qualified_column_instance_keeps_its_bare_name(tmp_path):
+    # call_center: the count of a table is "[__tableau_internal_object_id__].[Calls.csv_F115]".
+    twb = tmp_path / "q.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource name='d'>"
+        "<column datatype='string' name='[Channel]' role='dimension' type='nominal' /></datasource></datasources>"
+        "<worksheets><worksheet name='S'><table><view><datasources><datasource name='d' /></datasources>"
+        "<datasource-dependencies datasource='d'><column-instance "
+        "column='[__tableau_internal_object_id__].[Calls.csv_F115]' derivation='Count' "
+        "name='[pcto:cnt:Calls.csv_F115:qk]' pivot='key' type='quantitative'>"
+        "<table-calc ordering-type='Columns' type='PctTotal' /></column-instance></datasource-dependencies></view>"
+        "<panes><pane><mark class='Bar' /></pane></panes><rows>[d].[none:Channel:nk]</rows><cols /></table>"
+        "</worksheet></worksheets></workbook>",
+        encoding="utf-8",
+    )
+
+    ws = parse_workbook(load_workbook(twb)).worksheets[0]
+    assert [(a.column, a.ordering) for a in ws.table_calcs] == [("Calls.csv_F115", "Columns")]
+
+
 def test_compute_using_a_field_runs_along_that_field(tmp_path):
     workbook, model = _workbook(tmp_path, "<table-calc ordering-field='[d].[Stage]' ordering-type='Field' />")
 
