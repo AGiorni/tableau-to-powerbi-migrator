@@ -115,6 +115,11 @@ doesn't diff every file.
   now captured until two shots agree (`desktop.capture`), and the judge and the review are told
   which visuals have no data (`fidelity.data`).
 
+- [ ] **Desktop can hang on "loading project" during a reload.** *(seen once, 2026-12-01)* Right
+  after `sync_desktop` reopened it, with another session's Desktop rendering at the same time.
+  Not reproduced on the same project alone. Runs now survive it (the call times out and Desktop
+  is reopened, DEVLOG 2026-12-01); if it recurs, note what else was running, and whether two
+  Desktops loading at once is the trigger.
 - [ ] **Pages with a map are never judged.** *(seen 2026-11-30)* With data, an Azure Map never
   settles: 5 captures on Book1, 28 % of the map page's pixels still changing, and 3 % of the
   Executive Overview dashboard's (the same map on it). Both are reviewed on checks and data facts
@@ -306,6 +311,17 @@ doesn't diff every file.
   `tables/<name>.tmdl` without any warning.
 
 ## Decisions needed
+
+- [ ] **Which form should a date level take: a truncated-date column or Power BI's date
+  hierarchy?** *(raised 2026-12-01, from the step 4.5 Book1 run)* The agent's prompt suggests a
+  calculated column (`DATE(YEAR(d), MONTH(d), 1)`); the derived and oracle checks only recognise
+  the date hierarchy (a `HierarchyLevel` reference), which needs the model's auto date/time
+  tables that the first pass doesn't write. So the agent made Book1's charts monthly and the
+  checks still fail. Options: (a) the checks also accept a calculated column whose DAX truncates
+  the same date column to that level; (b) the model gets date tables and the prompt asks for the
+  hierarchy; (c) the first pass (loop branch) writes the level and the agent leaves it alone.
+  Also: the agent named its column "Order Date:month", the check's own spelling. The prompt
+  should ask for a plain name ("Order Month") whatever is decided.
 
 - [x] **Should validation errors stop the run?** *(decided 2026-11-27)* No: the project is always
   written, because a partial migration that opens beats none. Instead the CLI exits 1 when errors

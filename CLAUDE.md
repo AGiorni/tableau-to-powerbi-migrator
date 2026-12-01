@@ -20,7 +20,10 @@
   **(verified)** with the date when it has been confirmed against the code.
 - Update **docs/architecture.html** when a change moves what it shows: a stage added or
   reordered, a visual-mapping rule, an LLM touchpoint, a gotcha fixed. Bump the commit and date in
-  its footer.
+  its footer. Its graph is drawn from the `graph-spec` JSON in the file (each node's purpose,
+  reads, writes, settings, tools, routes and code); `tests/test_architecture_doc.py` fails when the
+  spec no longer matches the graph or the code, so a graph change means editing the spec. Look at
+  the rendered page after a layout change (headless Edge: `msedge --headless=new --screenshot`).
 - Propose these updates as part of the change; don't wait to be asked.
 
 ## Architecture in one line

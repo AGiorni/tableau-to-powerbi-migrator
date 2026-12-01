@@ -9,6 +9,34 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-01 — The architecture diagram is drawn from a spec, and tested against the code
+
+**Why (the user's).** The diagram in `docs/architecture.html` is how the owner follows where the
+architecture is going and gives feedback on design choices. The hand-drawn SVG had stopped doing
+that job: four kinds of dashed line in similar colours (routes, LLM calls, external tools,
+optional steps) couldn't be told apart, and it showed neither what a node reads and writes nor
+which tools it uses.
+
+**Decision.**
+- *Two kinds of line only:* solid for "always the next node", dashed blue with a named pill for a
+  router's decision. Tools are no longer lines but labelled badges on the nodes, coloured by
+  family (LLM, Microsoft's Power BI tools, Tableau, local).
+- *Each node opens a panel:* what it does, the state fields it reads and writes, the settings it
+  uses, each tool and what for, where it goes next and when, what happens when it can't, its
+  code. A state field traces its writers and readers through the graph; a tool lights up the
+  nodes that use it. A table lists every state field and every setting with their users.
+- *The graph is drawn by a script from a JSON spec in the page*, and
+  `tests/test_architecture_doc.py` holds the spec to the code: the nodes and named routes equal
+  `build_graph()`'s, every `MigrationState` field and `MigrationContext` setting is described,
+  each node's reads equal what its function (and the helpers it calls) reads from `state`, its
+  writes cover every key it returns, and every file it names exists. The first run of the reads
+  check passed with exact equality, so the panels are as accurate as the code at this commit.
+
+**Verified** by rendering with headless Edge (no Playwright browser here): light, dark, a node
+selected, and phone width (the diagram scrolls in its frame; the page doesn't).
+
+---
+
 ## 2026-12-01 — Step 4.5: the agent edits the model; Desktop is reopened when it changes
 
 **Why.** After 4.4b, most of what the agent reported it couldn't fix needed the model: a column
@@ -70,8 +98,45 @@ knowing.
 scripted graph test (`test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desktop`)
 pins the path: the column replacing the measure and bound as `Series` is kept after a reopen; a
 column that breaks the refresh is refused, and Desktop is reopened on the reverted model.
-A real Book1 run (Azure model, Desktop, user screenshots) was in progress at this commit; its
-numbers are added here when it ends.
+**Real Book1 run** (Azure model, Desktop, the user's screenshots; the second attempt, after the
+hang below):
+
+| | First pass | Refined |
+|---|---|---|
+| Oracle (`samples/Book1/expected.toml`) | 57/64 (89%) | 59/64 (92%) |
+| Derived checks | 44/50 | 46/50 |
+| Failing checks and validator errors (the run's own count) | 6 | 4 |
+| Agent attempts kept | | 3 of 6 |
+
+Nothing that passed broke. Fixed: the profitable/unprofitable split on both area charts; the
+agent replaced the `Order Profitable?` measure with a calculated column and bound it as `Series`,
+the review was held on a Desktop reopened on the new model (`sync_desktop`, 48 s), and the second
+page reused the committed column with no reopen. Refused twice: the map (filled-map layer; the
+known gap). Kept on its retry: a colour gradient on the tooltip sheet's bars.
+
+**Not fixed, and why: the checks can't see a date level made as a column.** The agent added
+`DATE(YEAR('Orders'[Order Date]), MONTH('Orders'[Order Date]), 1)` as a calculated column and
+bound it, as the new prompt suggests, so the charts are monthly. But a derived or oracle check
+recognises `Order Date:month` only as Power BI's date hierarchy (a `HierarchyLevel` reference),
+and the agent named its column "Order Date:month", copying the check's own spelling, which the
+check rightly doesn't take for a date level. Open question in BACKLOG: which form should a date
+level take, and should the checks accept the other one.
+
+**Found on the way: a stuck Desktop could hang a run forever.** In the first real run, the
+review's `reload` (right after `sync_desktop` had reopened Desktop on the agent's model change)
+left Desktop on "loading project"; every Bridge call then answered "Host is not ready to accept
+operations", and the run waited half an hour past the call's 300 s timeout. Two faults:
+- *Our timeout didn't work on Windows.* An npm shim runs as `cmd /c` → `node`;
+  `subprocess.run(timeout=...)` killed only `cmd` and then waited for output pipes `node` still
+  held. `toolchain.run_tool` now ends the whole process tree (`taskkill /T`) and returns; the
+  Bridge and `powerbi-report-author` both go through it.
+- *Nothing recovered from a stuck Desktop.* A failed reload now makes the review forget which
+  model Desktop shows, so the existing `[sync]` route reopens it on the files before the next
+  page. The review also no longer reloads right after `sync_desktop`, which has just opened
+  Desktop on the files.
+The hang itself didn't reproduce: the same project, opened, refreshed, queried and reloaded in
+the same order, reloaded in 5 s. The first-pass loop was rendering with its own Desktop at the
+time; whether that matters is open (BACKLOG).
 
 ---
 
