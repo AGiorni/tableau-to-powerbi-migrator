@@ -41,3 +41,29 @@ def test_dotnet_tool_prefers_launcher_then_dll(tmp_path, monkeypatch):
 def test_windows_shims_run_through_cmd():
     assert toolchain.command("x.cmd", "a") == ["cmd", "/c", "x.cmd", "a"]
     assert toolchain.command("/usr/bin/x", "a") == ["/usr/bin/x", "a"]
+
+
+def test_a_timeout_ends_the_whole_tool_and_returns(tmp_path):
+    """A tool launched through a shim (cmd /c -> its own process) that never finishes: the call
+    still returns at its timeout. Before, Python killed only the shim and then waited forever for
+    output pipes the tool still held."""
+
+    import subprocess
+    import sys
+    import time
+
+    import pytest
+
+    tool = (
+        "import subprocess, sys, time; "
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)"
+    )
+    argv = [sys.executable, "-c", tool]
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        toolchain.run_tool(argv, timeout=2)
+    assert time.monotonic() - started < 30
+
+    # The tools print UTF-8 whatever the console's code page.
+    done = toolchain.run_tool([sys.executable, "-c", "import sys; sys.stdout.buffer.write('caf\u00e9'.encode())"], timeout=30)
+    assert done.returncode == 0 and done.stdout.strip() == "café"

@@ -23,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-from t2pbi.toolchain import command, find_node_tool
+from t2pbi.toolchain import command, find_node_tool, run_tool
 
 _CLI = "powerbi-desktop"
 _PIPE_DIR = "\\\\.\\pipe\\"
@@ -74,12 +74,7 @@ def _run(*args: str, timeout: float = 120.0) -> dict:
     if found:
         env["PBI_DESKTOP_PATH"] = str(found)
     try:
-        # The CLI prints UTF-8 (JSON naming the user's own files and pages); Windows would decode it
-        # with the console code page and fail on the first character outside it.
-        proc = subprocess.run(
-            command(exe, *args), capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, check=False, env=env,
-        )
+        proc = run_tool(command(exe, *args), timeout=timeout, env=env)
     except subprocess.TimeoutExpired as exc:
         raise BridgeError(f"{_CLI} {args[0]} timed out after {timeout:.0f}s") from exc
     try:

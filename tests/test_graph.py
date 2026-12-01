@@ -699,3 +699,52 @@ def _series(table: str, column: str):
             "queryRef": f"{table}.{column}", "nativeQueryRef": column,
         }]}
     return change
+
+
+def test_a_desktop_that_stops_answering_is_reopened_before_the_next_page(book1_twb, tmp_path, monkeypatch,
+                                                                         scripted_agent_chat, first_pass_without):
+    """Desktop faked: its reload fails (as when it hung "loading project"). The review goes on
+    without a picture, and Desktop is reopened on the files before the run moves on."""
+
+    monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
+    monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
+    monkeypatch.setattr(nodes, "validator_failures", lambda _path: {})
+    monkeypatch.setattr(nodes, "report_errors", lambda _path: [])
+    kpi = "Key Performance Indicators"
+    first_pass_without(titles=[kpi])
+    pids, opened = iter(range(100, 200)), []
+
+    def reload(_pid):
+        raise nodes.bridge.BridgeError("powerbi-desktop reload timed out after 300s")
+
+    for name, fake in {"available": lambda: True, "open_report": lambda _pbip: opened.append(next(pids)) or opened[-1],
+                       "reload": reload, "close": lambda _pid: None}.items():
+        monkeypatch.setattr(nodes.bridge, name, fake)
+    monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
+
+    async def no_data(_pid):
+        return None
+
+    monkeypatch.setattr(nodes, "load_data", no_data)
+    monkeypatch.setattr(nodes, "broken_measures", _healthy)
+    monkeypatch.setattr(nodes, "_data_facts", lambda _pid, _project, pages=None: ({}, None))
+    monkeypatch.setattr(nodes.pictures, "judge_page", lambda *a, **k: nodes.pictures.PageJudgement(score=5))
+    refs = tmp_path / "refs"
+    (refs / kpi).mkdir(parents=True)
+    (refs / kpi / "view.png").write_bytes(b"")
+    chat = scripted_agent_chat(scripts=[[
+        ("read_visual", {"visual": kpi}),
+        ("write_visual", lambda r: {"visual": kpi, "content": _edit(r[-1], _title("Executive Overview - Profitability"))}),
+        "CHANGED: set the title",
+    ]])
+    context = MigrationContext(chat_model=chat, refine=True, reference_images=str(refs),
+                               max_refine_items=1, max_translation_attempts=1)
+
+    visited, state = _run(book1_twb, tmp_path / "out", context)
+
+    assert visited[visited.index("pick_item"):] == [
+        "pick_item", "fix_item", "review_item", "sync_desktop", "finalize_refine",
+    ]
+    assert opened == [100, 101]
+    assert [(o.page, o.outcome) for o in state.refine_log] == [(kpi, "accepted")]  # the checks decided
+    assert any("it is reopened before the next page" in i.message for i in state.issues)

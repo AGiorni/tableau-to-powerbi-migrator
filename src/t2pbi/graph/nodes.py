@@ -676,11 +676,19 @@ def review_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
     work = pictures.work_dir(state.out_dir)
     score_before, score_after = state.page_scores.get(item.page), None
     chat = runtime.context.chat_model
+    # Desktop that stops answering (seen once, stuck "loading project" on a reload) is reopened on
+    # the files before the next page: forgetting the model it shows sends the run to sync_desktop.
+    desktop: dict[str, Any] = {}
     if state.desktop_pid is not None and score_before is not None and page_id and chat is not None:
         try:
-            bridge.reload(state.desktop_pid)
+            if not model_changed:  # after a model change, sync_desktop has just opened it on the files
+                bridge.reload(state.desktop_pid)
         except bridge.BridgeError as exc:
-            report.add(IssueSeverity.WARNING, "refine", item.page, f"Desktop didn't reload the change: {exc}")
+            report.add(
+                IssueSeverity.WARNING, "refine", item.page,
+                f"Desktop didn't reload the change ({exc}); it is reopened before the next page.",
+            )
+            desktop = {"desktop_model": None}
         else:
             sheet = SheetExpectation(name=item.page, kind=_page_kind(state, item.page))
             judged = pictures.judge_page(
@@ -712,6 +720,7 @@ def review_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
             "page_scores": scores,
             "refine_log": [*state.refine_log, outcome],
             "issues": report.issues,
+            **desktop,
         }
 
     workspace.revert()
@@ -727,6 +736,7 @@ def review_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
         "work_items": retry + state.work_items,
         "refine_log": [*state.refine_log, outcome],
         "issues": report.issues,
+        **desktop,
     }
 
 
@@ -895,7 +905,7 @@ def route_after_fix(state: MigrationState) -> FixRoute:
 
 def route_after_review(state: MigrationState, runtime: Runtime[MigrationContext]) -> ReviewRoute:
     """After the review: reopen Desktop if a refused model change was reverted (it still shows
-    the change); otherwise on to the next page, or done."""
+    the change) or Desktop stopped answering; otherwise on to the next page, or done."""
 
     return "sync" if _desktop_stale(state) else route_work(state, runtime)
 
