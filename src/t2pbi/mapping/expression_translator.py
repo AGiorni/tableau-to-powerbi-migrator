@@ -256,6 +256,16 @@ def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCh
             f"CALCULATE(MIN('{table}'[x]), ALL('{table}'))), ALLEXCEPT('{table}', <the FIXED dimensions>) "
             "for one with dimensions."
         )
+    bare = bare_columns_in_measure(own, dax, model) if own else []
+    if bare:
+        names = ", ".join(f"[{n}]" for n in bare)
+        rejections.append(
+            f"{names} {'is a column' if len(bare) == 1 else 'are columns'}, not a measure. A measure has no "
+            "current row, so a bare column fails every visual that uses it (\"A single value for column ... "
+            "cannot be determined\"). Write it as 'Table'[Column] inside an aggregation, as the Tableau "
+            "formula aggregates it (SUM([x]) -> SUM('T'[x])), or inside an iterator's row context "
+            "(SUMX('T', 'T'[x]), FILTER('T', 'T'[x] = ...))."
+        )
     in_predicate = measures_in_filter_predicates(dax, model)
     if in_predicate:
         names = ", ".join(f"[{n}]" for n in in_predicate)
@@ -350,6 +360,32 @@ def measures_in_filter_predicates(dax: str, model: PBIModel) -> list[str]:
                 name = name.replace("]]", "]")
                 if name in measures and name not in column_names and name not in found:
                     found.append(name)
+    return found
+
+
+def bare_columns_in_measure(own: str, dax: str, model: PBIModel) -> list[str]:
+    """The model columns that ``dax``, for the measure ``own`` ("Table::Name"), references bare,
+    as ``[Name]`` with no table, where the model has no measure of that name.
+
+    The model loads, but a query that reaches the measure fails ("A single value for column ...
+    cannot be determined") unless an iterator over the measure's own table happens to give it a
+    row. The LLM writes this when it drops the Tableau aggregation: SUM([Weekly Profits - Current])
+    became [Weekly Profits - Current] (superstore_business, 4 measures; medical_device_sales, the
+    "+ve" tooltips; no visual using them showed data). The prompt already forbids bare columns.
+    A name the expression defines itself ("@v", an ADDCOLUMNS column) is not a model column."""
+
+    table, _, name = own.partition("::")
+    if not any(t.name == table and m.name == name for t in model.tables for m in t.measures):
+        return []
+    measures = {m.name for t in model.tables for m in t.measures}
+    columns = {c.name for t in model.tables for c in t.columns}
+    defined = {s.replace('""', '"') for s in re.findall(r'"((?:[^"]|"")*)"', dax)}
+    text = _QUALIFIED_REF.sub("", re.sub(r'"(?:[^"]|"")*"', '""', dax))
+    found: list[str] = []
+    for ref in re.findall(r"(?<!['\w\]])\[((?:[^\]]|\]\])+)\]", text):
+        ref = ref.replace("]]", "]")
+        if ref in columns and ref not in measures and ref not in defined and ref not in found:
+            found.append(ref)
     return found
 
 

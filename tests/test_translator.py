@@ -242,6 +242,28 @@ def test_measures_in_calculate_true_false_filters_are_found(dax, found):
     assert check_dax(dax, model).accepted is not found
 
 
+@pytest.mark.parametrize(
+    ("own", "dax", "found"),
+    [
+        # superstore_business: SUM([Weekly Profits - Current]) lost its SUM; no visual showed data.
+        ("T::Avg", "DIVIDE([Doubled] - [Amount], [Amount])", ["Doubled", "Amount"]),
+        ("T::Avg", "COALESCE([Doubled], 0) + [Total]", ["Doubled"]),
+        ("T::Avg", "SUM('T'[Doubled]) + [Total]", []),
+        ("T::Avg", "SUMX(T[Amount], 1)", []),
+        ('T::Avg', 'MAXX(ADDCOLUMNS(VALUES(\'T\'[Amount]), "Amount", 1), [Amount])', []),  # its own column
+        ("T::Avg", 'IF([Total] > 0, "[Amount]")', []),  # inside a string
+        ("T::Doubled", "[Amount] * 2", []),  # a calculated column has a current row
+        (None, "[Amount]", []),
+    ],
+)
+def test_bare_columns_in_a_measure_are_rejected(own, dax, found):
+    from t2pbi.mapping.expression_translator import bare_columns_in_measure
+
+    model = _model_for_cycles()
+    assert (bare_columns_in_measure(own, dax, model) if own else []) == found
+    assert check_dax(dax, model, own=own).accepted is not found
+
+
 def test_a_text_column_switching_to_blank_is_typed():
     # web_traffic: the engine typed this SWITCH as Variant; the column held no data.
     from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIMeasure
