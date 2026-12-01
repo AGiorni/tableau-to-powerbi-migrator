@@ -9,6 +9,72 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-01 — Step 4.5: the agent edits the model; Desktop is reopened when it changes
+
+**Why.** After 4.4b, most of what the agent reported it couldn't fix needed the model: a column
+for a dimension calculation the first pass made a measure (Book1's `Order Profitable?`, so the
+colour split was dropped), a date level (`Order Date:month`), calculations left untranslated.
+
+**What the spikes found (Desktop 2.160, Book1; throwaway scripts).**
+- *`powerbi-desktop reload` re-reads the report, never the model.* A measure and a calculated
+  column added to `Orders.tmdl` on disk, then a reload: the data stayed loaded, and the engine
+  answered "Column 'Spike Year' … cannot be found". The Bridge has no other command for it
+  (status, manifest, open, reload, screenshot; no save).
+- *The Authoring MCP server can't push a TMDL folder into a running Desktop either.*
+  `ImportFromTmdlFolder` makes an offline copy; live edits go object by object (`measure_operations`
+  / `column_operations`), which would make Desktop's model a second copy to keep in step.
+- *Reopening shows the model on disk:* 39 s to open plus 16 s to refresh Book1. A hand-written
+  measure and calculated column loaded, the column computed.
+- *A DAX query can define measures and columns (`DEFINE MEASURE` / `DEFINE COLUMN`) and the
+  engine checks them,* together, a column even when it uses another new column. Two traps: the
+  engine skips a defined **column** the query doesn't use (an unused broken measure is still
+  caught), and a column can't be defined under a name the model already has ("Column name …
+  was already used"). Book1's dimension calculation as a column,
+  `CALCULATE(SUM(Profit), ALLEXCEPT(Orders, Orders[Order ID])) > 0`, gave 7,942 True and 2,252
+  False rows.
+
+**Decision.** The TMDL files stay the only source of truth, as the PBIR files are since 4.4b; the
+agent edits them, validators answer, git commits or reverts. Rejected: live edits through the MCP
+server mirrored to disk, because a revert would have to be replayed against Desktop object by
+object, and evidence from a Desktop that drifted from the files would be wrong without anyone
+knowing.
+- *One object at a time* (`refine/model_files.py`): `write_model_object(table, tmdl)` takes one
+  measure or calculated column and replaces the object of that name in place, or adds it before
+  the partition; a measure may become a column and back (how a dimension calculation is fixed).
+  Data columns, partitions, relationships and tables are refused. Tables are found by the name
+  their file declares. Writes are textual, so a kept change diffs only its own lines: the first
+  model edit no longer needs the baseline normalised through Microsoft's serializer (step 0's
+  worry). Unlike the report, whose files are written whole, a table file also holds its source
+  query, which the agent has no reason to touch.
+- *Every model save is checked*: the TMDL validator, the reference check, and with Desktop open
+  the engine on what changed since the last commit (`validate/model_engine.check_definitions`:
+  every new object defined *and referenced* in one query; a changed column, or a measure becoming
+  a column, under a stand-in name; one query per object only when the joint one fails, to say
+  which is wrong).
+- *`sync_desktop`, a node*: the state records a fingerprint of the model Desktop loaded. When the
+  files differ (the agent changed the model, before its review; a refused model change was
+  reverted, after it) the routes `[sync]` reopen Desktop on the files and refresh. A failed
+  refresh is not a crash but a finding (`(model)::validator: engine: data refresh`) that the
+  existing "nothing that passed may fail" rule refuses. Reports-only changes still just reload.
+- *The engine is a validator of the whole model*: on every open, each measure is checked
+  (`model_health`), so a change that breaks a measure another page uses is refused like any new
+  validator error. After a model change the review re-asks every page's data facts, not just
+  the edited one.
+- *Desktop opens without screenshots too (the user's call):* the engine check, data facts and
+  the refresh test are evidence of their own; screenshots only decide which pages get a picture.
+- `fidelity/project.py` reads calculated columns and declared table names: the loop branch
+  (`firstpass/loop`) had made the same change for its group columns; the file was copied from
+  there byte for byte, so the merge has nothing to reconcile.
+
+**Verified.** 263 tests pass, ruff clean; first-pass output IDENTICAL (snapshot, 12 runs). A
+scripted graph test (`test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desktop`)
+pins the path: the column replacing the measure and bound as `Series` is kept after a reopen; a
+column that breaks the refresh is refused, and Desktop is reopened on the reverted model.
+A real Book1 run (Azure model, Desktop, user screenshots) was in progress at this commit; its
+numbers are added here when it ends.
+
+---
+
 ## 2026-11-30 — What a screenshot can be trusted for: settled pictures, and data facts
 
 **Why.** Screenshots are going to be the fidelity feedback for an unsupervised first-pass loop

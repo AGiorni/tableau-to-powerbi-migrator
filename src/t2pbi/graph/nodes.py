@@ -18,7 +18,7 @@ from langgraph.runtime import Runtime
 
 from t2pbi.desktop import bridge
 from t2pbi.desktop.modeling import eula_accepted
-from t2pbi.desktop.session import load_data, query_data_facts
+from t2pbi.desktop.session import broken_measures, check_model_dax, load_data, query_data_facts
 from t2pbi.emit import assemble_pbip
 from t2pbi.fidelity import read_project, score_structural
 from t2pbi.fidelity.data import DATA_CHECK
@@ -34,10 +34,14 @@ from t2pbi.mapping.visual_router_llm import LLMVisualRouter
 from t2pbi.parse import parse_workbook
 from t2pbi.refine import pictures
 from t2pbi.refine.agent import build_brief, make_tools, run_agent, tableau_facts
+from t2pbi.refine.model_files import ModelFiles, model_fingerprint
 from t2pbi.refine.report_files import ReportFileError, ReportFiles
 from t2pbi.refine.review import (
+    REFRESH_FAILED,
     derived_failures,
+    engine_failures,
     failures,
+    is_engine_key,
     judge_verdict,
     report_errors,
     validator_failures,
@@ -45,6 +49,7 @@ from t2pbi.refine.review import (
 from t2pbi.refine.worklist import RefineOutcome, build_work_list
 from t2pbi.refine.workspace import Workspace
 from t2pbi.validate import model_validate, tmdl_cli
+from t2pbi.validate.model_engine import engine_message
 from t2pbi.validate.pbir_cli import iter_findings, run_pbir_validation
 from t2pbi.validate.report_refs import check_report_references
 
@@ -334,13 +339,13 @@ def prepare_workspace(state: MigrationState) -> dict:
 
 
 def open_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
-    """Open the project in Power BI Desktop with its data loaded, so the review can compare pages
-    with the user's Tableau screenshots.
+    """Open the project in Power BI Desktop with its data loaded, for evidence the files alone
+    can't give: the model engine (it checks DAX, and finds measures that are broken and visuals
+    with no data) and, for pages the user gave a Tableau screenshot of, a picture to compare.
 
-    Pictures are an extra signal, never a requirement. Only pages the user gave a screenshot of
-    are compared; with no screenshots, Desktop isn't opened. Without the Desktop Bridge, the
-    Authoring MCP's EULA (needed to load the data) or a working Desktop, refinement goes on with
-    the checks alone.
+    Desktop is an extra signal, never a requirement. Without the Desktop Bridge, the Authoring
+    MCP's EULA (needed to load the data) or a working Desktop, refinement goes on with the checks
+    alone.
     """
 
     assert state.pbip_path is not None and state.workbook is not None
@@ -350,16 +355,64 @@ def open_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> d
         report.add(severity, "refine", "desktop", f"Reviewing with checks only: {why}.")
         return {"issues": report.issues}
 
-    folder = runtime.context.reference_images
+    pages = [p.display_name for p in read_project(Path(state.pbip_path).parent).pages]
+    references = _screenshots(state, runtime.context.reference_images, pages, report)
+    if not bridge.available():
+        return checks_only("the Desktop Bridge CLI isn't installed (npm ci in tools/)")
+    if not eula_accepted():
+        return checks_only(
+            "the Authoring MCP's EULA isn't accepted (PBI_MODELING_MCP_ACCEPT_EULA), so data can't be loaded"
+        )
+
+    pbip = Path(state.pbip_path).resolve()
+    pid = None
+    try:
+        pid = bridge.open_report(pbip)
+        asyncio.run(load_data(pid))
+    except Exception as exc:  # noqa: BLE001 - Desktop trouble degrades to checks only
+        if pid is not None:
+            bridge.close(pid)
+        return checks_only(f"Power BI Desktop couldn't show the project ({exc})", IssueSeverity.WARNING)
+    engine, note = _engine_facts(pid, pbip.parent)
+    if note:
+        report.add(IssueSeverity.INFO, "refine", "desktop", note)
+    pictures_note = (
+        f"{len(references)} of {len(pages)} page(s) have Tableau screenshots to be compared with"
+        if references else "no page has Tableau screenshots, so pages are reviewed without pictures"
+    )
+    report.add(
+        IssueSeverity.INFO, "refine", "desktop",
+        f"Opened in Power BI Desktop (pid {pid}) with data loaded; {pictures_note}.",
+        detail="Not compared: " + ", ".join(p for p in pages if p not in references)
+        if references and len(references) < len(pages) else None,
+    )
+    return {
+        "desktop_pid": pid,
+        "desktop_model": model_fingerprint(pbip.parent),
+        "model_facts": engine,
+        "references": references,
+        "issues": report.issues,
+    }
+
+
+def _screenshots(state: MigrationState, folder: str | None, pages: list[str], report: MigrationReport) -> dict:
+    """The user's Tableau screenshots per page (page name -> image paths), with a report line for
+    each one that can't be used."""
+
+    assert state.workbook is not None
     if not folder:
-        return checks_only("no Tableau screenshots given (--reference-images DIR), so no page is compared with a picture")
+        report.add(
+            IssueSeverity.INFO, "refine", "desktop",
+            "No Tableau screenshots given (--reference-images DIR), so no page is compared with a picture.",
+        )
+        return {}
     if not Path(folder).is_dir():
-        return checks_only(f"the screenshots folder {folder} doesn't exist", IssueSeverity.WARNING)
+        report.add(IssueSeverity.WARNING, "refine", "desktop", f"The screenshots folder {folder} doesn't exist.")
+        return {}
     sheets = [ws.name for ws in state.workbook.worksheets] + [d.name for d in state.workbook.dashboards]
     shots = match_screenshots(folder, sheets)
     # Only pages are judged. A sheet hidden in Tableau has none (it's a visual on a dashboard), so
     # its screenshots are left out, but not reported as misnamed.
-    pages = [p.display_name for p in read_project(Path(state.pbip_path).parent).pages]
     no_page = [s for s in shots.images if s not in pages]
     if no_page:
         report.add(
@@ -384,32 +437,47 @@ def open_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> d
             "(put each sheet's images in a folder named after the sheet).",
         )
     if not shots.images:
-        return checks_only("no page has screenshots (one folder per sheet, named after it)", IssueSeverity.WARNING)
-    if not bridge.available():
-        return checks_only("the Desktop Bridge CLI isn't installed (npm ci in tools/)")
-    if not eula_accepted():
-        return checks_only(
-            "the Authoring MCP's EULA isn't accepted (PBI_MODELING_MCP_ACCEPT_EULA), so data can't be loaded"
+        report.add(
+            IssueSeverity.WARNING, "refine", "desktop",
+            "No page has screenshots (one folder per sheet, named after it), so none is compared with a picture.",
         )
+    return {sheet: [str(p) for p in paths] for sheet, paths in shots.images.items()}
 
+
+def sync_desktop(state: MigrationState) -> dict:
+    """Reopen Power BI Desktop on the model as it is on disk. Desktop reloads the report from
+    disk but never the model, so after the agent changed the model (before the review) or a model
+    change was reverted (after it), the review's evidence would describe a model that isn't there.
+    A refresh that fails is evidence too (the change broke the data load), not a reason to stop."""
+
+    assert state.pbip_path is not None and state.desktop_pid is not None
+    report = MigrationReport()
     pbip = Path(state.pbip_path).resolve()
-    pid = None
+    bridge.close(state.desktop_pid)
+    fingerprint = model_fingerprint(pbip.parent)
     try:
         pid = bridge.open_report(pbip)
-        asyncio.run(load_data(pid))
     except Exception as exc:  # noqa: BLE001 - Desktop trouble degrades to checks only
-        if pid is not None:
-            bridge.close(pid)
-        return checks_only(f"Power BI Desktop couldn't show the project ({exc})", IssueSeverity.WARNING)
+        report.add(
+            IssueSeverity.WARNING, "refine", "desktop",
+            f"Power BI Desktop couldn't reopen the project after a model change ({exc}); reviewing with checks only.",
+        )
+        return {"desktop_pid": None, "desktop_model": None, "issues": report.issues}
+    refresh_error = None
+    try:
+        asyncio.run(load_data(pid))
+    except Exception as exc:  # noqa: BLE001 - recorded as a failure the review weighs
+        refresh_error = engine_message(str(exc))
+    engine, note = _engine_facts(pid, pbip.parent, refresh_error)
+    if note:  # the engine couldn't be asked: its earlier findings stand
+        engine = {k: v for k, v in state.model_facts.items() if k != REFRESH_FAILED} | engine
+        report.add(IssueSeverity.INFO, "refine", "desktop", note)
     report.add(
         IssueSeverity.INFO, "refine", "desktop",
-        f"Opened in Power BI Desktop (pid {pid}) with data loaded; {len(shots.images)} of {len(pages)} "
-        "page(s) have Tableau screenshots to be compared with.",
-        detail="Not compared: " + ", ".join(p for p in pages if p not in shots.images)
-        if len(shots.images) < len(pages) else None,
+        f"Reopened in Power BI Desktop (pid {pid}) on the model as it is now"
+        + (f"; its data didn't load: {refresh_error}." if refresh_error else ", data loaded."),
     )
-    references = {sheet: [str(p) for p in paths] for sheet, paths in shots.images.items()}
-    return {"desktop_pid": pid, "references": references, "issues": report.issues}
+    return {"desktop_pid": pid, "desktop_model": fingerprint, "model_facts": engine, "issues": report.issues}
 
 
 def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
@@ -455,7 +523,7 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
 
     errors = validator_failures(state.pbip_path)
     items = build_work_list(results, state.issues, project, mismatches, errors, data)
-    failing = {**failures(results), **errors, **data}
+    failing = {**failures(results), **errors, **data, **state.model_facts}
     if not items:
         report.add(
             IssueSeverity.INFO, "refine", "work list",
@@ -491,8 +559,9 @@ def pick_item(state: MigrationState) -> dict:
 
 
 def fix_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
-    """Run the refinement agent on one page. It edits the report's PBIR files directly, each save
-    validated; the review decides whether the change is kept."""
+    """Run the refinement agent on one page. It edits the report's PBIR files directly and the
+    model's measures and calculated columns one at a time, each save validated; the review
+    decides whether the change is kept."""
 
     item = state.current_item
     assert item is not None and state.workbook is not None and state.pbip_path is not None
@@ -528,8 +597,28 @@ def fix_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
             lines.append("The picture is judged against Tableau after you finish.")
         return "\n".join(lines)
 
+    model = ModelFiles(project_dir)
+    workspace = Workspace(pbip_path)
+    pid = state.desktop_pid
+
+    def model_errors() -> tuple[list[str], str | None]:
+        """After a model save: the TMDL validator, the report's references to the model and, with
+        Desktop open, the engine on the measures and columns changed since the last commit."""
+
+        tmdl = tmdl_cli.run_tmdl_validation(tmdl_cli.definition_dir(pbip_path))
+        errors = [f"TMDL {where}: {message}" for severity, where, message in tmdl_cli.iter_findings(tmdl or {})
+                  if severity is IssueSeverity.ERROR]
+        errors += report_errors(pbip_path)
+        if pid is None:
+            return errors, "No Power BI Desktop is open, so the DAX wasn't checked by the model engine."
+        try:
+            errors += [f"DAX {e}" for e in asyncio.run(check_model_dax(pid, model.pending_definitions(workspace.committed)))]
+        except Exception as exc:  # noqa: BLE001 - an unreachable engine leaves the other checks
+            return errors, f"The model engine couldn't check the DAX ({exc})."
+        return errors, None
+
     context = runtime.context
-    tools = make_tools(files, item.page, lambda: report_errors(pbip_path), check_page)
+    tools = make_tools(files, item.page, lambda: report_errors(pbip_path), check_page, model, model_errors)
     run = run_agent(context.chat_model, tools, brief, context.max_agent_steps)
     report = MigrationReport()
     if run.error:
@@ -556,18 +645,32 @@ def review_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
         return {"current_item": None, "refine_log": [*state.refine_log, outcome], "issues": report.issues}
 
     project = read_project(project_dir)
+    # A model change can reach every page (a measure the dashboard uses too), and Desktop was
+    # reopened on it (sync_desktop) with its engine's findings; a report change reaches its page.
+    model_changed = workspace.changed(workspace.model_folder)
     data_before = {k: v for k, v in state.failing_checks.items() if _is_data_key(k)}
     data_after = dict(data_before)
+    engine_after = {k: v for k, v in state.failing_checks.items() if is_engine_key(k)}
     if state.desktop_pid is not None:
-        found, note = _data_facts(state.desktop_pid, project, [item.page])
+        pages = None if model_changed else [item.page]
+        found, note = _data_facts(state.desktop_pid, project, pages)
         if note:
-            report.add(IssueSeverity.INFO, "refine", item.page, f"{note}; its data facts are left as they were.")
+            report.add(IssueSeverity.INFO, "refine", item.page, f"{note}; the data facts are left as they were.")
         else:
-            data_after = {k: v for k, v in data_before.items() if not k.startswith(f"{item.page}::")} | found
+            data_after = {k: v for k, v in data_before.items()
+                          if pages is not None and not k.startswith(f"{item.page}::")} | found
+        if model_changed:
+            engine_after = dict(state.model_facts)
+    elif model_changed:
+        report.add(
+            IssueSeverity.INFO, "refine", item.page,
+            "The model change is reviewed without Power BI Desktop: its DAX wasn't checked by the model engine.",
+        )
     after = {
         **derived_failures(state.workbook, Path(state.input_path).name, project_dir),
         **validator_failures(state.pbip_path),
         **data_after,
+        **engine_after,
     }
     page_id = _page_id(project, item.page)
     work = pictures.work_dir(state.out_dir)
@@ -673,6 +776,27 @@ def _data_facts(pid: int, project: Project, pages: list[str] | None = None) -> t
     return {fact.key: fact.detail for fact in found}, None
 
 
+def _engine_facts(pid: int, project_dir: Path, refresh_error: str | None = None) -> tuple[dict[str, str], str | None]:
+    """What Desktop's model engine finds wrong with the model it loaded (broken measures, a failed
+    refresh), keyed as model validator errors; and why the measures couldn't be checked."""
+
+    measures = {name: table for name, (table, _) in read_project(project_dir).measures.items()}
+    try:
+        broken = asyncio.run(broken_measures(pid, measures))
+    except Exception as exc:  # noqa: BLE001 - unchecked measures degrade to the other checks
+        return engine_failures({}, refresh_error), f"Measures not checked: the model engine couldn't be queried ({exc})"
+    return engine_failures(broken, refresh_error), None
+
+
+def _desktop_stale(state: MigrationState) -> bool:
+    """Desktop shows a model other than the one on disk (it reloads the report, never the model)."""
+
+    return (
+        state.desktop_pid is not None and state.pbip_path is not None
+        and model_fingerprint(Path(state.pbip_path).parent) != state.desktop_model
+    )
+
+
 def _is_data_key(key: str) -> bool:
     return key.split("::", 1)[-1].startswith(DATA_CHECK)
 
@@ -704,6 +828,9 @@ RefineRoute = Literal["refine", "done"]
 DataRoute = Literal["packaged_data", "source_connections"]
 DesktopRoute = Literal["desktop", "checks_only"]
 WorkRoute = Literal["work", "done"]
+FixRoute = Literal["sync", "review"]
+ReviewRoute = Literal["sync", "work", "done"]
+SyncRoute = Literal["review", "work", "done"]
 
 
 def route_expressions(
@@ -757,3 +884,23 @@ def route_work(state: MigrationState, runtime: Runtime[MigrationContext]) -> Wor
     if state.work_items and state.refine_picks < runtime.context.max_refine_items:
         return "work"
     return "done"
+
+
+def route_after_fix(state: MigrationState) -> FixRoute:
+    """After the agent's turn: reopen Desktop first if the agent changed the model, so the review
+    sees the model it's judging."""
+
+    return "sync" if _desktop_stale(state) else "review"
+
+
+def route_after_review(state: MigrationState, runtime: Runtime[MigrationContext]) -> ReviewRoute:
+    """After the review: reopen Desktop if a refused model change was reverted (it still shows
+    the change); otherwise on to the next page, or done."""
+
+    return "sync" if _desktop_stale(state) else route_work(state, runtime)
+
+
+def route_after_sync(state: MigrationState, runtime: Runtime[MigrationContext]) -> SyncRoute:
+    """After reopening Desktop: the review that was waiting for it, or the next page, or done."""
+
+    return "review" if state.current_item is not None else route_work(state, runtime)

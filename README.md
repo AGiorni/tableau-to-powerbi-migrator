@@ -35,9 +35,14 @@ graph TD
     assess -.->|work| pick_item
     assess -.->|done| finalize_refine
     pick_item --> fix_item
-    fix_item --> review_item
+    fix_item -.->|review| review_item
+    fix_item -.->|sync| sync_desktop
+    review_item -.->|sync| sync_desktop
     review_item -.->|work| pick_item
     review_item -.->|done| finalize_refine
+    sync_desktop -.->|review| review_item
+    sync_desktop -.->|work| pick_item
+    sync_desktop -.->|done| finalize_refine
     finalize_refine --> END
 ```
 
@@ -123,10 +128,11 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
 - The output folder becomes a git repository: the first pass is the baseline commit, and every
   change the agent makes that is kept is one more commit (`git log`, `git diff` to review it).
 - The work list comes from checks derived from the workbook, validator errors, problems in the
-  report and — with Power BI Desktop — which visuals have no data (asked of the model engine) and
-  a visual judge comparing each page with your screenshots of the Tableau sheet
+  report and — with Power BI Desktop — what its model engine says (broken measures, visuals with
+  no data) and a visual judge comparing each page with your screenshots of the Tableau sheet
   (`--reference-images`: one folder per sheet, named after it, with one or more images). Pages
-  without screenshots aren't compared with a picture; without the option, Desktop isn't opened.
+  without screenshots aren't compared with a picture; Desktop is opened even without any, for
+  its engine.
   The small thumbnails Tableau stores in the workbook are not used: too little detail to judge by.
   A page is screenshotted until two captures in a row agree; one that never stops changing (a
   map still drawing) isn't judged, and the judge is told what the data says about each visual.
@@ -134,7 +140,12 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
   tooling expects: it reads a page or visual file, looks up visual roles, formatting properties and
   literal encodings with `powerbi-report-author`, and saves the file. Every save is validated —
   Microsoft's PBIR validator plus t2pbi's check that every field exists in the model — and the
-  errors go back to the agent to repair. A deterministic review then keeps a change only if it
+  errors go back to the agent to repair. It also adds, replaces and deletes the model's measures
+  and calculated columns, one TMDL object at a time (a dimension calculation the first pass made a
+  measure becomes a column; a date level becomes a truncated-date column); each such save is
+  checked by Microsoft's TMDL parser and, with Desktop, by its model engine. Desktop reloads a
+  changed report but never a changed model, so after a model change it is reopened on the files
+  (about a minute on Book1). A deterministic review then keeps a change only if it
   adds no validator error, no check that passed breaks, and the page improves (a check or a
   validator error fixed); otherwise it's reverted and the page gets one retry with the reasons.
 - The project is always written. The CLI exits with 1 when errors remain in it at the end (after

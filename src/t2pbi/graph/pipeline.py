@@ -17,9 +17,17 @@
                                           [desktop]     -> open_desktop -> assess
                                           [checks_only] -> assess
                                         assess
-                                          [work] -> pick_item -> fix_item -> review_item
-                                                                               [work] -> pick_item
-                                                                               [done] -> finalize_refine
+                                          [work] -> pick_item -> fix_item
+                                                                   [sync]   -> sync_desktop
+                                                                   [review] -> review_item
+                                                                review_item
+                                                                   [sync] -> sync_desktop
+                                                                   [work] -> pick_item
+                                                                   [done] -> finalize_refine
+                                                                sync_desktop
+                                                                   [review] -> review_item
+                                                                   [work]   -> pick_item
+                                                                   [done]   -> finalize_refine
                                           [done] -> finalize_refine -> END
                             [done]   -> END
            [skip]     -> END
@@ -27,7 +35,9 @@
 Refinement (``--refine``): ``assess`` builds the work list (one item per page); the loop gives
 each page to the agent (``fix_item``), and ``review_item`` keeps its change as a git commit or
 reverts it, with one retry per page. The agent proposes; deterministic nodes give it work and
-decide what's kept.
+decide what's kept. Power BI Desktop reloads a changed report from disk but never a changed
+model, so when the agent changed the model (before its review), or a refused model change was
+reverted (after it), ``sync_desktop`` reopens Desktop on the model as it is on disk.
 
 New stages are new nodes; new decisions are new conditional edges. Keep loops and gates in the
 graph, not inside nodes, so they stay visible (``build_graph().get_graph().draw_mermaid()``) and
@@ -91,6 +101,7 @@ def build_graph() -> MigrationGraph:
     graph.add_node("pick_item", nodes.pick_item)
     graph.add_node("fix_item", nodes.fix_item)
     graph.add_node("review_item", nodes.review_item)
+    graph.add_node("sync_desktop", nodes.sync_desktop)
     graph.add_node("finalize_refine", nodes.finalize_refine)
 
     graph.add_edge(START, "ingest")
@@ -138,17 +149,19 @@ def build_graph() -> MigrationGraph:
     work_routes = {"work": "pick_item", "done": "finalize_refine"}
     graph.add_conditional_edges("assess", nodes.route_work, work_routes)
     graph.add_edge("pick_item", "fix_item")
-    graph.add_edge("fix_item", "review_item")
-    graph.add_conditional_edges("review_item", nodes.route_work, work_routes)
+    graph.add_conditional_edges("fix_item", nodes.route_after_fix, {"sync": "sync_desktop", "review": "review_item"})
+    graph.add_conditional_edges("review_item", nodes.route_after_review, {"sync": "sync_desktop", **work_routes})
+    graph.add_conditional_edges("sync_desktop", nodes.route_after_sync, {"review": "review_item", **work_routes})
     graph.add_edge("finalize_refine", END)
 
     return graph.compile()
 
 
 def recursion_limit(context: MigrationContext) -> int:
-    """Graph steps one run may take: the straight path, two per expression pass, three per agent run."""
+    """Graph steps one run may take: the straight path, two per expression pass, and per agent run
+    three plus two Desktop reopenings (before its review, and after a revert)."""
 
-    return 30 + 2 * context.max_translation_attempts + 3 * context.max_refine_items
+    return 30 + 2 * context.max_translation_attempts + 5 * context.max_refine_items
 
 
 def migrate(

@@ -65,6 +65,7 @@ def test_graph_shape():
         "pick_item",
         "fix_item",
         "review_item",
+        "sync_desktop",
         "finalize_refine",
         "__end__",
     }
@@ -90,9 +91,16 @@ def test_graph_shape():
     assert ("assess", "pick_item", "work", True) in edges
     assert ("assess", "finalize_refine", "done", True) in edges
     assert ("pick_item", "fix_item", None, False) in edges
-    assert ("fix_item", "review_item", None, False) in edges
+    assert ("fix_item", "review_item", "review", True) in edges
     assert ("review_item", "pick_item", "work", True) in edges
     assert ("review_item", "finalize_refine", "done", True) in edges
+    # Desktop never reloads a changed model: it's reopened before the review of a model change,
+    # and after the revert of one.
+    assert ("fix_item", "sync_desktop", "sync", True) in edges
+    assert ("review_item", "sync_desktop", "sync", True) in edges
+    assert ("sync_desktop", "review_item", "review", True) in edges
+    assert ("sync_desktop", "pick_item", "work", True) in edges
+    assert ("sync_desktop", "finalize_refine", "done", True) in edges
     assert ("finalize_refine", "__end__", None, False) in edges
 
 
@@ -244,18 +252,22 @@ def test_route_desktop_and_route_work():
 
 
 def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_twb, tmp_path, monkeypatch):
-    """No thumbnail fallback: without the user's screenshots Desktop isn't even opened, and with
-    some, only those pages get a picture to be judged against."""
+    """No thumbnail fallback: only pages with a user screenshot get a picture to be judged
+    against. Desktop opens without any too: its model engine is evidence of its own."""
 
     opened: list = []
 
     async def no_data(_pbip):
         return None
 
+    async def one_broken(_pid, measures):
+        return {"profit ratio": "Column 'Proffit' cannot be found"} if "profit ratio" in measures else {}
+
     monkeypatch.setattr(nodes.bridge, "available", lambda: True)
     monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
     monkeypatch.setattr(nodes.bridge, "open_report", lambda pbip: opened.append(pbip) or 4242)
     monkeypatch.setattr(nodes, "load_data", no_data)
+    monkeypatch.setattr(nodes, "broken_measures", one_broken)
     project = migrate(book1_twb, tmp_path / "project", MigrationContext(run_output_validation=False))
     state = MigrationState(
         input_path=str(book1_twb), out_dir=str(tmp_path), pbip_path=str(project.pbip_path),
@@ -266,8 +278,15 @@ def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_twb, tmp_
         return nodes.open_desktop(state, SimpleNamespace(context=MigrationContext(reference_images=folder)))
 
     none_given = open_with(None)
-    assert "desktop_pid" not in none_given and not opened
-    assert "no Tableau screenshots given" in none_given["issues"][0].message
+    assert none_given["desktop_pid"] == 4242 and none_given["references"] == {} and len(opened) == 1
+    assert "No Tableau screenshots given" in none_given["issues"][0].message
+    assert any("no page has Tableau screenshots" in i.message for i in none_given["issues"])
+    # What the engine found wrong is a model error, and Desktop's model is fingerprinted.
+    assert none_given["model_facts"] == {
+        "(model)::validator: engine: measure 'profit ratio'": "Column 'Proffit' cannot be found"
+    }
+    assert none_given["desktop_model"] == nodes.model_fingerprint(project.pbip_path.parent)
+    opened.clear()
 
     shots = tmp_path / "screenshots"
     for name in ("Sales by category/view.png", "Sales by category/legend.png", "Sales by segment/view.png",
@@ -288,7 +307,8 @@ def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_twb, tmp_
     for image in (shots / "Sales by category").iterdir():
         image.unlink()  # left: an ambiguous pair, a misnamed folder, a loose file
     left = open_with(str(shots))
-    assert "desktop_pid" not in left and len(opened) == 1
+    assert left["references"] == {} and len(opened) == 2
+    assert any("No page has screenshots" in i.message for i in left["issues"])
 
 
 def test_open_desktop_judges_pages_only(book1_hidden_twb, tmp_path, monkeypatch):
@@ -301,6 +321,7 @@ def test_open_desktop_judges_pages_only(book1_hidden_twb, tmp_path, monkeypatch)
     monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
     monkeypatch.setattr(nodes.bridge, "open_report", lambda _pbip: 4242)
     monkeypatch.setattr(nodes, "load_data", no_data)
+    monkeypatch.setattr(nodes, "broken_measures", _healthy)
     project = migrate(book1_hidden_twb, tmp_path / "project", MigrationContext(run_output_validation=False))
     shots = tmp_path / "screenshots"
     for sheet in ("Executive Overview", "Sales by Category"):  # a dashboard, a hidden sheet on it
@@ -407,6 +428,7 @@ def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_t
         return None
 
     monkeypatch.setattr(nodes, "load_data", no_data)
+    monkeypatch.setattr(nodes, "broken_measures", _healthy)
     told: dict[str, list[list[str]]] = {}
 
     def judge(chat, pid, page_id, sheet, references, out, facts=()):
@@ -454,6 +476,84 @@ def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_t
     assert told[geo] == [[f"Visual '{geo}' shows no data for profit ratio."]]  # the judge heard the data
     assert map_fact in state.failing_checks  # not the page under review: carried over, still failing
     assert not [k for k in state.failing_checks if k.startswith(f"{kpi}::data:")]
+
+
+def test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desktop(
+    book1_twb, tmp_path, monkeypatch, scripted_agent_chat
+):
+    """Desktop faked. A dimension calculation the first pass made a measure becomes a calculated
+    column and splits the chart: kept, reviewed on a Desktop reopened on the new model. A column
+    whose DAX breaks the data load: the engine says so at the save, the reopened Desktop's refresh
+    fails, the change is refused, and Desktop is reopened on the reverted model."""
+
+    from t2pbi.desktop.modeling import ModelingError
+    from t2pbi.refine import review
+
+    for module in (nodes, review):
+        monkeypatch.setattr(module, "run_pbir_validation", lambda _path: None)
+    monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
+    monkeypatch.setattr(review, "run_tmdl_validation", lambda _path: None)
+    out = tmp_path / "out"
+    pids, opened, closed = iter(range(100, 200)), [], []
+    for name, fake in {"available": lambda: True, "open_report": lambda _pbip: opened.append(next(pids)) or opened[-1],
+                       "reload": lambda _pid: None, "close": closed.append}.items():
+        monkeypatch.setattr(nodes.bridge, name, fake)
+    monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
+
+    async def load_data(_pid):
+        if any("BROKEN" in t.read_text(encoding="utf-8") for t in out.rglob("*.tmdl")):
+            raise ModelingError('model_operations RefreshWithXMLA: {"message":"The name \\u0027BROKEN\\u0027 isn\\u0027t a function."}')
+
+    checked: list[tuple[int, list[str]]] = []
+
+    async def check_model_dax(pid, definitions):
+        checked.append((pid, [d.name for d in definitions]))
+        return [f"column {d.name!r}: The name 'BROKEN' isn't a function." for d in definitions if "BROKEN" in d.expression]
+
+    monkeypatch.setattr(nodes, "load_data", load_data)
+    monkeypatch.setattr(nodes, "broken_measures", _healthy)
+    monkeypatch.setattr(nodes, "check_model_dax", check_model_dax)
+    monkeypatch.setattr(nodes, "_data_facts", lambda _pid, _project, pages=None: ({}, None))
+    category, segment = "Sales by Category", "Sales by segment"
+    work_list = nodes.build_work_list
+    monkeypatch.setattr(nodes, "build_work_list", lambda *a, **k: sorted(
+        (i for i in work_list(*a, **k) if i.page in (category, segment)), key=lambda i: i.page != category
+    ))
+    chat = scripted_agent_chat(scripts=[
+        [("write_model_object", {"table": "Orders", "tmdl": (
+            "column 'Order Profitable?' = CALCULATE(SUM('Orders'[Profit]), ALLEXCEPT('Orders', 'Orders'[Order ID])) > 0\n"
+            "\tdataType: boolean\n\tsummarizeBy: none")}),
+         ("read_visual", {"visual": category}),
+         ("write_visual", lambda r: {"visual": category, "content": _edit(r[-1], _series("Orders", "Order Profitable?"))}),
+         "CHANGED: made Order Profitable? a column and split the series by it"],
+        [("write_model_object", {"table": "Orders", "tmdl": "column 'Segment Profitable?' = BROKEN(1)\n\tdataType: boolean"}),
+         "CHANGED: added a column"],
+    ])
+    context = MigrationContext(chat_model=chat, refine=True, max_refine_items=2, max_translation_attempts=1)
+
+    visited, state = _run(book1_twb, out, context)
+
+    assert visited[visited.index("assess"):] == [
+        "assess",
+        "pick_item", "fix_item", "sync_desktop", "review_item",  # Desktop reopened on the new model
+        "pick_item", "fix_item", "sync_desktop", "review_item",
+        "sync_desktop",  # ... and on the reverted one
+        "finalize_refine",
+    ]
+    assert [(o.page, o.outcome) for o in state.refine_log] == [(category, "accepted"), (segment, "rejected")]
+    assert any("validators reject it" in r and "data refresh" in r for r in state.refine_log[1].reasons)
+    # The engine checked each save against the Desktop open at the time, on what changed since the commit.
+    assert checked == [(100, ["Order Profitable?"]), (101, ["Segment Profitable?"])]
+    assert any("DAX column 'Segment Profitable?': The name 'BROKEN'" in r for r in chat.tool_results)
+    assert opened == [100, 101, 102, 103] and closed == [100, 101, 102, 103]
+
+    orders = (next(out.glob("*.SemanticModel")) / "definition" / "tables" / "Orders.tmdl").read_text(encoding="utf-8")
+    assert "\tcolumn 'Order Profitable?' = CALCULATE(" in orders
+    assert "measure 'Order Profitable?'" not in orders and "BROKEN" not in orders
+    assert f"{category}::fields[Order Profitable?]" not in state.failing_checks
+    assert review.REFRESH_FAILED not in state.failing_checks
+    latest = Workspace(state.pbip_path).log()[0][1]
+    assert latest.startswith(f"Refine {category}: made Order Profitable?")
 
 
 def _edit(text: str, change) -> str:
@@ -582,3 +682,20 @@ def test_commit_subjects_fit_git_conventions():
     subject, _, body = nodes._commit_message("Sales by Category", summary, ["fixed: x"]).partition("\n\n")
     assert len(subject) <= 72 and subject.endswith("…")
     assert body == f"{summary}\nfixed: x"
+
+
+async def _healthy(_pid, _measures):
+    """A model engine that finds every measure valid."""
+
+    return {}
+
+
+def _series(table: str, column: str):
+    """Split a visual's series by a column (its Series role)."""
+
+    def change(visual: dict) -> None:
+        visual["visual"]["query"]["queryState"]["Series"] = {"projections": [{
+            "field": {"Column": {"Expression": {"SourceRef": {"Entity": table}}, "Property": column}},
+            "queryRef": f"{table}.{column}", "nativeQueryRef": column,
+        }]}
+    return change

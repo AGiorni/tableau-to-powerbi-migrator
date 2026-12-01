@@ -50,7 +50,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="DIR",
         help="With --refine: your Tableau screenshots for the visual judge, one subfolder per "
         "sheet named after it, holding one or more images. Only pages with screenshots are "
-        "compared with a picture; without this option, none is (and Power BI Desktop isn't opened).",
+        "compared with a picture; without this option, none is (Power BI Desktop still checks the "
+        "model and the data).",
     )
     migrate_cmd.add_argument(
         "--no-desktop",

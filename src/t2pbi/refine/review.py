@@ -3,8 +3,9 @@
 The agent only proposes; this decides, with checks the agent can't influence:
 
 1. **Validators, derived checks and data facts (hard), compared before and after.** Validator
-   errors (Microsoft's PBIR and TMDL checkers, and the reference check of the report against its
-   model) and data facts (a visual with no data, with Desktop running) are failures keyed by page
+   errors (Microsoft's PBIR and TMDL checkers, the reference check of the report against its
+   model, and — with Desktop running — the model engine: broken measures, a refresh that fails)
+   and data facts (a visual with no data, with Desktop running) are failures keyed by page
    like the derived checks, so the same rule covers all three: nothing that
    passed before may fail now (a new validator error is refused), and at least one of the page's
    own failing checks or validator errors must now pass, unless the page had none (its problems
@@ -97,6 +98,27 @@ def validator_failures(pbip_path: str | Path) -> dict[str, str]:
         if severity is IssueSeverity.ERROR:
             found[f"{MODEL}::{VALIDATOR_CHECK}{where}: {message}"] = message
     return found
+
+
+# The model engine of a running Desktop is a validator too: its findings are model errors
+# "(model)::validator: engine: <what>", measured when Desktop opens the model (open_desktop,
+# sync_desktop) rather than on every check, since it needs the model loaded.
+ENGINE_CHECK = f"{VALIDATOR_CHECK}engine: "
+REFRESH_FAILED = f"{MODEL}::{ENGINE_CHECK}data refresh"
+
+
+def engine_failures(broken: dict[str, str], refresh_error: str | None = None) -> dict[str, str]:
+    """The engine's findings keyed like the other failures: broken measures (name -> error) and a
+    refresh that failed."""
+
+    found = {f"{MODEL}::{ENGINE_CHECK}measure '{name}'": error for name, error in broken.items()}
+    if refresh_error is not None:
+        found[REFRESH_FAILED] = f"the data didn't load: {refresh_error}"
+    return found
+
+
+def is_engine_key(key: str) -> bool:
+    return key.split("::", 1)[-1].startswith(ENGINE_CHECK)
 
 
 def _page_names(project_dir: Path) -> dict[str, str]:

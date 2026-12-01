@@ -108,7 +108,7 @@ def test_a_save_reports_the_validators_errors(files):
     tools = _tools(files, errors=["REFERENCE page 'P', visual 'V': 'Orders'[Proffit] isn't a column of Orders"])
     original = tools["read_visual"].invoke({"visual": TOOLTIP})
     result = tools["write_visual"].invoke({"visual": TOOLTIP, "content": original})
-    assert "the report now has 1 error(s); fix them" in result and "Proffit" in result
+    assert "the project now has 1 error(s); fix them" in result and "Proffit" in result
 
 
 def test_other_pages_can_be_read_and_written_by_name(files):

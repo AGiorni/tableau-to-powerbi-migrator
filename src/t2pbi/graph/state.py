@@ -68,6 +68,11 @@ class MigrationState(BaseModel):
     # user's Tableau screenshots per page name (pages without any aren't judged).
     desktop_pid: int | None = None
     references: dict[str, list[str]] = Field(default_factory=dict)
+    # open_desktop / sync_desktop: the fingerprint of the model Desktop loaded (Desktop reloads the
+    # report from disk, never the model, so a model change means reopening it), and what its engine
+    # found wrong with that model ("(model)::validator: engine: ..." -> detail).
+    desktop_model: str | None = None
+    model_facts: dict[str, str] = Field(default_factory=dict)
     # assess, then kept current by review_item: pages still to work on (one item per page), the
     # failing derived checks and validator errors ("<page>::<check>" -> detail; a validator
     # error's check starts "validator: ") and the judge's score per page.
@@ -104,12 +109,12 @@ class MigrationContext:
     # Agent runs in one refinement (a retry of a refused page counts), and model calls per run.
     max_refine_items: int = 10
     max_agent_steps: int = 25
-    # Open Power BI Desktop during refinement to screenshot pages and have the judge compare them
-    # with the user's Tableau screenshots. Off (or Desktop missing), the review uses the checks alone.
+    # Open Power BI Desktop during refinement: its model engine checks the agent's DAX and finds
+    # visuals with no data, and pages with Tableau screenshots are compared with them. Off (or
+    # Desktop missing), the review uses the checks alone.
     use_desktop: bool = True
     # The user's Tableau screenshots: one subfolder per sheet, named after it, with one or more
-    # images (t2pbi.fidelity.references). Only pages with some are compared with a picture;
-    # without any, Desktop isn't opened.
+    # images (t2pbi.fidelity.references). Only pages with some are compared with a picture.
     reference_images: str | None = None
     # Load a packaged workbook's (.twbx) data from its extract, unpacked to CSV in the output
     # folder, instead of the workbook's own connections. Off by default: a migration keeps the

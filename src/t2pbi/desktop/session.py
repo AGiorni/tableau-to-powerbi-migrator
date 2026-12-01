@@ -18,9 +18,10 @@ from pathlib import Path
 
 from t2pbi.desktop import bridge
 from t2pbi.desktop.capture import Capture, capture_settled
-from t2pbi.desktop.modeling import ModelingServer
+from t2pbi.desktop.modeling import ModelingError, ModelingServer
 from t2pbi.fidelity.data import DataFact, data_facts
 from t2pbi.fidelity.project import Project
+from t2pbi.validate.model_engine import Definition, check_definitions, model_health
 
 
 def safe_file_name(name: str) -> str:
@@ -62,6 +63,35 @@ async def load_data(desktop_pid: int) -> None:
     async with ModelingServer(read_write=True) as server:
         await server.connect_desktop(desktop_pid)
         await server.refresh()
+
+
+async def check_model_dax(desktop_pid: int, definitions: list[Definition]) -> list[str]:
+    """The engine's errors for measures and calculated columns not yet in Desktop's model
+    (:func:`t2pbi.validate.model_engine.check_definitions`). Raises ``ModelingError`` if the
+    engine can't be reached."""
+
+    async with ModelingServer() as server:
+        await server.connect_desktop(desktop_pid)
+        return await check_definitions(_validator(server), definitions)
+
+
+async def broken_measures(desktop_pid: int, measures: dict[str, str]) -> dict[str, str]:
+    """Measure -> the engine's error, for the measures of Desktop's model that are wrong
+    (``measures``: name -> table). Raises ``ModelingError`` if the engine can't be reached."""
+
+    async with ModelingServer() as server:
+        await server.connect_desktop(desktop_pid)
+        return await model_health(_validator(server), measures)
+
+
+def _validator(server: ModelingServer):
+    async def validate(dax: str) -> str | None:
+        try:
+            return await server.validate_dax(dax)
+        except ModelingError as exc:  # the server reports an invalid query as a failed call
+            return str(exc)
+
+    return validate
 
 
 async def query_data_facts(desktop_pid: int, project: Project, pages: Iterable[str] | None = None) -> list[DataFact]:

@@ -55,6 +55,26 @@ class Workspace:
         self._git("reset", "--quiet", "--hard", "HEAD")
         self._git("clean", "--quiet", "-fd", "--", *self.tracked)
 
+    def committed(self, path: str | Path) -> str | None:
+        """A project file's text at the last commit, or None if it wasn't in it."""
+
+        self._require()
+        relative = Path(path).resolve().relative_to(self.root.resolve()).as_posix()
+        try:
+            return self._git("show", f"HEAD:{relative}")
+        except WorkspaceError:
+            return None
+
+    def changed(self, path: str) -> bool:
+        """Whether anything under ``path`` (relative to the project) differs from the last commit."""
+
+        self._require()
+        return bool(self._git("status", "--porcelain", "--", path).strip())
+
+    @property
+    def model_folder(self) -> str:
+        return self.tracked[2]
+
     def head(self) -> str:
         return self._git("rev-parse", "--short", "HEAD").strip()
 

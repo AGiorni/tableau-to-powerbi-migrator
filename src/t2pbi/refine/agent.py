@@ -8,8 +8,10 @@ Tableau reference image and the current Power BI screenshot.
 It edits the report's PBIR JSON directly, as Microsoft's report-authoring skill does: it reads a
 file, looks up visual roles, formatting properties and literal encodings with Microsoft's
 ``powerbi-report-author`` CLI, and saves the file whole (:mod:`t2pbi.refine.report_files` keeps
-writes inside the report's page files). Every save is validated and the errors go back to it, so
-it repairs its own mistakes; it proposes, and the review step decides.
+writes inside the report's page files). It changes the model one measure or calculated column at a
+time, in TMDL (:mod:`t2pbi.refine.model_files`). Every save is validated (a model save also by the
+model engine when Desktop is open) and the errors go back to it, so it repairs its own mistakes;
+it proposes, and the review step decides.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from t2pbi.fidelity.derived import field_spec
 from t2pbi.fidelity.visual import image_block
 from t2pbi.ir.tableau_ir import TableauWorkbook, strip_brackets
 from t2pbi.llm import message_text, provider_error_message
+from t2pbi.refine.model_files import ModelFileError, ModelFiles
 from t2pbi.refine.report_files import ReportFileError, ReportFiles
 from t2pbi.refine.worklist import WorkItem
 from t2pbi.validate.pbir_cli import run_report_author
@@ -33,7 +36,8 @@ from t2pbi.validate.pbir_cli import run_report_author
 SYSTEM_PROMPT = """\
 You repair one page of a Power BI report that was migrated automatically from Tableau, so that it
 shows what the Tableau original shows. The report is in PBIR format: one page.json per page and
-one visual.json per visual. You read those files, change them, and save them whole.
+one visual.json per visual. You read those files, change them, and save them whole. The semantic
+model is in TMDL: you can add, change or delete its measures and calculated columns, one at a time.
 
 How to work:
 - Read before you write: read_visual (or read_page) gives you the file as it is now.
@@ -47,8 +51,10 @@ How to work:
 - Every save is validated. Fix each error it reports, then call check_page to see which of the
   page's problems remain; continue until they're fixed or can't be fixed with these files.
 - A refused call says why; adjust instead of repeating it.
-- Some problems need a change to the data model (a date-level column, a row-count measure, a
-  column for a dimension calculation); you can't make those yet: say so instead of working around them.
+- When a problem needs the model (a column Tableau computes per row, a date level, a measure the
+  first pass got wrong or left untranslated), change the model first, then bind the report to it.
+  A model save is checked by Power BI's engine when Desktop is open: fix the DAX errors it reports.
+  Other pages may use a measure you change or delete; nothing that worked before may break.
 
 PBIR shapes, copied from files this migrator writes (follow the files you read):
 - A field in a role: {"field": <field>, "queryRef": "...", "nativeQueryRef": "..."} in
@@ -63,8 +69,29 @@ PBIR shapes, copied from files this migrator writes (follow the files you read):
 - Title: visual.visualContainerObjects.title = [{"properties": {"show": <true literal>,
   "text": <string literal>}}]; literals come from encode_literal.
 
+TMDL shapes (write_model_object takes ONE object: its header unindented, its properties indented
+one tab; names with spaces or punctuation in single quotes, ' doubled):
+- measure 'Profit Ratio' = DIVIDE(SUM('Orders'[Profit]), SUM('Orders'[Sales]))
+  	formatString: 0.0%
+- column 'Order Month' = DATE(YEAR('Orders'[Order Date]), MONTH('Orders'[Order Date]), 1)
+  	dataType: dateTime
+  	summarizeBy: none
+  (a calculated column; dataType is one of string, int64, double, decimal, dateTime, boolean)
+- A multi-line expression goes after "=" on lines indented TWO tabs more than the header (one more
+  than its properties); otherwise the next property is read as part of the DAX.
+- A field bound in the report must be of the right kind: a calculated column is a "Column" there
+  (in a Grouping role, e.g. Category or Series), a measure a "Measure".
+
 Tableau -> Power BI correspondences that often matter (the facts use specs: "Sales:sum" is a sum
 of Sales, "profit ratio:measure" a model measure, "Order Date:month" a date by month):
+- A Tableau calculation used as a dimension (on Colour, Rows, Columns, Detail; its facts spec
+  isn't an aggregation) is a calculated column, not a measure: row by row, with
+  CALCULATE(..., ALLEXCEPT('Table', 'Table'[Key])) where Tableau fixes a level of detail. If the
+  first pass made it a measure, replace it with a column of the same name and rebind the visuals.
+- A date at a level on a shelf ("Order Date:month") is shown at that level: a calculated column
+  that truncates the date (DATE(YEAR(d), MONTH(d), 1) for months, DATE(YEAR(d), 1, 1) for years),
+  bound instead of the date. Keep it a date (dateTime), so it sorts and plots in time order.
+- Anything aggregated (sums, ratios, counts) stays a measure; don't make a column of it.
 - Tableau stacks area marks by default: stackedAreaChart, not areaChart.
 - A dimension on Tableau's Colour shelf splits the series: the "Series" role (Legend).
 - Fields on Tableau's Tooltip shelf go in the "Tooltips" role.
@@ -171,10 +198,14 @@ def make_tools(
     page: str,
     validate: Callable[[], list[str]],
     run_checks: Callable[[], str],
+    model: ModelFiles | None = None,
+    validate_model: Callable[[], tuple[list[str], str | None]] | None = None,
 ) -> list:
     """The agent's tools. Reads and writes default to its own page but may name another (a
-    viz-in-tooltip link is set on the host page's visual). Every save is followed by
-    ``validate``, whose errors are returned with the save. Refusals come back as text.
+    viz-in-tooltip link is set on the host page's visual). Every report save is followed by
+    ``validate`` and every model save by ``validate_model`` (its errors, and a note when the
+    model engine couldn't check the DAX); the errors are returned with the save. Refusals come
+    back as text. Without ``model``, the agent has no model tools.
 
     One lock serializes the tools: when the model asks for several tool calls in one message, the
     agent's tool node runs them on parallel threads, and two saves of one file would otherwise
@@ -191,18 +222,24 @@ def make_tools(
             with lock:
                 try:
                     return str(fn(*args, **kwargs))
-                except ReportFileError as exc:
+                except (ReportFileError, ModelFileError) as exc:
                     return f"Refused: {exc}"
         return run
 
-    def saved(message: str) -> str:
-        errors = validate()
+    def saved(message: str, errors: list[str] | None = None, note: str | None = None) -> str:
+        errors = validate() if errors is None else errors
         message = message[:1].upper() + message[1:]
+        note = f" {note}" if note else ""
         if not errors:
-            return f"{message}. Validation: no errors."
+            return f"{message}. Validation: no errors.{note}"
         listed = "\n".join(f"- {e}" for e in errors[:15])
         more = f"\n(and {len(errors) - 15} more)" if len(errors) > 15 else ""
-        return f"{message}, but the report now has {len(errors)} error(s); fix them:\n{listed}{more}"
+        return f"{message}, but the project now has {len(errors)} error(s); fix them:\n{listed}{more}{note}"
+
+    def saved_model(message: str) -> str:
+        assert validate_model is not None
+        errors, note = validate_model()
+        return saved(message, errors, note)
 
     def lookup(*cli_args: str) -> str:
         result = run_report_author(*cli_args)
@@ -263,8 +300,33 @@ def make_tools(
         """Re-run the checks for your page and the validators; list what's still wrong."""
         return run_checks()
 
+    def list_model_objects(table: str) -> str:
+        """A table's measures and columns: kind, name, and whether it's calculated (only measures
+        and calculated columns can be changed)."""
+        assert model is not None
+        return json.dumps(model.objects(table), ensure_ascii=False)
+
+    def read_model_object(table: str, name: str) -> str:
+        """One measure's or column's TMDL, as write_model_object takes it."""
+        assert model is not None
+        return model.read_object(table, name)
+
+    def write_model_object(table: str, tmdl: str) -> str:
+        """Add a measure or calculated column to `table`, or replace the measure or calculated
+        column of the same name (a measure may become a column and back): ONE object in TMDL.
+        Validated after saving, its DAX by the model engine when Desktop is open."""
+        assert model is not None
+        return saved_model(model.write_object(table, tmdl))
+
+    def delete_model_object(table: str, name: str) -> str:
+        """Delete a measure or calculated column (report fields that use it become errors to fix)."""
+        assert model is not None
+        return saved_model(model.delete_object(table, name))
+
     tools = [list_pages, read_page, read_visual, write_page, write_visual, list_model_fields,
              lookup_visual_type, lookup_formatting, encode_literal, check_page]
+    if model is not None and validate_model is not None:
+        tools += [list_model_objects, read_model_object, write_model_object, delete_model_object]
     return [StructuredTool.from_function(guarded(fn), name=fn.__name__, description=fn.__doc__) for fn in tools]
 
 
