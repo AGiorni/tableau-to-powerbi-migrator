@@ -155,6 +155,64 @@ def test_a_map_locates_by_place_names_of_its_measures_table(tmp_path):
     assert _bound(visual) == {"Category": ["State"], "Size": ["Calls"]}
 
 
+def _measure_values(*instances: str) -> str:
+    """A Measure Names filter listing ``instances``: the measures Measure Values holds."""
+
+    members = "".join(
+        f"<groupfilter function='member' level='[:Measure Names]' member='&quot;[d].[{i}]&quot;' />"
+        for i in instances
+    )
+    return f"<filter class='categorical' column='[d].[:Measure Names]'><groupfilter function='union'>{members}</groupfilter></filter>"
+
+
+def test_measure_values_beside_a_measure_ride_as_tooltips(tmp_path):
+    # call_center's KPI sparklines: a line of the measure, Measure Values (max/min dots) folded on it.
+    ws, visual = _sheet(tmp_path, "([d].[sum:Amount:qk] + [d].[Multiple Values])", "[d].[none:Rep:nk]",
+                        mark="Line", style=_measure_values("sum:Profit:qk"))
+
+    assert ws.measure_values_on == ["rows"]
+    assert visual.visual_type == "lineChart"
+    assert _bound(visual) == {"Category": ["Rep"], "Y": ["Amount"], "Tooltips": ["Profit"]}
+
+
+def test_measure_values_alone_on_a_shelf_are_the_charted_measures(tmp_path):
+    # superstore_analysis: Sales and Profit as two lines.
+    _, visual = _sheet(tmp_path, "[d].[Multiple Values]", "[d].[none:Rep:nk]",
+                       mark="Line", style=_measure_values("sum:Amount:qk", "sum:Profit:qk"))
+
+    assert visual.visual_type == "lineChart"
+    assert _bound(visual) == {"Category": ["Rep"], "Y": ["Amount", "Profit"]}
+
+
+def test_a_lollipop_becomes_bars(tmp_path):
+    # call_center "calls by channel", medical "TOP 5 MARKETS": a line from MIN(1) to the value per
+    # member (Measure Values on the path); the constant is no data.
+    _, visual = _sheet(tmp_path, "[d].[none:Rep:nk]", "([d].[Multiple Values] + [d].[min:Calculation_2:qk])",
+                       mark="Line", style=_measure_values("min:Calculation_2:qk", "sum:Amount:qk"))
+
+    assert visual.visual_type == "clusteredBarChart"
+    assert _bound(visual) == {"Category": ["Rep"], "Y": ["Amount"]}
+
+
+def test_a_rank_header_orders_the_lollipop(tmp_path):
+    # medical "TOP 5 MARKETS": a discrete rank before City orders the rows (#1 first); a measure
+    # can't be a header in Power BI, so it rides as a tooltip and sorts the bars.
+    _, visual = _sheet(tmp_path, "([d].[usr:Calculation_1:ok] / [d].[none:Rep:nk])",
+                       "([d].[Multiple Values] + [d].[min:Calculation_2:qk])",
+                       mark="Line", style=_measure_values("min:Calculation_2:qk", "sum:Amount:qk"))
+
+    assert visual.visual_type == "clusteredBarChart"
+    assert _bound(visual) == {"Category": ["Rep"], "Y": ["Amount"], "Tooltips": ["Deal Count"]}
+    assert visual.sort_field.property == "Deal Count" and not visual.sort_descending
+
+
+def test_measure_values_as_text_stay_a_table(tmp_path):
+    _, visual = _sheet(tmp_path, "[d].[none:Rep:nk]", "[d].[Multiple Values]",
+                       mark="Text", style=_measure_values("sum:Amount:qk", "sum:Profit:qk"))
+
+    assert visual.visual_type == "tableEx"
+
+
 def test_a_scatter_keeps_its_extra_measures_in_the_tooltips(tmp_path):
     _, visual = _sheet(tmp_path, "[d].[sum:Profit:qk]", "([d].[sum:Amount:qk] + [d].[usr:Calculation_1:qk])",
                        mark="Circle", encodings="<lod column='[d].[none:Rep:nk]' />")

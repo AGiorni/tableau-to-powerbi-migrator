@@ -254,8 +254,9 @@ def _sort_of(
     display_names: dict[str, str],
 ) -> tuple[PBIFieldRef | None, bool]:
     """The visual's sort: the worksheet's own sort when it names a field the visual shows; else
-    Tableau's default, the axis dimension in its own order (alphabetical, or by date); else
-    whatever the router decided."""
+    Tableau's default, the outermost header in its own order: a discrete measure leading the
+    headers (a rank: #1, #2, ...) orders by its values, otherwise the axis dimension (alphabetical,
+    or by date); else whatever the router decided."""
 
     shown = [f for fields in wells.values() for f in fields]
     for sort in ws.sorts:
@@ -263,6 +264,11 @@ def _sort_of(
         target = _resolve_field(ref, column_table, measure_table, display_names)
         if target is not None and target in shown:
             return target, sort.direction == "desc"
+    for shelf in (ws.rows, ws.cols):
+        if shelf and shelf[0].role is TableauRole.DIMENSION:
+            lead = _resolve_field(shelf[0], column_table, measure_table, display_names)
+            if lead is not None and lead.kind is not FieldKind.COLUMN and lead in shown:
+                return lead, False
     axis = wells.get("Category")
     if axis and decision.visual_type not in _UNORDERED_TYPES:
         return axis[0], False
@@ -391,6 +397,33 @@ def _map_worksheet(
         [f for e in ws.encodings if e.kind == "color" for f in resolve_all([e.field])]
     )
     measure_values = resolve_all(ws.measure_names)
+    # Measure Values as an axis on Rows/Columns (not as text) draws its measures as marks:
+    # - beside a real measure on that shelf, a dual axis that dots a sparkline's max and min
+    #   (IF x = WINDOW_MAX(x)): a chart of that measure, the Measure Values measures as tooltips;
+    # - alone, a chart of those measures (Sales and Profit as two lines).
+    # A constant among them (MIN(0)) only anchors a lollipop's stem. Measure Values as text, or
+    # off the shelves, is the Measure Names/Values table.
+    plotted = resolve_all(r for r in ws.measure_names if not _placeholder(r, formulas or {}))
+    values_axis = bool(ws.measure_values_on and plotted and ws.mark_class not in _TABLE_MARKS)
+    riders: list[PBIFieldRef] = []
+    if values_axis:
+        # Beside Measure Values, a constant isn't a value and a discrete measure (a rank ordering
+        # the rows) is a header, not an axis: only the rest are plotted.
+        constants = resolve_all(r for r in [*ws.rows, *ws.cols] if _placeholder(r, formulas or {}))
+        headers = [f for f in resolve_all(r for r in [*ws.rows, *ws.cols] if r.role is TableauRole.DIMENSION)
+                   if f.kind is not FieldKind.COLUMN]
+        row_measures = [m for m in row_measures if m not in constants and m not in headers]
+        col_measures = [m for m in col_measures if m not in constants and m not in headers]
+        beside = [*(row_measures if "rows" in ws.measure_values_on else []),
+                  *(col_measures if "cols" in ws.measure_values_on else [])]
+        if beside:
+            riders = plotted
+        elif "rows" in ws.measure_values_on:
+            row_measures = _dedup([*row_measures, *plotted])
+        else:
+            col_measures = _dedup([*col_measures, *plotted])
+        riders = _dedup([*riders, *headers])
+    values_table = bool(ws.measure_names) and not values_axis
     encoding_fields = [f for e in ws.encodings for f in resolve_all([e.field])]
     # Tableau's Tooltip shelf -> the Tooltips role, which takes measures (and aggregations).
     _, tooltip_measures = _split([f for e in ws.encodings if e.kind == "tooltip" for f in resolve_all([e.field])])
@@ -410,7 +443,7 @@ def _map_worksheet(
     card_measures = _dedup([*shelf_measures, *[f for e in ws.encodings if e.kind in _CARD_ENCODINGS
                                                  for f in resolve_all([e.field]) if f.kind is not FieldKind.COLUMN]])
     has_dimension = any(f.kind is FieldKind.COLUMN for f in [*row_dims, *col_dims, *encoding_fields])
-    if card_measures and not has_dimension and not ws.measure_names:
+    if card_measures and not has_dimension and not values_table:
         return MappingDecision(
             visual_type="cardVisual",
             wells={"Data": card_measures, "Tooltips": [f for f in tooltip_measures if f not in card_measures]},
@@ -449,8 +482,10 @@ def _map_worksheet(
     # A Measure Names/Measure Values sheet, a text/square mark, or a sheet with no axis -> table.
     # Tableau draws an axis only for a continuous field; with every Rows/Columns field discrete
     # (dimensions, a discrete measure or Index() as a header) the view is a grid of headers.
-    no_axis = not shelf_measures or all(r.role is TableauRole.DIMENSION for r in [*ws.rows, *ws.cols])
-    if ws.measure_names or ws.mark_class in _TABLE_MARKS or no_axis:
+    no_axis = not shelf_measures or (
+        all(r.role is TableauRole.DIMENSION for r in [*ws.rows, *ws.cols]) and not values_axis
+    )
+    if values_table or ws.mark_class in _TABLE_MARKS or no_axis:
         # A text table shows its headers in shelf order, then its Text/Label fields in the cells;
         # a colour field is part of the view too.
         marks = [f for e in ws.encodings if e.kind in ("text", "label") for f in resolve_all([e.field])]
@@ -460,7 +495,7 @@ def _map_worksheet(
         # A discrete measure on a shelf is a header (an Index() ordering rows): a cell value only
         # when nothing else is.
         cells = _dedup([f for f in [*marks, *color_measures] if f.kind is not FieldKind.COLUMN]) or shelf_measures
-        if col_dims and cells and not ws.measure_names:
+        if col_dims and cells and not values_table:
             # A colour dimension (ATTR(Stage) per deal) is one more row header.
             rows = _dedup([*row_dims, *(f for f in color_dims if f not in col_dims)])
             wells = {"Rows": rows, "Columns": col_dims, "Values": cells}
@@ -510,6 +545,11 @@ def _map_worksheet(
 
     # Tableau's Automatic mark is a line along a continuous date axis, bars otherwise.
     mark = "Line" if ws.mark_class == "Automatic" and _continuous_date(ws) else ws.mark_class
+    # A line through Measure Values across categories, no date in the view: Tableau's lollipop,
+    # each stem drawn from the constant (MIN(0)) to the value. A bar per category says the same.
+    dated = any(r.aggregation in _DATE_LEVEL_CODES for r in [*ws.rows, *ws.cols])
+    if mark == "Line" and values_axis and len(plotted) < len(ws.measure_names) and not dated:
+        mark = "Bar"
     # Tableau convention: cols = X axis, rows = Y axis. A measure on cols -> horizontal bars.
     horizontal = bool(col_measures) and not row_measures
     if horizontal:
@@ -531,7 +571,7 @@ def _map_worksheet(
         "Y": values,
         "Rows": trellis,
         "Series": color_dims,
-        "Tooltips": _dedup([f for f in [*unplaced, *tooltip_measures] if f not in values]),
+        "Tooltips": _dedup([f for f in [*unplaced, *tooltip_measures, *riders] if f not in values]),
     }
     wells = {name: fields for name, fields in wells.items() if fields}
     if not wells:

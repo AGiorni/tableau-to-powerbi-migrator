@@ -255,6 +255,10 @@ class TableauWorksheet(BaseModel):
     encodings: list[TableauEncoding] = Field(default_factory=list)
     # Measures listed by a Measure Names filter (a Measure Names/Measure Values table).
     measure_names: list[TableauFieldRef] = Field(default_factory=list)
+    measure_values_on: list[str] = Field(
+        default_factory=list,
+        description="The shelves ('rows'/'cols') that hold Measure Values as an axis.",
+    )
     dual_axes: dict[str, list[str]] = Field(
         default_factory=dict,
         description="Per shelf ('rows'/'cols'), the measures drawn on a dual axis with the one "

@@ -646,8 +646,11 @@ def _parse_worksheet(ws_el: etree._Element) -> TableauWorksheet:
     mark = ws_el.find(".//mark")
     mark_class = (mark.get("class") if mark is not None else None) or "Automatic"
 
-    rows = _parse_shelf(ws_el.findtext(".//rows"))
-    cols = _parse_shelf(ws_el.findtext(".//cols"))
+    rows_text, cols_text = ws_el.findtext(".//rows") or "", ws_el.findtext(".//cols") or ""
+    rows = _parse_shelf(rows_text)
+    cols = _parse_shelf(cols_text)
+    # Measure Values on a shelf ("[ds].[Multiple Values]"): its own axis, not a field ref.
+    measure_values_on = [s for s, text in (("rows", rows_text), ("cols", cols_text)) if "[Multiple Values]" in text]
     encodings = [
         TableauEncoding(kind=etree.QName(enc).localname, field=ref)
         for enc in ws_el.findall(".//encodings/*")
@@ -664,6 +667,7 @@ def _parse_worksheet(ws_el: etree._Element) -> TableauWorksheet:
         cols=cols,
         encodings=encodings,
         measure_names=_parse_measure_names(ws_el),
+        measure_values_on=measure_values_on,
         dual_axes=_parse_dual_axes(ws_el),
         is_map=_is_map_worksheet(ws_el),
         title=title,
@@ -736,6 +740,10 @@ def _member(text: str | None) -> str | None:
 
 _TITLE_FIELD_INSERT = re.compile(r"<(\[[^<>]*\])>")
 _TITLE_PLACEHOLDER = re.compile(r"<[^<>]*>")
+# Tableau marks a paragraph or line break in formatted text with "Æ" (U+00C6) before the newline
+# or space, often as a run of its own; it isn't text ("Historical referenceÆ Bookings ...", a
+# title of just "Æ"). A real Æ inside a word is followed by a letter and stays.
+_PARAGRAPH_MARK = re.compile("Æ(?=\\s|$)")
 _TOOLTIP_SHEET = re.compile(r'<Sheet name="([^"]+)"')
 
 
@@ -750,7 +758,7 @@ def _parse_title(ws_el: etree._Element, sheet_name: str) -> tuple[str | None, li
     runs = ws_el.findall("./layout-options/title/formatted-text/run")
     if not runs:
         return None, []
-    text = "".join(r.text or "" for r in runs)
+    text = _PARAGRAPH_MARK.sub("", "".join(r.text or "" for r in runs))
     # "[ds].[State/Province]" -> "State/Province": the last bracketed segment.
     fields = [m.rsplit("[", 1)[-1].rstrip("]") for m in _TITLE_FIELD_INSERT.findall(text)]
     text = text.replace("<Sheet Name>", sheet_name)
