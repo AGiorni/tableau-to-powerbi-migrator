@@ -153,6 +153,19 @@ def test_a_flattened_extract_loads_every_joined_table():
     assert lookup.endswith("Distinct = Table.Distinct(Selected)\nin\n    Distinct")
 
 
+def test_a_boolean_column_reads_the_extracts_t_and_f():
+    # sales_summary: Hyper writes booleans as t/f; "type logical" made every Closed value blank.
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType
+    from t2pbi.mapping.powerquery import csv_file_source
+
+    query = csv_file_source("x.csv", [PBIColumn(name="Closed", data_type=PBIDataType.BOOLEAN, source_column="Closed"),
+                                      PBIColumn(name="Amount", data_type=PBIDataType.DOUBLE, source_column="Amount")])
+    assert 'Logicals = Table.TransformColumns(Headers, {{"Closed", each ' in query
+    assert 'List.Contains({"t", "true", "1", "yes", "y"}, Text.Lower(Text.Trim(_))), type logical}' in query
+    assert 'Typed = Table.TransformColumnTypes(Logicals, {{"Amount", type number}})' in query
+    assert query.endswith("in\n    Typed")
+
+
 def test_a_padded_source_name_finds_its_extract_column():
     # Regression (spend_analytics, Tableau Public): the workbook keeps the source name as
     # "\nOrder Date        " while the extract's column is "Order Date"; the column was left blank,
