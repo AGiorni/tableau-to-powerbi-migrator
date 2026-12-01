@@ -39,7 +39,7 @@ from t2pbi.ir.tableau_ir import (
     counted_table,
     strip_brackets,
 )
-from t2pbi.mapping import date_levels
+from t2pbi.mapping import date_levels, quick_calcs
 from t2pbi.mapping.model_mapper import row_count_measure_name
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_catalog import VISUAL_CATALOG, enforce_wells
@@ -275,9 +275,23 @@ def _sort_of(
     or by date); else whatever the router decided."""
 
     shown = [f for fields in wells.values() for f in fields]
+
+    def resolve(ref: TableauFieldRef) -> PBIFieldRef | None:
+        return _resolve_field(ref, column_table, measure_table, display_names)
+
+    # A percent of total orders its marks as its base does: a sort by SUM(x) follows x's % of
+    # Total when that is what the visual shows (web_traffic's sessions-by-device donut).
+    share_of: list[tuple[PBIFieldRef, PBIFieldRef]] = []
+    for ref in [*ws.rows, *ws.cols, *(e.field for e in ws.encodings)]:
+        if ref.table_calc == "pcto" and (calc := quick_calcs.quick_calc(ws, ref, resolve)) is not None:
+            base = resolve(ref.model_copy(update={"table_calc": None}))
+            if base is not None:
+                share_of.append((base, PBIFieldRef(entity=calc.table, property=calc.name, kind=FieldKind.MEASURE)))
     for sort in ws.sorts:
         ref = sort.by if sort.by is not None else sort.dimension
-        target = _resolve_field(ref, column_table, measure_table, display_names)
+        target = resolve(ref)
+        if target is not None and target not in shown:
+            target = next((share for base, share in share_of if base == target), target)
         if target is not None and target in shown:
             return target, sort.direction == "desc"
     for shelf in (ws.rows, ws.cols):
@@ -403,8 +417,20 @@ def _map_worksheet(
     display_names: dict[str, str],
     formulas: dict[str, str] | None = None,
 ) -> MappingDecision | None:
+    def resolve(ref: TableauFieldRef) -> PBIFieldRef | None:
+        return _resolve_field(ref, column_table, measure_table, display_names)
+
+    def resolve_one(ref: TableauFieldRef) -> PBIFieldRef | None:
+        # A quick table calculation (percent of total, running total) binds the measure the
+        # model mapper wrote for it, not the plain aggregate.
+        if ref.table_calc in quick_calcs.QUICK_CALCS:
+            calc = quick_calcs.quick_calc(ws, ref, resolve)
+            if calc is not None and measure_table.get(calc.name) == calc.table:
+                return PBIFieldRef(entity=calc.table, property=calc.name, kind=FieldKind.MEASURE)
+        return resolve(ref)
+
     def resolve_all(refs) -> list[PBIFieldRef]:
-        return [f for r in refs if (f := _resolve_field(r, column_table, measure_table, display_names))]
+        return [f for r in refs if (f := resolve_one(r))]
 
     # A field twice on one shelf is a dual axis of itself (bars + labels, line + dots): one binding.
     row_dims, row_measures = _split(_dedup(resolve_all(ws.rows)))

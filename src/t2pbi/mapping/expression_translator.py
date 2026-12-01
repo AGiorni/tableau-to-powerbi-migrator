@@ -12,10 +12,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from t2pbi.ir.powerbi_ir import FieldKind, PBIFieldRef, PBIModel
+from t2pbi.ir.powerbi_ir import PBIModel
 from t2pbi.ir.tableau_ir import TableauCalculatedField, TableauWorkbook, strip_brackets
 from t2pbi.llm import message_text, provider_error_message
 from t2pbi.mapping.model_mapper import PARAMETERS_FOLDER, UNTRANSLATED_DAX
+from t2pbi.mapping.quick_calcs import addressed_columns, dax_ref
 from t2pbi.validate import validate_dax
 
 _FENCE_RE = re.compile(r"^```[a-zA-Z]*\n?|\n?```$")
@@ -175,7 +176,6 @@ def translate_calc(
 _TABLE_CALC_CALL = re.compile(
     r"\b(?:INDEX|FIRST|LAST|LOOKUP|PREVIOUS_VALUE|RUNNING_\w+|WINDOW_\w+|RANK\w*|TOTAL|SIZE)\s*\(", re.IGNORECASE
 )
-_DAX_AGGREGATION = {0: "SUM", 1: "AVERAGE", 2: "DISTINCTCOUNT", 3: "MIN", 4: "MAX", 5: "COUNT", 6: "MEDIAN"}
 
 
 def view_contexts(workbook: TableauWorkbook, model: PBIModel) -> dict[str, str]:
@@ -199,31 +199,15 @@ def view_contexts(workbook: TableauWorkbook, model: PBIModel) -> dict[str, str]:
     for ws in workbook.worksheets:
         refs = [*ws.rows, *ws.cols, *(e.field for e in ws.encodings), *(f.field for f in ws.filters),
                 *ws.measure_names]
-        addressing = {a.column: a for a in ws.table_calcs}
         for name in sorted({r.field for r in refs} & table_calcs):
-            address = addressing.get(name)
-            ordering = address.ordering if address else "Rows"
-            if ordering == "Field" and address is not None and address.field is not None:
-                along_refs = [address.field]
-            elif ordering in ("Rows", "Columns"):
-                # The direction of travel: "Columns" runs down the table, along the Rows
-                # dimensions (call_center % by channel, Channel on Rows: 32% + 25% + 23% + 20%);
-                # "Rows" runs across, along the Columns dimensions.
-                along_refs = ws.rows if ordering == "Columns" else ws.cols
-            else:
-                along_refs = [*ws.rows, *ws.cols]
-            along: list[PBIFieldRef] = []
-            for ref in along_refs:
-                field = resolve(ref)
-                if field is not None and field.kind is FieldKind.COLUMN and field not in along:
-                    along.append(field)
+            along = addressed_columns(ws, name, resolve)
             if not along:
                 continue
-            text = "along " + ", ".join(_dax_field(f) for f in along)
+            text = "along " + ", ".join(dax_ref(f) for f in along)
             sort = next((s for s in ws.sorts if s.by is not None and resolve(s.dimension) in along), None)
             by = resolve(sort.by) if sort is not None and sort.by is not None else None
             if sort is not None and by is not None:
-                text += f", ordered by {_dax_field(by)} {'descending' if sort.direction == 'desc' else 'ascending'}"
+                text += f", ordered by {dax_ref(by)} {'descending' if sort.direction == 'desc' else 'ascending'}"
             else:
                 text += ", in that order, ascending"
             if text not in found.setdefault(name, []):
@@ -233,15 +217,6 @@ def view_contexts(workbook: TableauWorkbook, model: PBIModel) -> dict[str, str]:
         + "; or ".join(texts[:3]) + "."
         for name, texts in found.items()
     }
-
-
-def _dax_field(field: PBIFieldRef) -> str:
-    if field.kind is FieldKind.MEASURE:
-        return f"[{field.property}]"
-    column = f"'{field.entity.replace(chr(39), chr(39) * 2)}'[{field.property}]"
-    if field.kind is FieldKind.AGGREGATION:
-        return f"{_DAX_AGGREGATION.get(field.function or 0, 'SUM')}({column})"
-    return column
 
 
 def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCheck:

@@ -118,7 +118,39 @@ def map_model(
     _add_row_count_measures(workbook, model, report)
     _add_parameter_measures(workbook, model, report)
     _add_date_level_columns(workbook, model, report)
+    _add_quick_calc_measures(workbook, model, report)
     return MappingResult(model=model, pending_expressions=pending)
+
+
+def _add_quick_calc_measures(workbook: TableauWorkbook, model: PBIModel, report: MigrationReport) -> None:
+    """A measure for each quick table calculation the sheets put on a shelf or a mark (percent
+    of total, running total, difference), written by :mod:`quick_calcs`; the visual mapper binds
+    it in place of the plain aggregate."""
+
+    from t2pbi.mapping.quick_calcs import QUICK_CALCS, quick_calc
+    from t2pbi.mapping.visual_mapper import field_resolver  # visual_mapper imports this module
+
+    resolve = field_resolver(workbook, model)
+    tables = {t.name: t for t in model.tables}
+    taken = {m.name.casefold(): m for t in model.tables for m in t.measures}
+    taken.update({c.name.casefold(): None for t in model.tables for c in t.columns})
+    for ws in workbook.worksheets:
+        for ref in [*ws.rows, *ws.cols, *(e.field for e in ws.encodings)]:
+            if ref.table_calc not in QUICK_CALCS:
+                continue
+            calc = quick_calc(ws, ref, resolve)
+            if calc is None or calc.table not in tables:
+                continue
+            existing = taken.get(calc.name.casefold(), ...)
+            if existing is not ...:
+                if existing is None or existing.expression != calc.dax:
+                    report.add(IssueSeverity.WARNING, "model", calc.name,
+                               "A quick table calculation's measure would clash with a field of this name; "
+                               "the sheet shows the plain aggregate.")
+                continue
+            measure = PBIMeasure(name=calc.name, expression=calc.dax, format_string=calc.format_string)
+            tables[calc.table].measures.append(measure)
+            taken[calc.name.casefold()] = measure
 
 
 def _add_date_level_columns(workbook: TableauWorkbook, model: PBIModel, report: MigrationReport) -> None:
