@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from t2pbi.ir.powerbi_ir import PBIModel
+from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIMeasure, PBIModel
 from t2pbi.ir.tableau_ir import TableauCalculatedField, TableauWorkbook, strip_brackets
 from t2pbi.llm import message_text, provider_error_message
 from t2pbi.mapping.model_mapper import PARAMETERS_FOLDER, UNTRANSLATED_DAX
@@ -394,6 +394,27 @@ _QUALIFIED_REF = re.compile(r"'((?:[^']|'')+)'\[((?:[^\]]|\]\])+)\]|\b([A-Za-z_]
 # Functions that take a column: given a measure, the engine refuses the query ("Column 'X' in
 # table 'T' cannot be found"). A measure is already aggregated in the filter context.
 _COLUMN_WRAPPER = r"\b(?:SUM|MIN|MAX|AVERAGE|SELECTEDVALUE)\s*\(\s*\[{name}\]\s*\)"
+
+
+_SWITCH = re.compile(r"\bSWITCH\s*\(", re.IGNORECASE)
+_BLANK = re.compile(r"\bBLANK\s*\(\s*\)", re.IGNORECASE)
+
+
+def typed_column_dax(dax: str, target: PBIColumn | PBIMeasure) -> str:
+    """``dax`` for ``target``, typed when it is a text calculated column whose SWITCH has a
+    BLANK() result.
+
+    The engine can type such a SWITCH as Variant, and "Columns do not support the Variant data
+    type": the column holds no data and every visual filtering on it fails ("Something's wrong
+    with one or more filters"; web_traffic's SWITCH([Performance Scope], "CM_vs_PM", ..., "NONE",
+    BLANK(), BLANK()), on a parameter fixed at one value). CONVERT(..., STRING) types it and keeps
+    a blank blank (checked in Desktop with query-scoped columns). Text only: converting to a
+    declared number type could round a value the Tableau type understated."""
+
+    if (isinstance(target, PBIColumn) and target.data_type is PBIDataType.STRING
+            and _SWITCH.search(dax) and _BLANK.search(dax) and not dax.lstrip().upper().startswith("CONVERT(")):
+        return f"CONVERT({dax}, STRING)"
+    return dax
 
 
 def fix_measure_references(dax: str | None, model: PBIModel) -> str | None:

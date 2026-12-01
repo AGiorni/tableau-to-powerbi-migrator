@@ -219,6 +219,21 @@ def test_a_calculated_column_grouping_its_own_table_is_rejected(own, dax, reject
     assert rejected is any("groups its own table" in r for r in check.rejections)
 
 
+def test_a_text_column_switching_to_blank_is_typed():
+    # web_traffic: the engine typed this SWITCH as Variant; the column held no data.
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIMeasure
+    from t2pbi.mapping.expression_translator import typed_column_dax
+
+    dax = 'SWITCH([Scope], "CM_vs_PM", BLANK(), "CM_vs_PY", "2017", BLANK())'
+    text = PBIColumn(name="Period", data_type=PBIDataType.STRING, source_column="", expression="x")
+    assert typed_column_dax(dax, text) == f"CONVERT({dax}, STRING)"
+    assert typed_column_dax(f"CONVERT({dax}, STRING)", text) == f"CONVERT({dax}, STRING)"
+    assert typed_column_dax('IF([x] > 0, "Y", "N")', text) == 'IF([x] > 0, "Y", "N")'
+    number = PBIColumn(name="N", data_type=PBIDataType.INT64, source_column="", expression="x")
+    assert typed_column_dax("SWITCH([s], 1, BLANK(), 2)", number) == "SWITCH([s], 1, BLANK(), 2)"
+    assert typed_column_dax(dax, PBIMeasure(name="M", expression="x")) == dax
+
+
 @pytest.mark.parametrize(
     ("own", "dax", "rejected"),
     [

@@ -173,7 +173,7 @@ def validate_expressions(state: MigrationState, runtime: Runtime[MigrationContex
             pending[key], feedback[key] = calc, reasons
             continue
 
-        measure.expression = dax or ""
+        measure.expression = expression_translator.typed_column_dax(dax or "", measure)
         measure.description = None
         report.add(
             IssueSeverity.INFO,
