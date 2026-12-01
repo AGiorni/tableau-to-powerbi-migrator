@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from t2pbi.fidelity import read_project, score_structural
 from t2pbi.fidelity.derived import derive_expectations
+from t2pbi.fidelity.expectations import FieldSpec
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.ingest import load_workbook
 from t2pbi.mapping.model_mapper import map_model
@@ -53,21 +54,32 @@ def test_a_hidden_sheet_on_no_dashboard_keeps_its_page(book1_hidden_twb):
     assert warned == DASHBOARD_SHEETS
 
 
+def _expectations_with_a_gap(workbook):
+    """Book1's derived expectations, plus a field no sheet shows (a year level of Order Date on
+    "Sales by Category"): a known failure, to see where a hidden sheet's failures are reported."""
+
+    expected = derive_expectations(workbook, "Book1_hidden.twb")
+    sheet = next(s for s in expected.sheets if s.name == "Sales by Category")
+    sheet.fields.append(FieldSpec("Order Date", "year"))
+    return expected
+
+
 def test_derived_checks_look_for_hidden_sheets_on_their_dashboard(book1_hidden_twb, tmp_path):
     migrate(book1_hidden_twb, tmp_path, MigrationContext(run_output_validation=False))
     workbook = parse_workbook(load_workbook(book1_hidden_twb))
-    results = score_structural(derive_expectations(workbook, "Book1_hidden.twb"), read_project(tmp_path))
+    results = score_structural(_expectations_with_a_gap(workbook), read_project(tmp_path))
 
     by_check = {(r.sheet, r.check): r for r in results}
     for sheet in DASHBOARD_SHEETS:
         assert by_check[(sheet, "page")].passed and by_check[(sheet, "page")].page == "Executive Overview"
         assert by_check[(sheet, "no-own-page")].passed
         assert by_check[(sheet, "visual")].passed  # found on the dashboard page
-    # The same gap as in Book1, now found on the dashboard's copy of the visual.
-    month = by_check[("Sales by Category", "fields[Order Date:month]")]
-    assert not month.passed
-    assert month.page_check == "visual 'Sales by Category': fields[Order Date:month]"
-    assert "Executive Overview::visual 'Sales by Category': fields[Order Date:month]" in failures(results)
+    # The month level is found on the dashboard's copy of the visual; the gap is reported there.
+    assert by_check[("Sales by Category", "fields[Order Date:month]")].passed
+    year = by_check[("Sales by Category", "fields[Order Date:year]")]
+    assert not year.passed
+    assert year.page_check == "visual 'Sales by Category': fields[Order Date:year]"
+    assert "Executive Overview::visual 'Sales by Category': fields[Order Date:year]" in failures(results)
 
 
 def test_no_own_page_fails_when_a_hidden_sheet_gets_a_page(book1_hidden_twb, book1_twb, tmp_path):
@@ -83,13 +95,13 @@ def test_a_hidden_sheets_problems_go_to_the_dashboard_page(book1_hidden_twb, tmp
     result = migrate(book1_hidden_twb, tmp_path, MigrationContext(run_output_validation=False))
     workbook = parse_workbook(load_workbook(book1_hidden_twb))
     project = read_project(tmp_path)
-    results = score_structural(derive_expectations(workbook, "Book1_hidden.twb"), project)
+    results = score_structural(_expectations_with_a_gap(workbook), project)
 
     items = {item.page: item for item in build_work_list(results, result.report.issues, project)}
 
     assert set(items) <= {"Executive Overview", TOOLTIP}
     checks = {p.check for p in items["Executive Overview"].problems}
-    assert "visual 'Sales by Category': fields[Order Date:month]" in checks
+    assert "visual 'Sales by Category': fields[Order Date:year]" in checks
 
 
 def test_the_agent_gets_the_facts_of_hidden_sheets_on_a_dashboard(book1_hidden_twb, book1_twb):

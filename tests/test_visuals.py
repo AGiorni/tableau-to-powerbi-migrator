@@ -77,8 +77,9 @@ def test_map_visuals_book1(book1):
 
     sales_cat = by_name["Sales by Category"].visuals[0]
     assert sales_cat.visual_type == "stackedAreaChart"  # Tableau stacks area marks by default
-    # cols=Order Date -> X axis (Category well); rows Sales -> Y; Category dim -> Rows (small multiples).
-    assert {f.property for f in sales_cat.wells.get("Category", [])} == {"Order Date"}
+    # cols=MONTH(Order Date), continuous -> its month-start column on the X axis (Category well);
+    # rows Sales -> Y; Category dim -> Rows (small multiples).
+    assert {f.property for f in sales_cat.wells.get("Category", [])} == {"Order Date Month Start"}
     assert any(
         f.property == "Sales" and f.kind is FieldKind.AGGREGATION
         for f in sales_cat.wells.get("Y", [])

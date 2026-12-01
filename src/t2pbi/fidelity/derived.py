@@ -32,7 +32,8 @@ from t2pbi.ir.tableau_ir import (
 
 # Tableau column-instance prefixes -> field-spec qualifiers.
 _DATE_LEVELS = {"yr": "year", "tyr": "year", "qr": "quarter", "tqr": "quarter",
-                "mn": "month", "tmn": "month", "dy": "day", "tdy": "day"}
+                "mn": "month", "tmn": "month", "dy": "day", "tdy": "day",
+                "wk": "week", "twk": "week", "wd": "weekday"}
 _AGGREGATIONS = {"sum": "sum", "avg": "avg", "cnt": "count", "cntd": "countd",
                  "min": "min", "max": "max", "median": "median"}
 _ENCODINGS = ("color", "size", "text", "label", "tooltip")
@@ -119,7 +120,9 @@ def field_spec(
     if ref.field in parameters and agg == "none":
         return FieldSpec(name, "measure")
     calc = calcs.get(ref.field)
-    if calc is not None:
+    if calc is not None and calc.row_level:
+        name = calc.display_name  # a calculated column: placed like any column, below
+    elif calc is not None:
         if agg == "usr" or calc.role is TableauRole.MEASURE:
             return FieldSpec(calc.display_name, "measure")
         return FieldSpec(calc.display_name)  # a dimension calc: a column, e.g. a colour split

@@ -31,6 +31,7 @@ from t2pbi.ir.tableau_ir import (
     TableauParameter,
     TableauRelation,
     TableauRole,
+    TableauSet,
     TableauSort,
     TableauWorkbook,
     TableauWorksheet,
@@ -57,6 +58,7 @@ def parse_workbook(loaded: LoadedWorkbook) -> TableauWorkbook:
     _unique_calculation_names(datasources)
     _add_sheet_calculations(root, datasources)
     _unique_parameter_names(parameters, datasources)
+    _classify_row_level(datasources)
 
     hidden = _hidden_sheets(root)
     worksheets = [_parse_worksheet(ws) for ws in root.findall("./worksheets/worksheet")]
@@ -129,18 +131,106 @@ def _add_sheet_calculations(root: etree._Element, datasources: list[TableauDatas
 
 
 def _unique_parameter_names(parameters: list[TableauParameter], datasources: list[TableauDatasource]) -> None:
-    """Parameters become measures too, so a caption any field (or an earlier parameter) already
-    has is suffixed "(Parameter)": Desktop refuses a model with two measures of one name, or a
-    measure named like a column of its table."""
+    """Parameters become measures too, and sets columns, so a caption any field (or an earlier
+    parameter or set) already has is suffixed "(Parameter)" / "(Set)": Desktop refuses a model
+    with two measures of one name, or a measure named like a column of its table."""
 
     taken = {f.display_name.casefold() for ds in datasources for f in [*ds.columns, *ds.calculated_fields]}
-    for param in parameters:
-        if param.display_name.casefold() in taken:
-            base = f"{param.display_name} (Parameter)"
-            param.caption, n = base, 2
-            while param.caption.casefold() in taken:
-                param.caption, n = f"{base} {n}", n + 1
-        taken.add(param.display_name.casefold())
+    # Sets become columns: same rule, suffixed "(Set)".
+    named = [(p, "Parameter") for p in parameters] + [(s, "Set") for ds in datasources for s in ds.sets]
+    for field, kind in named:
+        if field.display_name.casefold() in taken:
+            base = f"{field.display_name} ({kind})"
+            field.caption, n = base, 2
+            while field.caption.casefold() in taken:
+                field.caption, n = f"{base} {n}", n + 1
+        taken.add(field.display_name.casefold())
+
+
+# Tableau functions that aggregate rows, or compute across the marks of a view (table
+# calculations): a calculation using one has a value per mark, not per row.
+_AGGREGATE_CALL = re.compile(
+    r"\b(SUM|AVG|COUNTD?|ATTR|MEDIAN|STDEVP?|VARP?|PERCENTILE|CORR|COVARP?|COLLECT|"
+    r"WINDOW_\w+|RUNNING_\w+|INDEX|RANK\w*|FIRST|LAST|LOOKUP|TOTAL|SIZE|PREVIOUS_VALUE|SCRIPT_\w+)\s*\(",
+    re.IGNORECASE,
+)
+_MIN_MAX_CALL = re.compile(r"\b(MIN|MAX)\s*\(", re.IGNORECASE)
+_DEPENDENT_LOD = re.compile(r"\{\s*(INCLUDE|EXCLUDE)\b", re.IGNORECASE)
+# Field names (kept: they may hold quotes, "[Customer's Name]"), then comments and string
+# literals (blanked: they may hold function names).
+_FORMULA_TOKENS = re.compile(r"\[[^\]]*\]|//[^\n]*|\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'")
+
+
+def _code_only(formula: str) -> str:
+    return _FORMULA_TOKENS.sub(lambda m: m.group() if m.group().startswith("[") else "''", formula)
+
+
+def _classify_row_level(datasources: list[TableauDatasource]) -> None:
+    """Mark each calculation that has one value per row of the data (``calc.row_level``).
+
+    Tableau decides this from the formula: no aggregate or table-calculation function (outside
+    a FIXED LOD, whose value is per row), no INCLUDE/EXCLUDE LOD (they depend on the view), and
+    no calculation used that is itself aggregate. Such a calculation is a dimension or a value
+    Tableau aggregates on the shelf (``SUM([Is Won])``): in Power BI a calculated column, which,
+    unlike a measure, can be an axis, legend, slicer or filter and can be aggregated.
+
+    A formula's references resolve in its own datasource, and copied datasources keep the same
+    internal names (account_management: "OEM?" is ``[Calculation_1160…]`` in two of them), so
+    each datasource is classified on its own."""
+
+    for ds in datasources:
+        _classify_datasource_row_level(ds)
+
+
+def _classify_datasource_row_level(ds: TableauDatasource) -> None:
+    calcs = {strip_brackets(c.name): c for c in ds.calculated_fields}
+    verdict: dict[str, bool] = {}
+
+    def row_level(name: str, visiting: frozenset[str]) -> bool:
+        if name in verdict:
+            return verdict[name]
+        formula = _code_only(calcs[name].formula)
+        # Field names are masked for the function search: "[Sum of Sales]" isn't a call.
+        code = re.sub(r"\[[^\]]*\]", "[]", formula)
+        own = not (_DEPENDENT_LOD.search(code) or _aggregates(_strip_fixed_lods(code)))
+        used = {r for r in re.findall(r"\[([^\]]+)\]", formula) if r in calcs and r != name and r not in visiting}
+        result = own and all(row_level(r, visiting | {name}) for r in used)
+        verdict[name] = result
+        return result
+
+    for name, calc in calcs.items():
+        calc.row_level = row_level(name, frozenset())
+
+
+def _strip_fixed_lods(formula: str) -> str:
+    """The formula with each ``{...}`` LOD (FIXED, or none named: per row) replaced by a value;
+    INCLUDE/EXCLUDE are caught before this is called."""
+
+    while (inner := re.search(r"\{[^{}]*\}", formula)) is not None:
+        formula = formula[: inner.start()] + "0" + formula[inner.end():]
+    return formula
+
+
+def _aggregates(formula: str) -> bool:
+    """True if the formula calls an aggregate or table calculation. ``MIN``/``MAX`` aggregate
+    with one argument and compare values with two (``MAX([a], [b])``, row-level)."""
+
+    if _AGGREGATE_CALL.search(formula):
+        return True
+    for call in _MIN_MAX_CALL.finditer(formula):
+        depth, i = 1, call.end()
+        while i < len(formula) and depth:
+            ch = formula[i]
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            elif ch == "," and depth == 1:
+                break
+            i += 1
+        else:
+            return True  # no top-level comma before the closing parenthesis: one argument
+    return False
 
 
 def _hidden_sheets(root: etree._Element) -> set[str]:
@@ -185,7 +275,29 @@ def _parse_datasource(ds_el: etree._Element) -> TableauDatasource:
         joins=joins,
         column_origins=column_origins,
         extract=_parse_extract(ds_el),
+        sets=_parse_sets(ds_el),
     )
+
+
+def _parse_sets(ds_el: etree._Element) -> list[TableauSet]:
+    """The datasource's sets (``<group>`` elements built as filters). Groups Tableau makes for
+    dashboard actions combine several fields (``crossjoin``) and aren't sets; they, and any
+    rule not read yet, are left out."""
+
+    sets: list[TableauSet] = []
+    for group in ds_el.findall("./group"):
+        root = group.find("./groupfilter")
+        if root is None or not group.get("name"):
+            continue
+        if root.get("function") == "empty-level" and root.get("member"):
+            # A set action's target, saved with nothing selected.
+            rule = TableauFilter(field=TableauFieldRef(field=strip_brackets(root.get("member") or "")), kind="include")
+        else:
+            level = next((g.get("level") for g in root.iter("groupfilter") if g.get("level")), None)
+            rule = _categorical_filter(TableauFieldRef(field=strip_brackets(level)), root) if level else None
+        if rule is not None:
+            sets.append(TableauSet(name=group.get("name") or "", caption=group.get("caption"), rule=rule))
+    return sets
 
 
 def _parse_connections(ds_el: etree._Element) -> list[TableauConnection]:
@@ -736,7 +848,10 @@ def _parse_field_ref(ref: str | None) -> TableauFieldRef | None:
         agg, field, role_code = "none", inner, "nk"
 
     role = TableauRole.MEASURE if role_code == "qk" else TableauRole.DIMENSION
-    return TableauFieldRef(field=field, aggregation=agg, role=role, raw=inner, table_calc=table_calc)
+    datasource = strip_brackets(ref.rsplit(".[", 1)[0]) if ".[" in ref else None
+    return TableauFieldRef(
+        field=field, aggregation=agg, role=role, raw=inner, table_calc=table_calc, datasource=datasource or None,
+    )
 
 
 # Quick table calculations Tableau writes in front of a column instance's aggregation.
@@ -754,7 +869,10 @@ def _parse_dashboard(db_el: etree._Element) -> TableauDashboard:
     primary = db_el.find("./zones")
     if primary is not None:
         for z in primary.iter("zone"):
-            type_v2 = z.get("type-v2")
+            # Some workbooks of the same version write the zone type as ``type`` instead
+            # (sales_pipeline, superstore_analysis): read as worksheets, their filter cards and
+            # legends became copies of the sheet they belong to, and no slicer.
+            type_v2 = z.get("type-v2") or z.get("type")
             name = z.get("name")
             # A zone the author hid (or one inside a hidden container) isn't on the dashboard as
             # viewers open it; drawn visible, it covers the zone shown in its place (hospitality).

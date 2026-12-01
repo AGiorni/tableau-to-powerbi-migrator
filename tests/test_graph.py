@@ -217,8 +217,9 @@ def test_refine_builds_a_workspace_and_a_work_list(book1_twb, tmp_path, monkeypa
     assert visited[-3:] == ["prepare_workspace", "assess", "finalize_refine"]
     assert (tmp_path / ".git").is_dir() and state.refine_baseline
     pages = {item.page: item for item in state.work_items}
-    # From the workbook alone (no oracle): the known Book1 gaps show up as work.
-    assert "fields[Order Date:month]" in {p.check for p in pages["Sales by Category"].problems}
+    # From the workbook alone (no oracle). The first pass now binds every field Book1's sheets
+    # show (date levels included), so their pages carry no field problems.
+    assert not any(p.check.startswith("fields[") for item in state.work_items for p in item.problems)
     # The first pass already makes the viz-in-tooltip sheet a tooltip page, linked from the map.
     assert not {"tooltip-page", "hidden"} & {p.check for p in pages["Tooltip: Profit Ratio by City"].problems}
     # Untranslated calcs are problems on the pages that show them.

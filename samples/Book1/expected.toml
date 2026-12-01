@@ -60,9 +60,6 @@ roles.Y = ["Sales:sum"]
 roles.Rows = ["Category"]
 roles.Series = ["Order Profitable?"]
 roles.Tooltips = ["Profit:sum"]
-known_gaps."Category[Order Date:month]" = "date parts on shelves (tmn:) are ignored, so the axis is daily"
-known_gaps."Category:no-extras" = "date parts on shelves (tmn:) are ignored: plain Order Date is bound"
-known_gaps."Series[Order Profitable?]" = "dimension calculations become measures, so the colour split is dropped"
 
 [[sheet]]
 name = "Sales by segment"
@@ -74,9 +71,6 @@ roles.Y = ["Sales:sum"]
 roles.Rows = ["Segment"]
 roles.Series = ["Order Profitable?"]
 roles.Tooltips = ["Profit:sum"]
-known_gaps."Category[Order Date:month]" = "date parts on shelves (tmn:) are ignored, so the axis is daily"
-known_gaps."Category:no-extras" = "date parts on shelves (tmn:) are ignored: plain Order Date is bound"
-known_gaps."Series[Order Profitable?]" = "dimension calculations become measures, so the colour split is dropped"
 
 [[sheet]]
 name = "Tooltip: Profit Ratio by City"

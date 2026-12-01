@@ -121,6 +121,95 @@ def test_check_dax(superstore_twb, mapped):
     assert unknown.accepted and unknown.reference_warnings
 
 
+def _model_with_measure():
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIMeasure, PBIModel, PBITable
+
+    return PBIModel(name="M", tables=[
+        PBITable(name="Sales Data", columns=[
+            PBIColumn(name="Amount", data_type=PBIDataType.DOUBLE, source_column="Amount")],
+            measures=[PBIMeasure(name="Total Spend", expression="SUM('Sales Data'[Amount])")]),
+        PBITable(name="Other", columns=[
+            PBIColumn(name="Total Spend", data_type=PBIDataType.DOUBLE, source_column="x")]),
+    ])
+
+
+@pytest.mark.parametrize(
+    ("dax", "expected"),
+    [
+        # spend_analytics: a measure the formula uses, written as a column.
+        ("ISBLANK(MAX('Sales Data'[Total Spend]))", "ISBLANK([Total Spend])"),
+        ("SELECTEDVALUE('Sales Data'[Total Spend]) < 1000", "[Total Spend] < 1000"),
+        ("'Sales Data'[Total Spend] * 2", "[Total Spend] * 2"),
+        # Real columns stay, even one named like the measure in another table.
+        ("SUM('Sales Data'[Amount])", "SUM('Sales Data'[Amount])"),
+        ("SUM('Other'[Total Spend])", "SUM('Other'[Total Spend])"),
+        # A two-argument SELECTEDVALUE isn't a bare wrapper; the column ref is still fixed.
+        ("SELECTEDVALUE('Sales Data'[Total Spend], 0)", "SELECTEDVALUE([Total Spend], 0)"),
+        (None, None),
+    ],
+)
+def test_measures_referenced_as_columns_are_fixed(dax, expected):
+    from t2pbi.mapping.expression_translator import fix_measure_references
+
+    assert fix_measure_references(dax, _model_with_measure()) == expected
+
+
+def test_schema_context_lists_the_measures():
+    from t2pbi.mapping.expression_translator import schema_context
+
+    assert "Measures (already aggregated" in schema_context(_model_with_measure())
+    assert "[Total Spend]" in schema_context(_model_with_measure()).splitlines()[-1]
+
+
+def _model_for_cycles():
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIMeasure, PBIModel, PBITable
+
+    return PBIModel(name="M", tables=[PBITable(name="T", columns=[
+        PBIColumn(name="Amount", data_type=PBIDataType.DOUBLE, source_column="Amount"),
+        PBIColumn(name="Doubled", data_type=PBIDataType.DOUBLE, source_column="", expression="'T'[Amount] * 2"),
+    ], measures=[
+        PBIMeasure(name="Total", expression="SUM('T'[Doubled])"),
+        PBIMeasure(name="Avg", expression="BLANK()"),
+        PBIMeasure(name="Ratio", expression="DIVIDE([Avg], [Total])"),
+    ])])
+
+
+@pytest.mark.parametrize(
+    ("own", "dax", "cycle"),
+    [
+        # web_traffic: a measure written as a column of its own name.
+        ("T::Avg", "SUMX('T', DIVIDE('T'[Avg], 'T'[Amount]))", ["Avg", "Avg"]),
+        ("T::Avg", "[Avg] + 1", ["Avg", "Avg"]),
+        ("T::Avg", "[Ratio] * 2", ["Avg", "Ratio", "Avg"]),  # through another measure
+        ("T::Doubled", "'T'[Amount] + [Total]", ["Doubled", "Total", "Doubled"]),  # column -> measure -> column
+        ("T::Avg", "AVERAGE('T'[Doubled]) + [Total]", None),
+        (None, "[Avg]", None),
+    ],
+)
+def test_circular_dependencies_are_rejected(own, dax, cycle):
+    from t2pbi.mapping.expression_translator import dependency_cycle
+
+    model = _model_for_cycles()
+    check = check_dax(dax, model, own=own)
+    if cycle is None:
+        assert check.accepted
+    else:
+        assert dependency_cycle(own, dax, model) == cycle
+        assert not check.accepted and "Circular dependency" in check.rejections[0]
+
+
+def test_a_self_referencing_translation_is_retried_with_the_reason(superstore_twb, tmp_path, fake_chat):
+    # The first answer for Profit Ratio uses itself; the retry, sent the reason, doesn't.
+    answers = iter(["DIVIDE([Profit Ratio], 2)", "DIVIDE(SUM('Superstore'[Sales]), 2)"])
+    fake = fake_chat(lambda prompt: next(answers) if "SUM([Profit]) / SUM([Sales])" in prompt else "BLANK()")
+
+    result = _migrate(superstore_twb, tmp_path, fake)
+
+    ratio = next(m for m in result.model.tables[0].measures if m.name == "Profit Ratio")
+    assert ratio.expression == "DIVIDE(SUM('Superstore'[Sales]), 2)"
+    assert any("Circular dependency" in p for p in fake.prompts)
+
+
 def test_translate_calc_degrades_on_provider_error(superstore_twb, mapped, fake_chat):
     calc = next(iter(mapped(superstore_twb).pending_expressions.values()))
     translation = translate_calc(calc, "Superstore", "", fake_chat(RuntimeError("provider down")))

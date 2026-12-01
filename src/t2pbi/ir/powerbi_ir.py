@@ -59,6 +59,11 @@ class PBIColumn(BaseModel):
     format_string: str | None = None
     # A calculated column's DAX (computed in the model, not loaded: source_column is unused).
     expression: str | None = None
+    # Another column of the table whose values order this one (month names by month number).
+    sort_by_column: str | None = None
+    description: str | None = Field(
+        default=None, description="Emitted as a /// description; used for migration TODOs."
+    )
 
 
 class PBIMeasure(BaseModel):
@@ -90,6 +95,11 @@ class PBITable(BaseModel):
     measures: list[PBIMeasure] = Field(default_factory=list)
     partition: PBIPartition | None = None
     is_hidden: bool = False
+    source_datasource: str | None = Field(
+        default=None,
+        description="Internal name of the Tableau datasource the table comes from: a shelf field "
+        "resolves to its own datasource's table when several tables have a column of its name.",
+    )
 
 
 class PBIRelationship(BaseModel):

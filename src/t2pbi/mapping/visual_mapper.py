@@ -38,6 +38,7 @@ from t2pbi.ir.tableau_ir import (
     counted_table,
     strip_brackets,
 )
+from t2pbi.mapping import date_levels
 from t2pbi.mapping.model_mapper import row_count_measure_name
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_catalog import VISUAL_CATALOG, enforce_wells
@@ -100,12 +101,21 @@ def map_visuals(
     """
 
     router = router or DefaultRouter()
-    column_table = {c.name: t.name for t in model.tables for c in t.columns}
+    column_table: dict = {c.name: t.name for t in model.tables for c in t.columns}
     measure_table = {m.name: t.name for t in model.tables for m in t.measures}
     column_types = {(t.name, c.name): c.data_type for t in model.tables for c in t.columns}
     # Shelves reference fields by internal name; the model's columns and measures carry the names
     # Tableau shows (captions). Resolve every reference through this map.
-    display_names = workbook.display_names()
+    display_names: dict = workbook.display_names()
+    # Two datasources may each have a field of one internal name, shown differently ("Number of
+    # Records" / "Number of Records (Quota)"), and two tables a column of one name (call_center:
+    # "Call Center"): a shelf field resolves in its own datasource first, keyed (datasource, name).
+    for ds in workbook.datasources:
+        for f in [*ds.columns, *ds.calculated_fields, *ds.sets]:
+            display_names[(ds.name, strip_brackets(f.name))] = f.display_name
+    column_table.update(
+        {(t.source_datasource, c.name): t.name for t in model.tables if t.source_datasource for c in t.columns}
+    )
     # Calculation formulas by internal name: a few chart recipes are recognised by them.
     formulas = {strip_brackets(c.name): c.formula for ds in workbook.datasources for c in ds.calculated_fields}
     tooltip_sheets = {name for ws in workbook.worksheets for name in ws.tooltip_sheets}
@@ -523,7 +533,15 @@ def _map_filters(
         if field is None or field.kind is not FieldKind.COLUMN:
             skipped.append(f"{name} (not a column of the model)")
             continue
-        if flt.field.aggregation not in ("none", "attr"):
+        if flt.field.aggregation in date_levels.FILTER_LEVELS and flt.kind in ("include", "exclude"):
+            # MONTH(Date) = 7: Tableau lists the part's numbers; filter the number column.
+            number = date_levels.level_column(name, date_levels.FILTER_LEVELS[flt.field.aggregation])
+            field = PBIFieldRef(entity=column_table[number], property=number,
+                                kind=FieldKind.COLUMN) if number in column_table else None
+            if field is None:
+                skipped.append(f"{name} (filters its {flt.field.aggregation} level)")
+                continue
+        elif flt.field.aggregation not in ("none", "attr"):
             skipped.append(f"{name} (filters its {flt.field.aggregation} level)")
             continue
         if flt.kind in ("top", "bottom"):
@@ -736,12 +754,17 @@ def _fallback(all_fields: list[PBIFieldRef], features: dict) -> MappingDecision 
 
 def _resolve_field(
     ref: TableauFieldRef,
-    column_table: dict[str, str],
+    column_table: dict,
     measure_table: dict[str, str],
-    display_names: dict[str, str],
+    display_names: dict,
 ) -> PBIFieldRef | None:
-    name = ref.field
-    display = display_names.get(name, name)
+    """``column_table`` and ``display_names`` are keyed by name and by (datasource, name)."""
+
+    name, ds = ref.field, ref.datasource
+    display = display_names.get((ds, name)) or display_names.get(name, name)
+
+    def table_of(column: str) -> str | None:  # the field's own datasource first
+        return column_table.get((ds, column)) or column_table.get(column)
 
     counted = counted_table(ref)
     if counted is not None:  # Tableau's "<table> (Count)": the COUNTROWS measure the model mapper adds
@@ -753,16 +776,18 @@ def _resolve_field(
     if display in measure_table:
         return PBIFieldRef(entity=measure_table[display], property=display, kind=FieldKind.MEASURE)
 
-    column = display if display in column_table else name
-    if column in column_table:
+    if ref.aggregation in date_levels.SHELF_CODES:  # MONTH(Order Date): its level column
+        level = date_levels.level_column(display, ref.aggregation)
+        if (table := table_of(level)) is not None:
+            return PBIFieldRef(entity=table, property=level, kind=FieldKind.COLUMN)
+
+    for column in (display, name):
+        table = table_of(column)
+        if table is None:
+            continue
         func = _AGG_FUNCTION.get(ref.aggregation)
         if func is not None:
-            return PBIFieldRef(
-                entity=column_table[column],
-                property=column,
-                kind=FieldKind.AGGREGATION,
-                function=func,
-            )
-        return PBIFieldRef(entity=column_table[column], property=column, kind=FieldKind.COLUMN)
+            return PBIFieldRef(entity=table, property=column, kind=FieldKind.AGGREGATION, function=func)
+        return PBIFieldRef(entity=table, property=column, kind=FieldKind.COLUMN)
 
     return None

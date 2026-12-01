@@ -32,12 +32,14 @@ from t2pbi.ir.tableau_ir import (
     TableauConnection,
     TableauDatasource,
     TableauDataType,
+    TableauFilter,
     TableauRelation,
     TableauRole,
     TableauWorkbook,
     counted_table,
     strip_brackets,
 )
+from t2pbi.mapping import date_levels
 from t2pbi.mapping.powerquery import build_m_source, csv_file_source
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 
@@ -115,7 +117,57 @@ def map_model(
 
     _add_row_count_measures(workbook, model, report)
     _add_parameter_measures(workbook, model, report)
+    _add_date_level_columns(workbook, model, report)
     return MappingResult(model=model, pending_expressions=pending)
+
+
+def _add_date_level_columns(workbook: TableauWorkbook, model: PBIModel, report: MigrationReport) -> None:
+    """A calculated column for each date level the sheets use (``date_levels``): on a shelf, in
+    a filter, or as a sort. Only dates of the model get them; a day level of a date without a
+    time is the date itself."""
+
+    names = workbook.display_names()
+    date_only = {f.display_name for ds in workbook.datasources for f in [*ds.columns, *ds.calculated_fields]
+                 if f.datatype is TableauDataType.DATE}
+    used: dict[str, list[str]] = {}
+    for ws in workbook.worksheets:
+        refs = [*ws.rows, *ws.cols, *(e.field for e in ws.encodings), *(f.field for f in ws.filters),
+                *(r for s in ws.sorts for r in (s.by, s.dimension) if r is not None)]
+        for ref in refs:
+            code = ref.aggregation
+            if code not in date_levels.SHELF_CODES:
+                continue
+            codes = used.setdefault(names.get(ref.field, ref.field), [])
+            wanted = [*date_levels.needed(code)]
+            if any(f.field is ref for f in ws.filters) and code in date_levels.FILTER_LEVELS:
+                wanted.append(date_levels.FILTER_LEVELS[code])
+            codes.extend(c for c in wanted if c not in codes)
+    measures = {m.name.casefold() for t in model.tables for m in t.measures}
+    for date, codes in used.items():
+        table = next((t for t in model.tables
+                      if any(c.name == date and c.data_type is PBIDataType.DATE_TIME for c in t.columns)), None)
+        if table is None:
+            continue
+        ref = _column_ref(table.name, date)
+        existing = {c.name.casefold() for c in table.columns}
+        for code in codes:
+            if code == "tdy" and date in date_only:
+                continue  # the date column is already the day
+            level = date_levels.LEVELS[code]
+            name = date_levels.level_column(date, code)
+            if name.casefold() in existing:
+                continue  # already there (another sheet, or the source has it)
+            if name.casefold() in measures:
+                report.add(IssueSeverity.WARNING, "model", name,
+                           "A measure already has this name, so this date level isn't migrated.")
+                continue
+            table.columns.append(PBIColumn(
+                name=name, data_type=level.data_type, source_column="", summarize_by=SummarizeBy.NONE,
+                expression=date_levels.level_dax(code, ref), format_string=level.format_string,
+                is_hidden=level.hidden,
+                sort_by_column=date_levels.level_column(date, level.sort_by) if level.sort_by else None,
+            ))
+            existing.add(name.casefold())
 
 
 def _add_parameter_measures(workbook: TableauWorkbook, model: PBIModel, report: MigrationReport) -> None:
@@ -234,7 +286,7 @@ def _map_datasource(
         table_name = _sanitize_name(ds.display_name if single_table else relation.name)
         columns = grouped.get(relation.name, [])
         measures = _map_measures(table_name, ds, pending) if relation.name == primary else []
-        tables.append(PBITable(name=table_name, columns=columns, measures=measures))
+        tables.append(PBITable(name=table_name, columns=columns, measures=measures, source_datasource=ds.name))
         table_sources[table_name] = (
             relation,
             conn_by_name.get(relation.connection_name) or sole_conn,
@@ -255,6 +307,9 @@ def _map_datasource(
             table.columns.remove(column)
             continue
         column.expression, column.data_type, column.summarize_by = dax, PBIDataType.STRING, SummarizeBy.NONE
+
+    _map_row_level_calculations(ds, tables, names, primary, pending)
+    _map_sets(ds, tables, report)
 
     relationships = _map_joins(ds, single_table, report)
     sources = {strip_brackets(name): origin.source_column for name, origin in ds.column_origins.items()
@@ -456,7 +511,101 @@ def _map_measures(
     ds: TableauDatasource,
     pending: dict[str, TableauCalculatedField],
 ) -> list[PBIMeasure]:
-    return [_map_calculated_field(table_name, calc, pending) for calc in ds.calculated_fields]
+    return [_map_calculated_field(table_name, calc, pending) for calc in ds.calculated_fields if not calc.row_level]
+
+
+def _map_row_level_calculations(
+    ds: TableauDatasource,
+    tables: list[PBITable],
+    table_of_relation: dict[str, str],
+    primary: str,
+    pending: dict[str, TableauCalculatedField],
+) -> None:
+    """A row-level calculation becomes a calculated column (its DAX comes from the expression
+    stage, BLANK() until then): Power BI can put a column on an axis, a legend, a slicer or a
+    filter and aggregate it, none of which a measure allows. Its table is the one whose columns
+    it reads (the primary one when it reads several, or none), so its row context is right."""
+
+    by_name = {t.name: t for t in tables}
+    relation_of = {strip_brackets(name): origin.table for name, origin in ds.column_origins.items()}
+    for calc in (c for c in ds.calculated_fields if c.row_level):
+        read = {relation_of[r] for r in re.findall(r"\[([^\]]+)\]", calc.formula) if r in relation_of}
+        relation = next(iter(read)) if len(read) == 1 else primary
+        table = by_name.get(table_of_relation.get(relation, "")) or by_name[table_of_relation[primary]]
+        data_type = _DATATYPE_MAP[calc.datatype]
+        numeric = data_type in (PBIDataType.INT64, PBIDataType.DOUBLE, PBIDataType.DECIMAL)
+        summarize = (_AGGREGATION_MAP.get(calc.aggregation or "", SummarizeBy.SUM)
+                     if calc.role is TableauRole.MEASURE and numeric else SummarizeBy.NONE)
+        table.columns.append(PBIColumn(
+            name=calc.display_name, data_type=data_type, source_column="", summarize_by=summarize,
+            expression=UNTRANSLATED_DAX, description=f"TODO: translate from Tableau calc: {calc.formula}",
+        ))
+        pending[f"{table.name}::{calc.display_name}"] = calc
+
+
+_SET_RANKING = re.compile(r"^\s*(SUM|AVG|MIN|MAX|COUNT)\s*\(\s*\[([^\]]+)\]\s*\)\s*$", re.IGNORECASE)
+_GROUP_AGGREGATE = {"sum": "SUMX", "avg": "AVERAGEX", "min": "MINX", "max": "MAXX", "count": "COUNTAX"}
+
+
+def _map_sets(ds: TableauDatasource, tables: list[PBITable], report: MigrationReport) -> None:
+    """Each set becomes a TRUE/FALSE calculated column on its field's table: TRUE for the rows
+    whose member is in the set, as Tableau's in/out. Formulas test it (``IF [State Set]``) and
+    shelves split by it. A top/bottom N set ranks the members once, at refresh, by its
+    expression; a set filled by a set action is saved empty, so FALSE. The DAX avoids
+    CALCULATE: in a calculated column its context transition depends on every column of the
+    table, and two such columns in one table are a circular dependency."""
+
+    shown = {strip_brackets(f.name): f.display_name for f in [*ds.columns, *ds.calculated_fields]}
+    for tset in ds.sets:
+        rule = tset.rule
+        level = shown.get(rule.field.field, rule.field.field)
+        table = next((t for t in tables if any(c.name == level for c in t.columns)), None)
+        column = next((c for c in table.columns if c.name == level), None) if table else None
+        dax = _set_dax(table, column, rule, shown) if table and column else None
+        if dax is None:
+            report.add(IssueSeverity.WARNING, "model", tset.display_name,
+                       f"Set on {level} not migrated (its field isn't a column, or its rule can't be "
+                       "read); formulas and shelves using it won't resolve.")
+            continue
+        assert table is not None
+        table.columns.append(PBIColumn(name=tset.display_name, data_type=PBIDataType.BOOLEAN, source_column="",
+                                       summarize_by=SummarizeBy.NONE, expression=dax))
+
+
+def _set_dax(table: PBITable, column: PBIColumn, rule: TableauFilter, shown: dict[str, str]) -> str | None:
+    ref = _column_ref(table.name, column.name)
+    if rule.kind in ("include", "exclude"):
+        if not rule.members:
+            return "FALSE()" if rule.kind == "include" else "TRUE()"
+        values = [_dax_literal(m, column.data_type) for m in rule.members if m is not None]
+        if any(v is None for v in values):
+            return None
+        tests = [f"{ref} IN {{{', '.join(v for v in values if v is not None)}}}"] if values else []
+        if None in rule.members:
+            tests.append(f"ISBLANK({ref})")
+        test = " || ".join(tests)
+        return test if rule.kind == "include" else f"NOT({test})"
+    ranking = _SET_RANKING.match(rule.by or "")
+    if ranking is None or not rule.count:
+        return None
+    measured = shown.get(ranking.group(2), ranking.group(2))
+    if not any(c.name == measured for c in table.columns):
+        return None
+    aggregate = _GROUP_AGGREGATE[ranking.group(1).lower()]
+    order = "DESC" if rule.kind == "top" else "ASC"
+    return (
+        f"VAR __ranked = TOPN({rule.count}, GROUPBY('{_quoted(table.name)}', {ref}, "
+        f"\"@by\", {aggregate}(CURRENTGROUP(), {_column_ref(table.name, measured)})), [@by], {order})\n"
+        f"RETURN {ref} IN SELECTCOLUMNS(__ranked, \"@member\", {ref})"
+    )
+
+
+def _quoted(name: str) -> str:
+    return name.replace("'", "''")
+
+
+def _column_ref(table: str, column: str) -> str:
+    return "'" + _quoted(table) + "'[" + column.replace("]", "]]") + "]"
 
 
 def _map_joins(

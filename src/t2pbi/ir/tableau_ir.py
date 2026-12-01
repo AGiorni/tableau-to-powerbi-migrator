@@ -113,6 +113,11 @@ class TableauCalculatedField(BaseModel):
     is_lod: bool = Field(
         default=False, description="True if the formula contains an LOD expression ({FIXED/INCLUDE/EXCLUDE})."
     )
+    row_level: bool = Field(
+        default=False,
+        description="One value per row of the data (no aggregation or table calculation, directly or "
+        "through the calculations it uses; a FIXED LOD counts as row-level). Set by the parser.",
+    )
 
     @property
     def display_name(self) -> str:
@@ -164,6 +169,7 @@ class TableauDatasource(BaseModel):
         description="Raw logical column name (e.g. '[Sales]') -> physical origin.",
     )
     extract: TableauExtract | None = None
+    sets: list[TableauSet] = Field(default_factory=list)
 
     @property
     def display_name(self) -> str:
@@ -182,6 +188,11 @@ class TableauFieldRef(BaseModel):
     aggregation: str = Field(default="none", description="Tableau agg code: none/sum/avg/cnt/...")
     role: TableauRole = TableauRole.DIMENSION
     raw: str = Field(default="", description="Original column-instance name for debugging.")
+    datasource: str | None = Field(
+        default=None,
+        description="Internal name of the datasource the field belongs to (the ``[ds].`` qualifier); "
+        "two datasources may each have a field of one name.",
+    )
     table_calc: str | None = Field(
         default=None,
         description="A quick table calculation applied on top: pcto (percent of total), pcdf "
@@ -217,6 +228,20 @@ class TableauFilter(BaseModel):
     members: list[str | None] = Field(default_factory=list)
     count: int | None = None
     by: str | None = None
+
+
+class TableauSet(BaseModel):
+    """A set: a named subset of one field's members, which formulas test (``IF [State Set]``)
+    and shelves split by (in / out). ``rule`` says which members are in, as a filter would; an
+    empty ``include`` is a set filled by a dashboard's set action, saved empty."""
+
+    name: str
+    caption: str | None = None
+    rule: TableauFilter
+
+    @property
+    def display_name(self) -> str:
+        return self.caption or strip_brackets(self.name)
 
 
 class TableauWorksheet(BaseModel):
@@ -293,7 +318,7 @@ class TableauWorkbook(BaseModel):
         Ads", "Profit Ratio"), and the model's columns and measures are named after those."""
 
         names: dict[str, str] = {}
-        fields = [f for ds in self.datasources for f in [*ds.columns, *ds.calculated_fields]]
+        fields = [f for ds in self.datasources for f in [*ds.columns, *ds.calculated_fields, *ds.sets]]
         # Parameters ("[Parameters].[Parameter 4]" in formulas) become measures named after them.
         for field in [*fields, *self.parameters]:
             internal = strip_brackets(field.name)
@@ -319,3 +344,6 @@ def strip_brackets(name: str) -> str:
     """Remove the surrounding square brackets from a Tableau name ('[Sales]' -> 'Sales')."""
 
     return name[1:-1] if name.startswith("[") and name.endswith("]") else name
+
+
+TableauDatasource.model_rebuild()  # its ``sets`` refer to TableauSet, defined after it

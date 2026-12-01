@@ -104,6 +104,24 @@ def test_calculations_typed_on_a_shelf_are_parsed_and_mapped(tmp_path):
     assert not [i for i in report.issues if "no mappable fields" in i.message]
 
 
+def test_zone_type_written_as_type_attribute(tmp_path):
+    # sales_pipeline: filter cards and legends carry ``type=`` instead of ``type-v2=``; they are
+    # not copies of the worksheet they name.
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><dashboards><dashboard name='D'><zones>"
+        "<zone id='1' type='layout-basic' x='0' y='0' w='100' h='100'>"
+        "<zone id='2' name='Pipeline' x='0' y='10' w='100' h='90' />"
+        "<zone id='3' name='Pipeline' type='filter' param='[ds].[none:Region:nk]' x='0' y='0' w='50' h='10' />"
+        "<zone id='4' name='Pipeline' type='color' x='50' y='0' w='50' h='10' />"
+        "</zone></zones></dashboard></dashboards></workbook>",
+        encoding="utf-8",
+    )
+    dashboard = parse_workbook(load_workbook(twb)).dashboards[0]
+    assert [(z.kind, z.worksheet) for z in dashboard.zones] == [("worksheet", "Pipeline"), ("filter", "Pipeline")]
+    assert dashboard.zones[1].field.field == "Region"
+
+
 def test_zones_the_author_hid_are_kept_hidden(tmp_path):
     # hospitality "Overview": a hidden "#checkin by weekday" zone over the shown "trend checkin" one.
     twb = tmp_path / "x.twb"

@@ -20,6 +20,7 @@ from t2pbi.fidelity.expectations import (
     WorkbookExpectations,
 )
 from t2pbi.fidelity.project import Page, Project, Visual
+from t2pbi.mapping.date_levels import SUFFIXES_BY_WORD
 
 Outcome = Literal["pass", "fail", "gap", "fixed"]
 
@@ -215,7 +216,11 @@ def matches(spec: FieldSpec, expr: dict, project: Project | None) -> bool:
         return bool(agg) and agg.get("Function") == AGGREGATIONS[q] and _column(agg["Expression"]) == spec.name
     if q in DATE_LEVELS:
         level = expr.get("HierarchyLevel")
-        return bool(level) and level.get("Level", "").lower() == q and spec.name in _properties(level)
+        if level:
+            return level.get("Level", "").lower() == q and spec.name in _properties(level)
+        # Or the date's level column ("Order Date Month Start"); a date is its own day.
+        shown = {f"{spec.name} {suffix}" for suffix in SUFFIXES_BY_WORD.get(q, ())}
+        return _column(expr) in shown | ({spec.name} if q == "day" else set())
     if q == "rowcount":
         return _is_row_count(spec.name, expr, project)
     raise ValueError(f"unhandled qualifier {q!r}")

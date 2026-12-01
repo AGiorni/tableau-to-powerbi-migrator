@@ -38,8 +38,35 @@ _SYSTEM_PROMPT = (
     "the Tableau formula is not in the schema, assume it is a column of the field's own table.\n"
     "- Preserve aggregation semantics. Tableau row-level vs aggregate context maps to DAX "
     "iterator vs aggregation functions.\n"
+    "- A measure has no current row: every column (calculated columns included) must sit inside "
+    "an aggregation (SUM, MAX, ...) or an iterator's row context (SUMX('T', ...), FILTER('T', ...)). "
+    "Never compare or return a bare column at the top level or in a CALCULATE filter value. A field "
+    "the formula compares with an aggregate (ATTR([x]), or a single-valued field like a date "
+    "computed for the whole table) is MAX('T'[x]).\n"
     "- Translate LOD expressions ({FIXED}/{INCLUDE}/{EXCLUDE}) using CALCULATE + ALLEXCEPT/"
     "ALL/VALUES as appropriate.\n"
+    "- If a construct cannot be translated, return BLANK() and nothing else."
+)
+
+# A row-level Tableau calculation (no aggregation) becomes a calculated column: evaluated once per
+# row of its table, so the rules for referencing and aggregating differ from a measure's.
+_COLUMN_SYSTEM_PROMPT = (
+    "You are an expert in both Tableau calculation language and Power BI DAX. "
+    "Translate a single row-level Tableau calculated field into an equivalent DAX calculated "
+    "column expression. It is evaluated once per row of the field's own table (row context).\n"
+    "Rules:\n"
+    "- Return ONLY the DAX expression, no explanation, no 'Column =' prefix, no code fences.\n"
+    "- Reference columns of the field's own table as 'TableName'[ColumnName]: in a calculated "
+    "column that is the current row's value. Never wrap them in SELECTEDVALUE, MAX, SUM or another "
+    "aggregation unless the Tableau formula aggregates.\n"
+    "- A column of another table: RELATED('Other'[Column]) when the other table is on the one "
+    "side of a relationship.\n"
+    "- Use the exact table and column names from the provided model schema. Other calculated "
+    "fields listed in the schema are columns or measures too; reference them by name.\n"
+    "- A FIXED LOD ({FIXED [d] : AGG([x])}) is CALCULATE(AGG('T'[x]), ALLEXCEPT('T', 'T'[d])); "
+    "{AGG([x])} without dimensions is CALCULATE(AGG('T'[x]), ALL('T')).\n"
+    "- Keep the result's data type: a Tableau boolean is TRUE()/FALSE(), a missing value (NULL, "
+    "an IF without ELSE) is BLANK().\n"
     "- If a construct cannot be translated, return BLANK() and nothing else."
 )
 
@@ -94,25 +121,87 @@ def translate_calc(
     )
     if feedback:
         user += "\n\nYour previous attempt was invalid: " + "; ".join(feedback) + "\nReturn corrected DAX."
+    system = _COLUMN_SYSTEM_PROMPT if calc.row_level else _SYSTEM_PROMPT
     try:
         response = chat_model.invoke(
-            [SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=user)]
+            [SystemMessage(content=system), HumanMessage(content=user)]
         )
     except Exception as exc:  # noqa: BLE001 - degrade gracefully on any provider error
         return Translation(None, provider_error_message(exc))
     return Translation(clean_dax(message_text(response) or None))
 
 
-def check_dax(dax: str | None, model: PBIModel) -> DaxCheck:
-    """Judge a candidate: reject empty/placeholder or syntactically broken DAX."""
+def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCheck:
+    """Judge a candidate: reject empty/placeholder or syntactically broken DAX, and DAX that would
+    make ``own`` (the ``"Table::Name"`` it is for) depend on itself."""
 
     if not dax or dax == UNTRANSLATED_DAX:
         return DaxCheck(rejections=[EMPTY_RESPONSE_FEEDBACK])
     issues = validate_dax(dax, model)
+    rejections = [i.message for i in issues if i.kind == "delimiter"]
+    cycle = dependency_cycle(own, dax, model) if own else None
+    if cycle:
+        rejections.append(
+            "Circular dependency: " + " -> ".join(f"[{n}]" for n in cycle) + ". Power BI refuses the whole "
+            f"model. [{cycle[0]}] is the field being defined: never reference it; use the columns or "
+            "measures it is computed from."
+        )
     return DaxCheck(
-        rejections=[i.message for i in issues if i.kind == "delimiter"],
+        rejections=rejections,
         reference_warnings=[i.message for i in issues if i.kind == "reference"],
     )
+
+
+def _references(dax: str, model: PBIModel, home: str) -> set[tuple[str, str]]:
+    """The measures and calculated columns ``dax`` (an expression of table ``home``) uses, as
+    (table, name). A bare ``[Name]`` is a measure, or a column of ``home`` in row context."""
+
+    measures = {m.name: t.name for t in model.tables for m in t.measures}
+    calculated = {(t.name, c.name) for t in model.tables for c in t.columns if c.expression is not None}
+    found: set[tuple[str, str]] = set()
+    for m in _QUALIFIED_REF.finditer(dax):
+        table = (m.group(1) or "").replace("''", "'") or m.group(3)
+        name = (m.group(2) or m.group(4)).replace("]]", "]")
+        if (table, name) in calculated:
+            found.add((table, name))
+        elif name in measures:
+            found.add((measures[name], name))
+    for name in re.findall(r"(?<!['\w\]])\[((?:[^\]]|\]\])+)\]", _QUALIFIED_REF.sub("", dax)):
+        name = name.replace("]]", "]")
+        if name in measures:
+            found.add((measures[name], name))
+        elif (home, name) in calculated:
+            found.add((home, name))
+    return found
+
+
+def dependency_cycle(own: str, dax: str, model: PBIModel) -> list[str] | None:
+    """The names along a cycle back to ``own`` (``"Table::Name"``) if it got ``dax``, else None.
+
+    Desktop refuses a project with a measure or calculated column that depends on itself ("Issues
+    were found ... A circular dependency was detected", web_traffic: a measure the model wrote as
+    a column of its own name), so it would never open."""
+
+    table, _, name = own.partition("::")
+    start = (table, name)
+    expressions = {(t.name, o.name): o.expression for t in model.tables
+                   for o in [*t.measures, *t.columns] if o.expression}
+    path: dict[tuple[str, str], tuple[str, str] | None] = {start: None}
+    queue = [start]
+    while queue:
+        node = queue.pop(0)
+        expression = dax if node == start else expressions.get(node) or ""
+        for ref in _references(expression, model, node[0]):
+            if ref == start:
+                names = [node[1]]
+                while (parent := path[node]) is not None:
+                    names.append(parent[1])
+                    node = parent
+                return [name, *reversed(names[:-1]), name] if len(names) > 1 else [name, name]
+            if ref not in path:
+                path[ref] = node
+                queue.append(ref)
+    return None
 
 
 def schema_context(model: PBIModel, display_names: dict[str, str] | None = None) -> str:
@@ -126,6 +215,14 @@ def schema_context(model: PBIModel, display_names: dict[str, str] | None = None)
     for table in model.tables:
         cols = ", ".join(f"[{c.name}]" for c in table.columns)
         lines.append(f"'{table.name}': {cols}")
+    # Other calculations that are measures: without them the model writes MAX('T'[Measure]),
+    # which the engine refuses.
+    measures = [m.name for t in model.tables for m in t.measures if m.display_folder != PARAMETERS_FOLDER]
+    if measures:
+        lines.append(
+            "Measures (already aggregated; reference them as [Name], never as 'Table'[Name] and "
+            "never inside SUM/MAX/MIN/AVERAGE/SELECTEDVALUE): " + ", ".join(f"[{m}]" for m in measures)
+        )
     parameters = [m.name for t in model.tables for m in t.measures if m.display_folder == PARAMETERS_FOLDER]
     if parameters:
         lines.append(
@@ -137,6 +234,41 @@ def schema_context(model: PBIModel, display_names: dict[str, str] | None = None)
         lines.append("Field names in the Tableau formulas -> their names in this model:")
         lines += [f"[{internal}] -> [{shown}]" for internal, shown in display_names.items()]
     return "\n".join(lines)
+
+
+_QUALIFIED_REF = re.compile(r"'((?:[^']|'')+)'\[((?:[^\]]|\]\])+)\]|\b([A-Za-z_]\w*)\[((?:[^\]]|\]\])+)\]")
+# Functions that take a column: given a measure, the engine refuses the query ("Column 'X' in
+# table 'T' cannot be found"). A measure is already aggregated in the filter context.
+_COLUMN_WRAPPER = r"\b(?:SUM|MIN|MAX|AVERAGE|SELECTEDVALUE)\s*\(\s*\[{name}\]\s*\)"
+
+
+def fix_measure_references(dax: str | None, model: PBIModel) -> str | None:
+    """Reference measures as measures in a translated expression.
+
+    The model often writes a measure the formula uses like a column: ``'T'[Total Spend]`` with
+    the wrong table, or ``MAX('T'[Total Spend])``. Both fail in the engine, and every visual
+    using the result shows "Something's wrong" (spend_analytics: 25 measures, 14 visuals). A
+    reference to a measure (not to a column of the table named) becomes ``[Total Spend]``,
+    unwrapped: a bare ``[Name]`` resolves to the measure, whose name is unique in the model."""
+
+    if not dax:
+        return dax
+    columns = {t.name: {c.name for c in t.columns} for t in model.tables}
+    home = {m.name: t.name for t in model.tables for m in t.measures}
+
+    def unqualify(m: re.Match) -> str:
+        table = (m.group(1) or "").replace("''", "'") or m.group(3)
+        name = (m.group(2) or m.group(4)).replace("]]", "]")
+        if name in home and name not in columns.get(table, set()):
+            return "[" + name.replace("]", "]]") + "]"
+        return m.group()
+
+    dax = _QUALIFIED_REF.sub(unqualify, dax)
+    for name in home:
+        if f"[{name}]" in dax.replace("]]", "]"):
+            escaped = re.escape(name.replace("]", "]]"))
+            dax = re.sub(_COLUMN_WRAPPER.format(name=escaped), f"[{name.replace(']', ']]')}]", dax, flags=re.IGNORECASE)
+    return dax
 
 
 def clean_dax(raw: str | None) -> str | None:

@@ -148,10 +148,11 @@ def validate_expressions(state: MigrationState, runtime: Runtime[MigrationContex
 
     assert state.model is not None
     model = state.model.model_copy(deep=True)
+    # Calculations become measures, or calculated columns when they are row-level.
     measures = {
-        f"{table.name}::{measure.name}": measure
+        f"{table.name}::{target.name}": target
         for table in model.tables
-        for measure in table.measures
+        for target in [*table.measures, *(c for c in table.columns if c.expression is not None)]
     }
     report = MigrationReport()
     pending, feedback = {}, {}
@@ -160,8 +161,8 @@ def validate_expressions(state: MigrationState, runtime: Runtime[MigrationContex
         measure = measures.get(key)
         if measure is None:
             continue
-        dax = state.dax_candidates.get(key)
-        check = expression_translator.check_dax(dax, model)
+        dax = expression_translator.fix_measure_references(state.dax_candidates.get(key), model)
+        check = expression_translator.check_dax(dax, model, own=key)
         if not check.accepted:
             # A failed model call is the real reason, not "empty answer": say so in the report.
             error = state.provider_errors.get(key)

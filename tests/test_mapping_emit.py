@@ -31,7 +31,10 @@ def test_map_model_structure(superstore_twb, mapped):
     assert category.summarize_by is SummarizeBy.NONE
 
     measures = {m.name: m for m in table.measures}
-    assert set(measures) == {"Profit Ratio", "Sales per Customer", "Target Margin"}
+    assert set(measures) == {"Profit Ratio", "Target Margin"}
+    # A FIXED LOD has a value per row: a calculated column, translated later.
+    per_customer = next(c for c in table.columns if c.name == "Sales per Customer")
+    assert per_customer.expression == "BLANK()" and per_customer.description.startswith("TODO")
     # The workbook's parameter, fixed at its saved value.
     assert (measures["Target Margin"].expression, measures["Target Margin"].display_folder) == ("0.15", "Parameters")
 
