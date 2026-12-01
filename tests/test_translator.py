@@ -219,6 +219,29 @@ def test_a_calculated_column_grouping_its_own_table_is_rejected(own, dax, reject
     assert rejected is any("groups its own table" in r for r in check.rejections)
 
 
+@pytest.mark.parametrize(
+    ("dax", "found"),
+    [
+        # spend_analytics: every visual using the measure said "Something's wrong with one or more fields".
+        ("CALCULATE(DISTINCTCOUNT('T'[Amount]), KEEPFILTERS('T'[Amount] = [Total] - 1))", ["Total"]),
+        ("CALCULATE(SUM('T'[Amount]), 'T'[Amount] >= [Avg], 'T'[Doubled] IN {1, 2})", ["Avg"]),
+        ("CALCULATETABLE(VALUES('T'[Amount]), 'T'[Amount] = 'T'[Total])", ["Total"]),
+        # Measures are fine in FILTER, in a variable, in the expression, and as a column's name.
+        ("CALCULATE(SUM('T'[Amount]), FILTER('T', 'T'[Amount] = [Total]))", []),
+        ("CALCULATE(SUM('T'[Amount]), KEEPFILTERS(FILTER(ALL('T'[Amount]), 'T'[Amount] > [Avg])))", []),
+        ("VAR y = [Total] RETURN CALCULATE(SUM('T'[Amount]), 'T'[Amount] = y - 1)", []),
+        ("CALCULATE([Total] * 2, ALL('T'), 'T'[Amount] = \"[Avg] = 1\")", []),
+        ("[Total] = [Avg]", []),
+    ],
+)
+def test_measures_in_calculate_true_false_filters_are_found(dax, found):
+    from t2pbi.mapping.expression_translator import measures_in_filter_predicates
+
+    model = _model_for_cycles()
+    assert measures_in_filter_predicates(dax, model) == found
+    assert check_dax(dax, model).accepted is not found
+
+
 def test_a_text_column_switching_to_blank_is_typed():
     # web_traffic: the engine typed this SWITCH as Variant; the column held no data.
     from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIMeasure

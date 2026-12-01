@@ -256,10 +256,101 @@ def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCh
             f"CALCULATE(MIN('{table}'[x]), ALL('{table}'))), ALLEXCEPT('{table}', <the FIXED dimensions>) "
             "for one with dimensions."
         )
+    in_predicate = measures_in_filter_predicates(dax, model)
+    if in_predicate:
+        names = ", ".join(f"[{n}]" for n in in_predicate)
+        rejections.append(
+            f"A CALCULATE filter written as a True/False condition can't use a measure ({names}): Power BI "
+            "fails every visual that uses it (\"A function 'PLACEHOLDER' has been used in a True/False "
+            "expression that is used as a table filter expression\"). Store the measure in a variable "
+            "first: VAR y = [Current Year] RETURN CALCULATE(..., 'T'[Year] = y - 1)."
+        )
     return DaxCheck(
         rejections=rejections,
         reference_warnings=[i.message for i in issues if i.kind == "reference"],
     )
+
+
+_FILTER_CALL = re.compile(r"\bCALCULATE(?:TABLE)?\s*\(", re.IGNORECASE)
+_KEEPFILTERS = re.compile(r"^\s*KEEPFILTERS\s*\(", re.IGNORECASE)
+_PREDICATE = re.compile(r"<>|<=|>=|==|[=<>]|&&|\|\||\bIN\b", re.IGNORECASE)
+
+
+def _arguments(dax: str, open_paren: int) -> tuple[list[str], list[str]]:
+    """The arguments of the call whose ``(`` is at ``open_paren``: each as written, and each with
+    its nested parentheses, strings and names blanked out (so what is left is its top level)."""
+
+    args, tops, current, top = [], [], [], []
+    depth, i = 0, open_paren + 1
+    closers = {'"': '"', "'": "'", "[": "]"}
+    while i < len(dax):
+        ch = dax[i]
+        if ch in closers:
+            end = i + 1
+            while end < len(dax):
+                if dax[end] == closers[ch]:
+                    if ch != "[" and dax[end + 1:end + 2] == ch or ch == "[" and dax[end + 1:end + 2] == "]":
+                        end += 2
+                        continue
+                    break
+                end += 1
+            current.append(dax[i:end + 1])
+            top.append(" " if depth else "_")
+            i = end + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            args.append("".join(current))
+            tops.append("".join(top))
+            current, top = [], []
+            i += 1
+            continue
+        current.append(ch)
+        top.append(ch if depth == 0 and ch not in "()" else " ")
+        i += 1
+    args.append("".join(current))
+    tops.append("".join(top))
+    return args, tops
+
+
+def measures_in_filter_predicates(dax: str, model: PBIModel) -> list[str]:
+    """The measures that ``dax`` uses inside a CALCULATE/CALCULATETABLE filter argument written as a
+    True/False condition (bare, or wrapped in KEEPFILTERS).
+
+    DAX doesn't allow it ("Boolean filter expressions ... can't reference measures", CALCULATE on
+    MS Learn). The model still loads, but every query that reaches the measure fails, and a visual
+    built on it says "Something's wrong with one or more fields" (spend_analytics: KEEPFILTERS(
+    'T'[Main Date: Year] = [Current Year] - 1))."""
+
+    measures = {m.name for t in model.tables for m in t.measures}
+    columns = {(t.name, c.name) for t in model.tables for c in t.columns}
+    column_names = {name for _, name in columns}
+    found: list[str] = []
+    for call in _FILTER_CALL.finditer(dax):
+        args, tops = _arguments(dax, call.end() - 1)
+        for arg, top in zip(args[1:], tops[1:], strict=True):
+            keep = _KEEPFILTERS.match(arg)
+            if keep:
+                inner, inner_tops = _arguments(arg, keep.end() - 1)
+                arg, top = inner[0], inner_tops[0]
+            if not _PREDICATE.search(top):
+                continue
+            arg = re.sub(r'"(?:[^"]|"")*"', '""', arg)
+            for m in _QUALIFIED_REF.finditer(arg):
+                table = (m.group(1) or "").replace("''", "'") or m.group(3)
+                name = (m.group(2) or m.group(4)).replace("]]", "]")
+                if name in measures and (table, name) not in columns and name not in found:
+                    found.append(name)
+            for name in re.findall(r"(?<!['\w\]])\[((?:[^\]]|\]\])+)\]", _QUALIFIED_REF.sub("", arg)):
+                name = name.replace("]]", "]")
+                if name in measures and name not in column_names and name not in found:
+                    found.append(name)
+    return found
 
 
 def _references(dax: str, model: PBIModel, home: str) -> set[tuple[str, str]]:
