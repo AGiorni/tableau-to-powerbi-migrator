@@ -13,6 +13,7 @@ from t2pbi.config import load_azure_openai_config
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.llm import build_chat_model
 from t2pbi.mapping.expression_translator import (
+    BLANK_RESPONSE_FEEDBACK,
     EMPTY_RESPONSE_FEEDBACK,
     check_dax,
     clean_dax,
@@ -110,7 +111,7 @@ def test_check_dax(superstore_twb, mapped):
     model = mapped(superstore_twb).model
 
     assert check_dax(None, model).rejections == [EMPTY_RESPONSE_FEEDBACK]
-    assert check_dax(UNTRANSLATED_DAX, model).rejections == [EMPTY_RESPONSE_FEEDBACK]
+    assert check_dax(UNTRANSLATED_DAX, model).rejections == [BLANK_RESPONSE_FEEDBACK]
     assert not check_dax("SUM('Superstore'[Sales]", model).accepted
 
     ok = check_dax("SUM('Superstore'[Sales])", model)

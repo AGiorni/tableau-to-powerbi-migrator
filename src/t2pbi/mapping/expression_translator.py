@@ -26,6 +26,13 @@ _FENCE_RE = re.compile(r"^```[a-zA-Z]*\n?|\n?```$")
 _LEADING_ASSIGN_RE = re.compile(r"^\s*(?![Vv][Aa][Rr]\s)'?[A-Za-z_][A-Za-z0-9_ ]*'?\s*=\s*")
 
 EMPTY_RESPONSE_FEEDBACK = "The previous response was empty; return a valid DAX expression."
+# The model answers BLANK() when it can't place a field the formula uses; most of the corpus's
+# "empty" fallbacks were this (ev9: 26 of 27), reported as an empty response.
+BLANK_RESPONSE_FEEDBACK = (
+    "The previous response was BLANK(), which leaves the field empty in Power BI. Translate the "
+    "formula: every field it references is in the schema, under its model name or in the list of "
+    "Tableau field names. Return BLANK() again only for a construct DAX cannot express."
+)
 
 _SYSTEM_PROMPT = (
     "You are an expert in both Tableau calculation language and Power BI DAX. "
@@ -139,8 +146,10 @@ def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCh
     """Judge a candidate: reject empty/placeholder or syntactically broken DAX, and DAX that would
     make ``own`` (the ``"Table::Name"`` it is for) depend on itself."""
 
-    if not dax or dax == UNTRANSLATED_DAX:
+    if not dax:
         return DaxCheck(rejections=[EMPTY_RESPONSE_FEEDBACK])
+    if dax == UNTRANSLATED_DAX:
+        return DaxCheck(rejections=[BLANK_RESPONSE_FEEDBACK])
     issues = validate_dax(dax, model)
     rejections = [i.message for i in issues if i.kind == "delimiter"]
     cycle = dependency_cycle(own, dax, model) if own else None

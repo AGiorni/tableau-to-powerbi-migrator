@@ -269,12 +269,14 @@ def _map_datasource(
     # Group physical columns by the relation they originate from.
     grouped: dict[str, list[PBIColumn]] = {r.name: [] for r in relations}
     groups: list[tuple[PBIColumn, TableauColumn, str]] = []
+    needed = _needed_hidden_columns(ds)
     for col in ds.columns:
-        if col.hidden:
+        if col.hidden and col.name not in needed:
             continue
         origin = ds.column_origins.get(col.name)
         target = origin.table if origin and origin.table in grouped else primary
         mapped = _map_column(col, origin)
+        mapped.is_hidden = col.hidden
         grouped[target].append(mapped)
         if col.group_of:
             groups.append((mapped, col, target))
@@ -636,6 +638,22 @@ def _map_joins(
             detail=f"{join.left_table}[{join.left_column}] {join.join_type} {join.right_table}[{join.right_column}]",
         )
     return relationships
+
+
+def _needed_hidden_columns(ds: TableauDatasource) -> set[str]:
+    """The hidden columns a calculation or group of ``ds`` is built from.
+
+    Tableau authors hide the columns their calculations use, and an extract can hold a column
+    materialised from a calculation since deleted (sales_forecast: ``[Calculation_13271…]``,
+    hidden, no caption, read by "Amount (+ Amp)"). Left out of the model, the DAX has nothing to
+    reference: the model answers BLANK() or guesses another field. They load hidden instead."""
+
+    hidden = [c.name for c in ds.columns if c.hidden]
+    if not hidden:
+        return set()
+    formulas = "\n".join(c.formula or "" for c in ds.calculated_fields)
+    grouped = {c.group_of for c in ds.columns if c.group_of}
+    return {name for name in hidden if name in formulas or name in grouped}
 
 
 def _map_column(col: TableauColumn, origin: ColumnOrigin | None) -> PBIColumn:
