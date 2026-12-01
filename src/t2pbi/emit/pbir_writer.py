@@ -37,9 +37,20 @@ _FUNC_NAMES = {
 SHEET_ANNOTATION = "t2pbi.sheet"
 
 
+# Map visuals whose Category holds location fields (country, state, city): there the levels are a
+# drill path through one geography, not nested headers, so only the first is shown.
+_MAP_VISUALS = frozenset({"azureMap", "map", "filledMap", "shapeMap"})
+
+
 def build_visual_json(visual: PBIVisual) -> dict:
+    # Every Category field is active: the axis is expanded to all its levels, as Tableau draws
+    # nested dimensions as nested headers. With only the first active, Power BI shows the top
+    # level alone and sums the rest into it (web_traffic: a constant "Showing last 12 months"
+    # header over the months drew one bar instead of twelve). Desktop-verified; an
+    # expansionStates entry alone changes nothing.
+    expand = visual.visual_type not in _MAP_VISUALS
     query_state = {
-        well: {"projections": [projection(f, active=(well == "Category" and i == 0))
+        well: {"projections": [projection(f, active=(well == "Category" and (i == 0 or expand)))
                                for i, f in enumerate(fields)]}
         for well, fields in visual.wells.items()
     }

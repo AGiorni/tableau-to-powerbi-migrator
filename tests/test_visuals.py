@@ -47,6 +47,16 @@ def test_visual_json_shapes_match_reference():
     assert y["nativeQueryRef"] == "Sum of Sales"
 
 
+@pytest.mark.parametrize(("visual_type", "active"), [("columnChart", [True, True]), ("azureMap", [True, None])])
+def test_nested_category_fields_are_expanded_except_on_maps(visual_type, active):
+    # web_traffic: with only the outer field active, a constant header over the months drew one bar.
+    visual = PBIVisual(name="v1", visual_type=visual_type, wells={
+        "Category": [PBIFieldRef(entity="T", property="Header"), PBIFieldRef(entity="T", property="Month")]})
+    projections = build_visual_json(visual)["visual"]["query"]["queryState"]["Category"]["projections"]
+
+    assert [p.get("active") for p in projections] == active
+
+
 def test_visual_title_emitted_from_name():
     visual = PBIVisual(
         name="v1",
