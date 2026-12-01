@@ -384,8 +384,9 @@ def _map_worksheet(
     def resolve_all(refs) -> list[PBIFieldRef]:
         return [f for r in refs if (f := _resolve_field(r, column_table, measure_table, display_names))]
 
-    row_dims, row_measures = _split(resolve_all(ws.rows))
-    col_dims, col_measures = _split(resolve_all(ws.cols))
+    # A field twice on one shelf is a dual axis of itself (bars + labels, line + dots): one binding.
+    row_dims, row_measures = _split(_dedup(resolve_all(ws.rows)))
+    col_dims, col_measures = _split(_dedup(resolve_all(ws.cols)))
     color_dims, _ = _split(
         [f for e in ws.encodings if e.kind == "color" for f in resolve_all([e.field])]
     )
@@ -393,13 +394,17 @@ def _map_worksheet(
     encoding_fields = [f for e in ws.encodings for f in resolve_all([e.field])]
     # Tableau's Tooltip shelf -> the Tooltips role, which takes measures (and aggregations).
     _, tooltip_measures = _split([f for e in ws.encodings if e.kind == "tooltip" for f in resolve_all([e.field])])
-    shelf_measures = row_measures + col_measures
+    shelf_measures = _dedup(row_measures + col_measures)
     all_fields = _dedup([*row_dims, *col_dims, *shelf_measures, *encoding_fields, *measure_values])
     features = _worksheet_features(ws, row_dims, col_dims, row_measures, col_measures, color_dims)
 
     # A geographic worksheet -> map (location = dimensions, measure = size).
     if ws.is_map:
-        return _map_geographic(all_fields, tooltip_measures) or _fallback(all_fields, features)
+        # A spatial object (COLLECT(Geometry) of a shapefile) draws polygons; Power BI locates by
+        # a place's name, so it isn't a location.
+        spatial = [f for e in ws.encodings if e.field.aggregation == "clct" for f in resolve_all([e.field])]
+        located = [f for f in all_fields if f not in spatial]
+        return _map_geographic(located, tooltip_measures) or _fallback(all_fields, features)
 
     # Measures and no dimension anywhere: Tableau shows totals (a KPI sheet's big numbers) -> a card.
     card_measures = _dedup([*shelf_measures, *[f for e in ws.encodings if e.kind in _CARD_ENCODINGS
@@ -441,12 +446,31 @@ def _map_worksheet(
     if waterfall is not None:
         return waterfall
 
-    # A Measure Names/Measure Values sheet, a text/square mark, or a sheet with no measures -> table.
-    if ws.measure_names or ws.mark_class in _TABLE_MARKS or not shelf_measures:
-        # A text table shows its Text/Label fields in the cells, and a colour field is part of the
-        # view: they are the table's columns too, after the headers.
+    # A Measure Names/Measure Values sheet, a text/square mark, or a sheet with no axis -> table.
+    # Tableau draws an axis only for a continuous field; with every Rows/Columns field discrete
+    # (dimensions, a discrete measure or Index() as a header) the view is a grid of headers.
+    no_axis = not shelf_measures or all(r.role is TableauRole.DIMENSION for r in [*ws.rows, *ws.cols])
+    if ws.measure_names or ws.mark_class in _TABLE_MARKS or no_axis:
+        # A text table shows its headers in shelf order, then its Text/Label fields in the cells;
+        # a colour field is part of the view too.
         marks = [f for e in ws.encodings if e.kind in ("text", "label") for f in resolve_all([e.field])]
-        values = _dedup([*row_dims, *col_dims, *marks, *color_dims, *shelf_measures, *measure_values])
+        # A crosstab: dimensions across Columns and a measure in each cell (its text, or a
+        # highlight table's colour) -> a matrix, headers on both sides.
+        _, color_measures = _split([f for e in ws.encodings if e.kind == "color" for f in resolve_all([e.field])])
+        # A discrete measure on a shelf is a header (an Index() ordering rows): a cell value only
+        # when nothing else is.
+        cells = _dedup([f for f in [*marks, *color_measures] if f.kind is not FieldKind.COLUMN]) or shelf_measures
+        if col_dims and cells and not ws.measure_names:
+            # A colour dimension (ATTR(Stage) per deal) is one more row header.
+            rows = _dedup([*row_dims, *(f for f in color_dims if f not in col_dims)])
+            wells = {"Rows": rows, "Columns": col_dims, "Values": cells}
+            return MappingDecision(
+                visual_type="pivotTable",
+                wells={role: fields for role, fields in wells.items() if fields},
+                rationale="Crosstab (dimensions on Columns, a measure per cell) -> matrix.",
+            )
+        headers = [*resolve_all(ws.rows), *resolve_all(ws.cols)]
+        values = _dedup([*headers, *marks, *color_dims, *measure_values])
         if values:
             return MappingDecision(
                 visual_type="tableEx",
@@ -458,6 +482,27 @@ def _map_worksheet(
     # Measures on both Rows and Columns, no dimension there: Tableau's scatter plot.
     if row_measures and col_measures and not (row_dims or col_dims) and ws.mark_class in _SCATTER_MARKS:
         return _scatter(ws, col_measures, row_measures, color_dims, tooltip_measures, resolve_all)
+
+    # Several measures side by side on Columns, dimensions on Rows: Tableau draws a column of bars
+    # per measure, each on its own axis, a row per member. That is a table of those measures: one
+    # chart would put amounts, counts and percentages on a single axis. A dimension crossed with
+    # them on Columns (Year * (Sales + Growth)) repeats the panes per member: a matrix.
+    if col_measures and (row_dims or col_dims) and not row_measures and not _continuous_date(ws):
+        data = [r for r in ws.cols if not _placeholder(r, formulas or {})]
+        if _axis_panes(data, ws.dual_axes.get("cols", [])) >= 2:
+            _, measures = _split(_dedup(resolve_all(data)))
+            if col_dims:
+                wells = {"Rows": row_dims, "Columns": col_dims, "Values": measures}
+                return MappingDecision(
+                    visual_type="pivotTable",
+                    wells={role: fields for role, fields in wells.items() if fields},
+                    rationale="Measures side by side, repeated per Columns dimension -> matrix.",
+                )
+            return MappingDecision(
+                visual_type="tableEx",
+                wells={"Values": _dedup([*row_dims, *measures])},
+                rationale="Measures side by side on Columns (one axis each), dimensions on Rows -> table.",
+            )
 
     # An unrecognized mark (e.g. Pie, Circle) has no deterministic rule -> hand to the router.
     if ws.mark_class not in _RECOGNIZED_MARKS:
@@ -505,6 +550,27 @@ def _map_worksheet(
 
 # Tableau date levels: truncations (tmn = month of each year) and date parts (mn = month).
 _DATE_LEVEL_CODES = {"tyr", "tqr", "tmn", "twk", "tdy", "yr", "qr", "mn", "wk", "dy", "wd"}
+
+
+def _axis_panes(refs: list[TableauFieldRef], folded: list[str]) -> int:
+    """How many side-by-side axes a shelf's measures draw: one per measure, less each measure
+    folded onto the one before it (a dual axis). Continuous dates are an axis of another kind."""
+
+    measures = [r for r in refs if r.role is TableauRole.MEASURE and r.aggregation not in _DATE_LEVEL_CODES]
+    raws = {r.raw for r in measures}
+    return len(measures) - sum(1 for raw in folded if raw in raws)
+
+
+# A constant calculation: 0, -1.5, MIN(1).
+_CONSTANT = re.compile(r"^\s*(?:(?:MIN|MAX|AVG|ATTR)\s*\(\s*)?-?\d+(?:\.\d+)?\s*\)?\s*$", re.IGNORECASE)
+
+
+def _placeholder(ref: TableauFieldRef, formulas: dict[str, str]) -> bool:
+    """A constant on an axis (MIN(0), MIN(1)): a layout trick that positions shapes or labels,
+    not data. SUM(1) counts rows (Number of Records), so a sum or count is never one."""
+
+    formula = formulas.get(ref.field)
+    return formula is not None and bool(_CONSTANT.match(formula)) and ref.aggregation not in ("sum", "cnt")
 
 
 def _continuous_date(ws: TableauWorksheet) -> bool:
@@ -642,12 +708,17 @@ def _scatter(
 ) -> MappingDecision:
     """A scatter plot: the first measure on Columns is X, on Rows is Y. A mark per value of the
     Detail dimension (Category), split by Colour (Series), sized by Size. Without a Detail
-    dimension Tableau draws one mark, the totals, and so does Power BI."""
+    dimension Tableau draws one mark, the totals, and so does Power BI.
+
+    Several measures on a shelf (side-by-side panes, ``A + B``) have one axis here: Y prefers a
+    measure that isn't X, and the rest stay in the tooltips rather than vanishing."""
 
     detail, _ = _split([f for e in ws.encodings if e.kind == "lod" for f in resolve_all([e.field])])
     _, size = _split([f for e in ws.encodings if e.kind == "size" for f in resolve_all([e.field])])
-    wells = {"X": x[:1], "Y": y[:1], "Category": detail[:1], "Series": color_dims[:1], "Size": size[:1],
-             "Tooltips": [f for f in tooltip_measures if f not in (x[:1] + y[:1])]}
+    y_axis = [next((f for f in y if f not in x[:1]), y[0])]
+    placed = x[:1] + y_axis
+    wells = {"X": x[:1], "Y": y_axis, "Category": detail[:1], "Series": color_dims[:1], "Size": size[:1],
+             "Tooltips": _dedup([f for f in [*x, *y, *tooltip_measures] if f not in placed])}
     return MappingDecision(
         visual_type="scatterChart",
         wells={role: fields for role, fields in wells.items() if fields},
@@ -721,6 +792,8 @@ def _map_geographic(
     the Tooltip shelf's measures go in Tooltips."""
 
     dims, measures = _split(all_fields)
+    if measures:  # locate by the measure's own table when it has places (call_center: the calls'
+        dims = [d for d in dims if d.entity == measures[0].entity] or dims  # State, not a shapefile's)
     if not dims:
         return None
     wells: dict[str, list[PBIFieldRef]] = {"Category": dims}

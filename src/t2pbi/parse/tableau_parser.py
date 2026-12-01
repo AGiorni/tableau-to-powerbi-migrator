@@ -664,6 +664,7 @@ def _parse_worksheet(ws_el: etree._Element) -> TableauWorksheet:
         cols=cols,
         encodings=encodings,
         measure_names=_parse_measure_names(ws_el),
+        dual_axes=_parse_dual_axes(ws_el),
         is_map=_is_map_worksheet(ws_el),
         title=title,
         title_fields=title_fields,
@@ -671,6 +672,17 @@ def _parse_worksheet(ws_el: etree._Element) -> TableauWorksheet:
         sorts=_parse_sorts(ws_el),
         filters=_parse_filters(ws_el),
     )
+
+
+def _parse_dual_axes(ws_el: etree._Element) -> dict[str, list[str]]:
+    """The measures on a dual axis: an axis style ``<encoding attr='space' fold='true'
+    scope='cols' field='[ds].[sum:Profit:qk]'/>`` folds that field's axis onto the one before."""
+
+    folded: dict[str, list[str]] = {}
+    for enc in ws_el.iterfind(".//style-rule[@element='axis']/encoding[@attr='space']"):
+        if enc.get("fold") == "true" and (ref := _parse_field_ref(enc.get("field"))) is not None:
+            folded.setdefault(enc.get("scope") or "", []).append(ref.raw)
+    return folded
 
 
 def _parse_filters(ws_el: etree._Element) -> list[TableauFilter]:
@@ -800,19 +812,26 @@ def _parse_measure_names(ws_el: etree._Element) -> list[TableauFieldRef]:
 
 
 def _parse_shelf(text: str | None) -> list[TableauFieldRef]:
-    """Parse a rows/cols shelf expression into field refs.
+    """Parse a rows/cols shelf expression into field refs, in shelf order.
 
-    Shelves nest fields with ``*``, e.g. ``([ds].[none:Category:nk] * [ds].[sum:Sales:qk])``.
+    Shelves combine fields with operators: ``*`` crosses them
+    (``([ds].[none:Category:nk] * [ds].[sum:Sales:qk])``), ``/`` nests them (``[ds].[Id] /
+    [ds].[Name]``) and ``+`` concatenates measures into side-by-side axes. Every field counts
+    whatever the operator, so each bracketed reference is read on its own.
     """
 
     if not text:
         return []
     refs: list[TableauFieldRef] = []
-    for token in text.split("*"):
-        ref = _parse_field_ref(token.strip().strip("()").strip())
+    for match in _SHELF_REF.finditer(text):
+        ref = _parse_field_ref(match.group(0))
         if ref is not None:
             refs.append(ref)
     return refs
+
+
+# One field on a shelf: ``[ds].[instance]`` or ``[instance]``; ``]]`` escapes a ``]`` in a name.
+_SHELF_REF = re.compile(r"\[(?:[^\]]|\]\])*\](?:\.\[(?:[^\]]|\]\])*\])?")
 
 
 def _parse_field_ref(ref: str | None) -> TableauFieldRef | None:

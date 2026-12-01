@@ -255,6 +255,11 @@ class TableauWorksheet(BaseModel):
     encodings: list[TableauEncoding] = Field(default_factory=list)
     # Measures listed by a Measure Names filter (a Measure Names/Measure Values table).
     measure_names: list[TableauFieldRef] = Field(default_factory=list)
+    dual_axes: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Per shelf ('rows'/'cols'), the measures drawn on a dual axis with the one "
+        "before them (Tableau folds their axes), as column-instance names (TableauFieldRef.raw).",
+    )
     is_map: bool = Field(default=False, description="Geographic worksheet (map source/geometry).")
     title: str | None = Field(
         default=None,

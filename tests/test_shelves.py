@@ -1,0 +1,164 @@
+"""Shelf operators (cross ``*``, nest ``/``, side by side ``+``), dual axes, and what they map to."""
+
+from __future__ import annotations
+
+import pytest
+
+from t2pbi.ingest import load_workbook
+from t2pbi.mapping.model_mapper import map_model
+from t2pbi.mapping.report import MigrationReport
+from t2pbi.mapping.visual_mapper import map_visuals
+from t2pbi.parse import parse_workbook
+from t2pbi.parse.tableau_parser import _parse_shelf
+
+_FOLD = (
+    "<style><style-rule element='axis'><encoding attr='space' class='1' field='[d].[{field}]' "
+    "field-type='quantitative' fold='true' scope='cols' synchronized='true' type='space' />"
+    "</style-rule></style>"
+)
+
+
+def _sheet(tmp_path, rows: str, cols: str, mark: str = "Automatic", style: str = "", encodings: str = ""):
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource caption='Deals' name='d'>"
+        "<column datatype='string' name='[Rep]' role='dimension' type='nominal' />"
+        "<column datatype='string' name='[Stage]' role='dimension' type='nominal' />"
+        "<column datatype='real' name='[Amount]' role='measure' type='quantitative' />"
+        "<column datatype='real' name='[Profit]' role='measure' type='quantitative' />"
+        "<column caption='Deal Count' datatype='integer' name='[Calculation_1]' role='measure' "
+        "type='quantitative'><calculation class='tableau' formula='COUNTD([Rep])' /></column>"
+        "<column caption='1' datatype='integer' name='[Calculation_2]' role='measure' "
+        "type='quantitative'><calculation class='tableau' formula='1' /></column>"
+        "</datasource></datasources><worksheets><worksheet name='S'><table>"
+        f"<view><datasources><datasource name='d' /></datasources></view>{style}"
+        f"<panes><pane><mark class='{mark}' /><encodings>{encodings}</encodings></pane></panes>"
+        f"<rows>{rows}</rows><cols>{cols}</cols></table></worksheet></worksheets></workbook>",
+        encoding="utf-8",
+    )
+    workbook = parse_workbook(load_workbook(twb))
+    model = map_model(workbook, MigrationReport()).model
+    return workbook.worksheets[0], map_visuals(workbook, model, MigrationReport())[0].visuals[0]
+
+
+def _bound(visual) -> dict[str, list[str]]:
+    return {role: [f.property for f in fields] for role, fields in visual.wells.items()}
+
+
+@pytest.mark.parametrize(
+    ("shelf", "fields"),
+    [
+        ("([d].[none:Rep:nk] * [d].[sum:Amount:qk])", ["Rep", "Amount"]),
+        ("([d].[none:Rep:nk] / [d].[none:Stage:nk])", ["Rep", "Stage"]),  # nested
+        ("([d].[sum:Amount:qk] + ([d].[sum:Profit:qk] + [d].[usr:Calculation_1:qk]))",  # side by side
+         ["Amount", "Profit", "Calculation_1"]),
+        ("[d].[:Measure Names]", []),
+    ],
+)
+def test_every_field_on_a_shelf_is_read_whatever_the_operator(shelf, fields):
+    assert [r.field for r in _parse_shelf(shelf)] == fields
+
+
+def test_measures_side_by_side_become_a_table(tmp_path):
+    # sales_pipeline "Pipeline by Stages": a column of bars per measure, each on its own axis.
+    _, visual = _sheet(tmp_path, "[d].[none:Stage:nk]",
+                       "([d].[sum:Amount:qk] + ([d].[usr:Calculation_1:qk] + [d].[min:Calculation_2:qk]))")
+
+    assert visual.visual_type == "tableEx"
+    # MIN(1) only positions a shape or label: it is no column of data.
+    assert _bound(visual) == {"Values": ["Stage", "Amount", "Deal Count"]}
+
+
+def test_measures_side_by_side_per_member_become_a_matrix(tmp_path):
+    # sales_growth "Sheet 3": YEAR(Date) * (Sales + % growth), a dimension on Rows.
+    _, visual = _sheet(tmp_path, "[d].[none:Rep:nk]",
+                       "([d].[none:Stage:nk] * ([d].[sum:Amount:qk] + [d].[sum:Profit:qk]))")
+
+    assert visual.visual_type == "pivotTable"
+    assert _bound(visual) == {"Rows": ["Rep"], "Columns": ["Stage"], "Values": ["Amount", "Profit"]}
+
+
+@pytest.mark.parametrize("mark", ["Text", "Square"])
+def test_a_crosstab_becomes_a_matrix(tmp_path, mark):
+    # sales_pipeline's calendar, hr_attrition's satisfaction grids: a highlight table's colour or a
+    # text table's text is the cell; headers on both sides.
+    _, visual = _sheet(tmp_path, "[d].[none:Rep:nk]", "[d].[none:Stage:nk]", mark=mark,
+                       encodings="<color column='[d].[sum:Profit:qk]' /><text column='[d].[sum:Amount:qk]' />")
+
+    assert visual.visual_type == "pivotTable"
+    assert _bound(visual) == {"Rows": ["Rep"], "Columns": ["Stage"], "Values": ["Amount", "Profit"]}
+
+
+def test_a_grid_of_headers_with_no_measure_stays_a_table(tmp_path):
+    # Buttons and selectors: shapes in a row of Property headers, nothing to aggregate.
+    _, visual = _sheet(tmp_path, "", "[d].[none:Stage:nk]", mark="Shape")
+
+    assert visual.visual_type == "tableEx"
+
+
+def test_a_dual_axis_is_one_chart(tmp_path):
+    # Amount drawn twice (bars + labels) on a folded axis: one axis, so still a bar chart.
+    ws, visual = _sheet(tmp_path, "[d].[none:Rep:nk]", "([d].[sum:Amount:qk] + [d].[sum:Amount:qk])",
+                        mark="Bar", style=_FOLD.format(field="sum:Amount:qk"))
+
+    assert ws.dual_axes == {"cols": ["sum:Amount:qk"]}
+    assert visual.visual_type == "clusteredBarChart"
+    assert _bound(visual) == {"Category": ["Rep"], "Y": ["Amount"]}  # bound once
+
+
+def test_two_dual_axes_are_two_panes(tmp_path):
+    # sales_pipeline "Pipeline by Rep": Amount and Deal Count each drawn twice, folded in pairs.
+    cols = ("([d].[sum:Amount:qk] + ([d].[sum:Amount:qk] + ([d].[usr:Calculation_1:qk] + "
+            "[d].[usr:Calculation_1:qk])))")
+    style = _FOLD.format(field="sum:Amount:qk") + _FOLD.format(field="usr:Calculation_1:qk")
+    _, visual = _sheet(tmp_path, "[d].[none:Rep:nk]", cols, mark="Bar", style=style)
+
+    assert visual.visual_type == "tableEx"
+    assert _bound(visual) == {"Values": ["Rep", "Amount", "Deal Count"]}
+
+
+def test_discrete_fields_only_make_a_text_table(tmp_path):
+    # superstore_analysis: MONTH(Order Date) / SUM(Sales) as discrete headers, Profit in the cells.
+    _, visual = _sheet(tmp_path, "([d].[none:Rep:nk] / [d].[sum:Amount:ok])", "",
+                       encodings="<text column='[d].[sum:Profit:qk]' />")
+
+    assert visual.visual_type == "tableEx"
+    assert _bound(visual) == {"Values": ["Rep", "Amount", "Profit"]}
+
+
+def test_a_map_locates_by_place_names_of_its_measures_table(tmp_path):
+    # call_center: a shapefile's polygons (COLLECT(Geometry), NAME) under circles of the calls'
+    # State. Power BI can't locate by a spatial object, and the shapefile isn't the calls' table.
+    twb = tmp_path / "m.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource name='d'>"
+        "<column datatype='string' name='[State]' role='dimension' semantic-role='[State].[Name]' type='nominal' />"
+        "<column datatype='real' name='[Calls]' role='measure' type='quantitative' />"
+        "<column datatype='spatial' name='[Geometry]' role='dimension' type='nominal' />"
+        "<column datatype='string' name='[NAME]' role='dimension' type='nominal' />"
+        "<_.fcp.ObjectModelEncapsulateLegacy.true...object-graph><objects>"
+        "<object caption='calls' id='calls'><properties><relation name='calls' table='[calls]' type='table' />"
+        "</properties></object></objects></_.fcp.ObjectModelEncapsulateLegacy.true...object-graph>"
+        "</datasource></datasources><worksheets><worksheet name='Map'><table>"
+        "<view><datasources><datasource name='d' /></datasources></view>"
+        "<panes><pane><mark class='Circle' /><encodings><lod column='[d].[clct:Geometry:nk]' />"
+        "<lod column='[d].[none:State:nk]' /><size column='[d].[sum:Calls:qk]' /></encodings></pane></panes>"
+        "<rows>[d].[Latitude (generated)]</rows><cols>[d].[Longitude (generated)]</cols>"
+        "</table></worksheet></worksheets></workbook>",
+        encoding="utf-8",
+    )
+    workbook = parse_workbook(load_workbook(twb))
+    model = map_model(workbook, MigrationReport()).model
+    visual = map_visuals(workbook, model, MigrationReport())[0].visuals[0]
+
+    assert visual.visual_type == "azureMap"
+    assert _bound(visual) == {"Category": ["State"], "Size": ["Calls"]}
+
+
+def test_a_scatter_keeps_its_extra_measures_in_the_tooltips(tmp_path):
+    _, visual = _sheet(tmp_path, "[d].[sum:Profit:qk]", "([d].[sum:Amount:qk] + [d].[usr:Calculation_1:qk])",
+                       mark="Circle", encodings="<lod column='[d].[none:Rep:nk]' />")
+
+    assert visual.visual_type == "scatterChart"
+    assert _bound(visual)["X"] == ["Amount"] and _bound(visual)["Y"] == ["Profit"]
+    assert _bound(visual)["Tooltips"] == ["Deal Count"]

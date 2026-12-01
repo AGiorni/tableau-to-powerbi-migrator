@@ -67,6 +67,10 @@ _COLUMN_SYSTEM_PROMPT = (
     "{AGG([x])} without dimensions is CALCULATE(AGG('T'[x]), ALL('T')).\n"
     "- Keep the result's data type: a Tableau boolean is TRUE()/FALSE(), a missing value (NULL, "
     "an IF without ELSE) is BLANK().\n"
+    "- Never group the field's own table (SUMMARIZE, GROUPBY or ADDCOLUMNS over 'T', ALL('T') or "
+    "FILTER('T', ...)): the column would depend on every other calculated column of 'T' and Power "
+    "BI refuses the model (circular dependency). Iterate the values of named columns instead, "
+    "e.g. MAXX(VALUES('T'[c]), CALCULATE(SUM('T'[x]), ALLEXCEPT('T', 'T'[c], 'T'[d]))).\n"
     "- If a construct cannot be translated, return BLANK() and nothing else."
 )
 
@@ -146,6 +150,14 @@ def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCh
             f"model. [{cycle[0]}] is the field being defined: never reference it; use the columns or "
             "measures it is computed from."
         )
+    if own and groups_own_table(own, dax, model):
+        table = own.partition("::")[0]
+        rejections.append(
+            f"This calculated column groups its own table '{table}' (SUMMARIZE/GROUPBY/ADDCOLUMNS over the "
+            f"whole table): it then depends on every calculated column of '{table}' and Power BI refuses "
+            f"the model as a circular dependency. Iterate VALUES('{table}'[Column]) of the columns you "
+            f"need, with CALCULATE(..., ALLEXCEPT('{table}', ...)) for the aggregation."
+        )
     return DaxCheck(
         rejections=rejections,
         reference_warnings=[i.message for i in issues if i.kind == "reference"],
@@ -173,6 +185,26 @@ def _references(dax: str, model: PBIModel, home: str) -> set[tuple[str, str]]:
         elif (home, name) in calculated:
             found.add((home, name))
     return found
+
+
+_GROUPING = re.compile(r"\b(?:SUMMARIZE|SUMMARIZECOLUMNS|GROUPBY|ADDCOLUMNS)\s*\(", re.IGNORECASE)
+
+
+def groups_own_table(own: str, dax: str, model: PBIModel) -> bool:
+    """Whether ``dax``, for the calculated column ``own`` ("Table::Name"), groups its whole table.
+
+    The engine then makes the column depend on all the table's columns, calculated ones included,
+    so with another calculated column that leads back to it Desktop refuses the model ("Issues
+    were found ... circular dependency"; medical_device_sales: SUMMARIZE(ADDCOLUMNS(FILTER(ALL('T'),
+    ...)))). Iterating VALUES of named columns keeps the dependencies to those columns."""
+
+    table, _, name = own.partition("::")
+    is_column = any(t.name == table and c.name == name and c.expression is not None
+                    for t in model.tables for c in t.columns)
+    if not is_column or not _GROUPING.search(dax):
+        return False
+    whole_table = re.compile(r"'" + re.escape(table.replace("'", "''")) + r"'(?!\s*\[)")
+    return bool(whole_table.search(dax))
 
 
 def dependency_cycle(own: str, dax: str, model: PBIModel) -> list[str] | None:

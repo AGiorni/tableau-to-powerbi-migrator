@@ -198,6 +198,26 @@ def test_circular_dependencies_are_rejected(own, dax, cycle):
         assert not check.accepted and "Circular dependency" in check.rejections[0]
 
 
+@pytest.mark.parametrize(
+    ("own", "dax", "rejected"),
+    [
+        # medical_device_sales: Desktop refused the model ("Issues were found").
+        ("T::Doubled", ("VAR s = SUMMARIZE(ADDCOLUMNS(FILTER(ALL('T'), 'T'[Amount] > 0), \"m\", 1), [m], "
+                        "\"t\", SUM('T'[Amount])) RETURN MAXX(s, [t])"), True),
+        ("T::Doubled", "GROUPBY('T', 'T'[Amount])", True),
+        # Iterating a named column's values is fine, and a measure may group its table.
+        ("T::Doubled", "MAXX(ADDCOLUMNS(VALUES('T'[Amount]), \"x\", 1), [x])", False),
+        ("T::Doubled", "CALCULATE(MAXX('T', 'T'[Amount]), ALL('T'))", False),
+        ("T::Avg", "MAXX(SUMMARIZE('T', 'T'[Amount], \"t\", SUM('T'[Amount])), [t])", False),
+    ],
+)
+def test_a_calculated_column_grouping_its_own_table_is_rejected(own, dax, rejected):
+    check = check_dax(dax, _model_for_cycles(), own=own)
+
+    assert check.accepted is not rejected
+    assert rejected is any("groups its own table" in r for r in check.rejections)
+
+
 def test_a_self_referencing_translation_is_retried_with_the_reason(superstore_twb, tmp_path, fake_chat):
     # The first answer for Profit Ratio uses itself; the retry, sent the reason, doesn't.
     answers = iter(["DIVIDE([Profit Ratio], 2)", "DIVIDE(SUM('Superstore'[Sales]), 2)"])
