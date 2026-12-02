@@ -323,6 +323,31 @@ def test_tableaus_row_count_written_as_a_column_is_rejected():
     assert row_counts_as_columns("COUNT('T'[Amount])", model) == []
 
 
+@pytest.mark.parametrize(
+    ("dax", "found"),
+    [
+        ("0.0 ilaas", ["0.0 ilaas"]),  # spend_analytics: Tableau's AVG(0), and a stray word after it
+        # medical: a VAR chain without RETURN
+        ("VAR r = DIVIDE([a], [b]) IF(r < 0, r)", [") IF"]),
+        ("[a] [b]", ["[a] [b]"]),
+        ("SUM('T'[x]) 2", [") 2"]),
+        # valid: keywords between operands, calls, comments, strings, qualified names
+        ("VAR a = 1 VAR b = 2 RETURN (a + b) * 2", []),
+        ("IF('T'[x] IN {1, 2}, \"yes\" & \"no\", BLANK()) // note", []),
+        ("'T'[c] NOT IN {\"a\"} && T[d] = TRUE()", []),
+        ("CALCULATE(SUM('T'[x]), ORDERBY('T'[d], ASC)) /* x y */", []),
+        ("CONVERT(1.5e3, STRING)", []),
+    ],
+)
+def test_two_operands_side_by_side_are_rejected(dax, found):
+    from t2pbi.mapping.expression_translator import juxtaposed_operands
+
+    assert juxtaposed_operands(dax) == found
+    if found:
+        check = check_dax(dax, _model_for_cycles())
+        assert not check.accepted and any("RETURN <expression>" in r for r in check.rejections)
+
+
 def _blended_model(related: bool):
     from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBIRelationship, PBITable
 

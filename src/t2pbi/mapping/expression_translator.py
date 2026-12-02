@@ -283,6 +283,13 @@ def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCh
             "Rename each variable to a word that is no keyword, function or table, used the same way "
             "everywhere it appears: VAR Value -> VAR LifetimeValue, VAR Date -> VAR OrderDay."
         )
+    juxtaposed = juxtaposed_operands(dax)
+    if juxtaposed:
+        rejections.append(
+            "Not valid DAX: one operand follows another with no operator or comma between them ("
+            + "; ".join(f"'{j}'" for j in juxtaposed[:3]) + "). Return the expression alone, with nothing "
+            "after it, and end every chain of VAR definitions with RETURN <expression>."
+        )
     for table, name in row_counts_as_columns(dax, model):
         rejections.append(
             f"'{table}'[{name}] is no column: it is Tableau's count of the rows of a table "
@@ -480,6 +487,53 @@ def row_counts_as_columns(dax: str, model: PBIModel) -> list[tuple[str, str]]:
 
 
 _ROW_COUNT_NAME = re.compile(r"^.+_[0-9A-Fa-f]{32}$")
+
+# DAX tokens, in the order tried: comments, then what can stand as an operand (a string, a
+# 'quoted' or bare table with an optional [column], a [name], a number, a name), then the rest.
+_DAX_TOKEN = re.compile(
+    r"""(?P<comment>//[^\n]*|--[^\n]*|/\*.*?\*/)
+      | (?P<string>"(?:[^"]|"")*")
+      | (?P<table>'(?:[^']|'')*'(?:\s*\[(?:[^\]]|\]\])*\])?)
+      | (?P<bracket>\[(?:[^\]]|\]\])*\])
+      | (?P<number>(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)
+      | (?P<name>[A-Za-z_][\w.]*(?:\[(?:[^\]]|\]\])*\])?)
+      | (?P<open>[({])
+      | (?P<close>[)}])
+      | (?P<other>\S)""",
+    re.VERBOSE | re.DOTALL,
+)
+# Keywords that join operands (x IN {..}, VAR a = 1 RETURN a, x NOT IN {..}, ORDERBY(c, ASC)).
+_DAX_JOINING_KEYWORDS = frozenset({"IN", "NOT", "VAR", "RETURN", "ASC", "DESC", "AND", "OR"})
+
+
+def juxtaposed_operands(dax: str) -> list[str]:
+    """Places in ``dax`` where one operand directly follows another, with no operator or comma
+    between them (``0.0 ilaas``, ``[a] [b]``, ``SUM(x) 2``): never valid DAX. The model sometimes
+    leaves a stray word after its answer (spend_analytics: ``0.0 ilaas`` for Tableau's AVG(0)); the
+    delimiters balance, so nothing else caught it, and every visual on the measure failed."""
+
+    found: list[str] = []
+    previous: tuple[str, str] | None = None  # (kind, text) of the last token that wasn't a comment
+    tokens = [m for m in _DAX_TOKEN.finditer(dax) if m.lastgroup != "comment"]
+    for i, match in enumerate(tokens):
+        kind, text = match.lastgroup or "other", match.group()
+        keyword = kind == "name" and text.upper() in _DAX_JOINING_KEYWORDS  # RETURN (...) is no call
+        is_call = (kind == "name" and not keyword and "[" not in text
+                   and i + 1 < len(tokens) and tokens[i + 1].group() == "(")
+        starts = kind in ("string", "table", "bracket", "number", "open") or (kind == "name" and not keyword)
+        if starts and kind != "open" or is_call:
+            if previous and previous[0] in ("string", "table", "bracket", "number", "name", "close"):
+                found.append(f"{previous[1]} {text}")
+        elif kind == "open" and previous and previous[0] in ("string", "table", "bracket", "number", "close"):
+            # "(" right after a call's name is its argument list; after another operand it's a stray.
+            found.append(f"{previous[1]} {text}")
+        if keyword or kind == "other" or is_call:
+            previous = ("operator", text)
+        else:
+            previous = (kind, text)
+    return found
+
+
 _RELATED_CALL = re.compile(r"\bRELATED\s*\(\s*(?:'((?:[^']|'')+)'|([A-Za-z_]\w*))\s*\[", re.IGNORECASE)
 
 
