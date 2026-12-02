@@ -560,6 +560,18 @@ def _map_worksheet(
         # A discrete measure on a shelf is a header (an Index() ordering rows): a cell value only
         # when nothing else is.
         cells = _dedup([f for f in [*marks, *color_measures] if f.kind is not FieldKind.COLUMN]) or shelf_measures
+        share = resolve_one(ws.size_bar) if ws.size_bar is not None and ws.size_bar.table_calc == "pcto" else None
+        if (share is not None and share in cells and ws.mark_class in ("Square", "Bar") and len(col_dims) == 1
+                and quick_calcs.addressed_columns(ws, ws.size_bar.field, resolve) == col_dims):
+            # Each mark as wide as its share of the row: the row is a bar cut into its Columns
+            # members, a 100% stacked bar (sales_pipeline Partner: 21% No / 79% Yes).
+            return MappingDecision(
+                visual_type="hundredPercentStackedBarChart",
+                wells={role: fields for role, fields in {
+                    "Category": row_dims, "Series": col_dims, "Y": [share],
+                    "Tooltips": [f for f in [*cells, *tooltip_measures] if f != share]}.items() if fields},
+                rationale="Marks sized by their percent of the row's total across Columns -> 100% stacked bar.",
+            )
         if col_dims and cells and not values_table:
             # A colour dimension (ATTR(Stage) per deal) is one more row header.
             rows = _dedup([*row_dims, *(f for f in color_dims if f not in col_dims)])

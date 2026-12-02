@@ -673,6 +673,8 @@ def _parse_worksheet(ws_el: etree._Element) -> TableauWorksheet:
         table_calcs=_parse_table_calcs(ws_el),
         dual_axes=_parse_dual_axes(ws_el),
         is_map=_is_map_worksheet(ws_el),
+        size_bar=next((ref for enc in ws_el.iterfind(".//style-rule[@element='mark']/encoding[@attr='size-bar']")
+                       if (ref := _parse_field_ref(enc.get("field"))) is not None), None),
         title=title,
         title_fields=title_fields,
         tooltip_sheets=_parse_tooltip_sheets(ws_el),

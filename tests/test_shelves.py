@@ -26,6 +26,7 @@ def _sheet(tmp_path, rows: str, cols: str, mark: str = "Automatic", style: str =
         "<column datatype='string' name='[Stage]' role='dimension' type='nominal' />"
         "<column datatype='real' name='[Amount]' role='measure' type='quantitative' />"
         "<column datatype='real' name='[Profit]' role='measure' type='quantitative' />"
+        "<column datatype='date' name='[Day]' role='dimension' type='ordinal' />"
         "<column caption='Deal Count' datatype='integer' name='[Calculation_1]' role='measure' "
         "type='quantitative'><calculation class='tableau' formula='COUNTD([Rep])' /></column>"
         "<column caption='1' datatype='integer' name='[Calculation_2]' role='measure' "
@@ -165,6 +166,22 @@ def test_measures_side_by_side_on_one_axis_are_not_stacked(tmp_path):
 
     assert one.visual_type == "barChart"
     assert two.visual_type == "clusteredBarChart" and _bound(two)["Y"] == ["Amount", "Profit"]
+
+
+@pytest.mark.parametrize(("sized_by", "visual_type"), [("pcto:sum:Amount:qk", "hundredPercentStackedBarChart"),
+                                                       ("sum:Amount:qk", "pivotTable")])
+def test_squares_sized_by_their_share_of_the_row_are_a_100_percent_bar(tmp_path, sized_by, visual_type):
+    # sales_pipeline Partner: each square as wide as its % of Total across Columns (Table across).
+    # Sized by the amount itself (sales_pipeline's calendar), it stays a highlight table.
+    size = (f"<style><style-rule element='mark'><encoding attr='size-bar' field='[d].[{sized_by}]' "
+            "field-type='quantitative' type='centersize' /></style-rule></style>")
+    cells = "<text column='[d].[pcto:sum:Amount:qk]' /><color column='[d].[pcto:sum:Amount:qk]' />"
+    _, visual = _sheet(tmp_path, "[d].[none:Rep:nk]", "[d].[none:Stage:nk]", mark="Square", style=size, encodings=cells)
+
+    assert visual.visual_type == visual_type
+    if visual_type == "hundredPercentStackedBarChart":
+        assert _bound(visual) == {"Category": ["Rep"], "Series": ["Stage"],
+                                  "Y": ["Sum of Amount (% of Total along Stage)"]}
 
 
 def test_discrete_fields_only_make_a_text_table(tmp_path):

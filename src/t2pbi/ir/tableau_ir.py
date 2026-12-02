@@ -286,6 +286,11 @@ class TableauWorksheet(BaseModel):
         "before them (Tableau folds their axes), as column-instance names (TableauFieldRef.raw).",
     )
     is_map: bool = Field(default=False, description="Geographic worksheet (map source/geometry).")
+    size_bar: TableauFieldRef | None = Field(
+        default=None,
+        description="The measure a mark style sizes each mark's width by (<encoding attr='size-bar'>): "
+        "sales_pipeline's Partner squares, each as wide as its share of the row.",
+    )
     title: str | None = Field(
         default=None,
         description="Static text of a custom title, with <Sheet Name> filled in and field inserts "
