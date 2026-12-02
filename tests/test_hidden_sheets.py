@@ -1,8 +1,9 @@
-"""Which Tableau sheets become pages: what a Tableau viewer can open as a tab.
+"""Which Tableau sheets become pages.
 
 ``Book1_hidden`` is Book1 after "Hide All Sheets" on its dashboard: the four worksheets the
-dashboard shows are hidden, the viz-in-tooltip sheet is not. So its report should have two pages,
-the dashboard and the tooltip sheet, where Book1 (nothing hidden) has six.
+dashboard shows are hidden, the viz-in-tooltip sheet is not. A sheet on a dashboard is a visual
+there, hidden or not (authors often leave them visible: account_management's 44), so both
+reports have two pages: the dashboard and the tooltip sheet.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 from t2pbi.fidelity import read_project, score_structural
 from t2pbi.fidelity.derived import derive_expectations
 from t2pbi.fidelity.expectations import FieldSpec
+from t2pbi.fidelity.project import Page
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.ingest import load_workbook
 from t2pbi.mapping.model_mapper import map_model
@@ -41,6 +43,17 @@ def test_hidden_sheets_on_a_dashboard_get_no_page_of_their_own(book1_hidden_twb,
     assert {ws.title or ws.name for ws in workbook.worksheets if ws.name in DASHBOARD_SHEETS} <= titles
     infos = {i.object_name for i in result.report.issues if "no page of its own" in i.message}
     assert infos == DASHBOARD_SHEETS
+
+
+def test_visible_sheets_on_a_dashboard_get_no_page_of_their_own_either(book1_twb, tmp_path):
+    migrate(book1_twb, tmp_path, MigrationContext(run_output_validation=False))
+    assert {p.display_name for p in read_project(tmp_path).pages} == {"Executive Overview", TOOLTIP}
+
+
+def test_a_visible_sheet_on_no_dashboard_keeps_its_page(book1_twb):
+    workbook = parse_workbook(load_workbook(book1_twb)).model_copy(update={"dashboards": []})
+    pages = map_visuals(workbook, map_model(workbook, MigrationReport()).model, MigrationReport())
+    assert DASHBOARD_SHEETS <= {p.display_name for p in pages}
 
 
 def test_a_hidden_sheet_on_no_dashboard_keeps_its_page(book1_hidden_twb):
@@ -82,11 +95,15 @@ def test_derived_checks_look_for_hidden_sheets_on_their_dashboard(book1_hidden_t
     assert "Executive Overview::visual 'Sales by Category': fields[Order Date:year]" in failures(results)
 
 
-def test_no_own_page_fails_when_a_hidden_sheet_gets_a_page(book1_hidden_twb, book1_twb, tmp_path):
-    # Book1's output has a page per worksheet: judged by Book1_hidden's rule, those are extra.
-    migrate(book1_twb, tmp_path, MigrationContext(run_output_validation=False))
-    workbook = parse_workbook(load_workbook(book1_hidden_twb))
-    results = score_structural(derive_expectations(workbook, "Book1_hidden.twb"), read_project(tmp_path))
+def test_no_own_page_fails_when_a_dashboard_sheet_gets_a_page(book1_hidden_twb, tmp_path):
+    # A page of its own beside the dashboard (as the mapper wrote for visible sheets before):
+    # judged with the dashboard, those pages are extra.
+    migrate(book1_hidden_twb, tmp_path, MigrationContext(run_output_validation=False))
+    project = read_project(tmp_path)
+    project.pages += [Page(name=f"p{i}", display_name=sheet, page_type=None, visibility=None)
+                      for i, sheet in enumerate(sorted(DASHBOARD_SHEETS))]
+    hidden = parse_workbook(load_workbook(book1_hidden_twb))
+    results = score_structural(derive_expectations(hidden, "Book1_hidden.twb"), project)
     extra = {r.sheet for r in results if r.check == "no-own-page" and not r.passed}
     assert extra == DASHBOARD_SHEETS
 

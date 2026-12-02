@@ -112,12 +112,12 @@ def test_a_save_reports_the_validators_errors(files):
 
 
 def test_other_pages_can_be_read_and_written_by_name(files):
-    # A viz-in-tooltip link is set on the host page's visual, not on the tooltip page itself.
+    # A viz-in-tooltip link is set on the host's visual (on the dashboard), not on the tooltip page.
     tools = _tools(files)
-    host = json.loads(tools["read_visual"].invoke({"visual": "profit ratio by geography", "page_name": "profit ratio by geography"}))
+    host = json.loads(tools["read_visual"].invoke({"visual": "profit ratio by geography", "page_name": DASHBOARD}))
     host["visual"].setdefault("visualContainerObjects", {})["visualTooltip"] = [{"properties": {}}]
     result = tools["write_visual"].invoke({
-        "visual": host["name"], "content": json.dumps(host), "page_name": "profit ratio by geography",
+        "visual": host["name"], "content": json.dumps(host), "page_name": DASHBOARD,
     })
     assert result.startswith("Saved visual")
     page = json.loads(tools["read_page"].invoke({}))

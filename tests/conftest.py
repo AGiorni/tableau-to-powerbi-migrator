@@ -70,6 +70,23 @@ def book1_twb() -> Path:
 
 
 @pytest.fixture
+def book1_sheets_twb(tmp_path_factory) -> Path:
+    """Book1 without its dashboard: each worksheet is on no dashboard, so each gets a page of its
+    own (a sheet on a dashboard is only a visual there). For tests about pages built from one
+    sheet, such as the refinement agent's work on them."""
+
+    import re
+
+    text = (SAMPLES / "Book1" / "Book1.twb").read_text(encoding="utf-8")
+    text = re.sub(r"<dashboards>.*?</dashboards>", "", text, flags=re.DOTALL)
+    text = re.sub(r"<window class='dashboard'.*?</window>", "", text, flags=re.DOTALL)
+    text = re.sub(r"<actions>.*?</actions>", "", text, flags=re.DOTALL)
+    path = tmp_path_factory.mktemp("book1_sheets") / "Book1.twb"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.fixture
 def book1_hidden_twb() -> Path:
     """Book1 with "Hide All Sheets" on its dashboard: its four worksheets are hidden."""
 

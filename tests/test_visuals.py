@@ -6,7 +6,7 @@ import pytest
 
 from t2pbi.emit.pbir_writer import build_visual_json
 from t2pbi.ingest import load_workbook
-from t2pbi.ir.powerbi_ir import FieldKind, PBIFieldRef, PBIVisual
+from t2pbi.ir.powerbi_ir import FieldKind, PBIFieldRef, PBIReportPage, PBIVisual
 from t2pbi.ir.tableau_ir import TableauFieldRef, TableauRole, TableauWorksheet
 from t2pbi.mapping.model_mapper import map_model
 from t2pbi.mapping.report import MigrationReport
@@ -16,12 +16,19 @@ from t2pbi.parse import parse_workbook
 
 @pytest.fixture
 def book1(book1_twb):
-    """Book1 parsed, with its report pages keyed by display name."""
+    """Book1 parsed, with its report pages keyed by display name, and each sheet on the dashboard
+    (no page of its own) keyed by its name to a page holding just its visual there."""
 
     workbook = parse_workbook(load_workbook(book1_twb))
     model = map_model(workbook, MigrationReport()).model
     pages = map_visuals(workbook, model, MigrationReport())
-    return workbook, {p.display_name: p for p in pages}
+    by_name = {p.display_name: p for p in pages}
+    for page in pages:
+        for visual in page.visuals:
+            if visual.source_sheet and visual.source_sheet not in by_name:
+                by_name[visual.source_sheet] = PBIReportPage(name=page.name, display_name=visual.source_sheet,
+                                                             visuals=[visual])
+    return workbook, by_name
 
 
 def test_visual_json_shapes_match_reference():
@@ -320,8 +327,11 @@ def test_a_viz_in_tooltip_sheet_is_a_tooltip_page_linked_from_every_copy_of_its_
     page = pages["tip"]
     assert (page.tooltip, page.width, page.height) == (True, 320, 240)
     assert (page.visuals[0].x, page.visuals[0].width) == (0.0, 320.0)
-    assert pages["host"].visuals[0].tooltip_page == page.name
-    assert pages["dash"].visuals[0].tooltip_page == page.name  # the dashboard's copy hovers too
+    assert "host" not in pages  # on the dashboard: a visual there, no page of its own
+    assert pages["dash"].visuals[0].tooltip_page == page.name  # the dashboard's copy hovers
+
+    alone, _ = _map(host, tip)  # on no dashboard: its own page hovers
+    assert alone["host"].visuals[0].tooltip_page == alone["tip"].name
 
 
 def test_a_tableau_row_count_becomes_a_countrows_measure(book1_twb):
@@ -330,8 +340,9 @@ def test_a_tableau_row_count_becomes_a_countrows_measure(book1_twb):
     measures = {m.name: (t.name, m.expression) for t in model.tables for m in t.measures}
     assert measures["Orders (Count)"] == ("Orders", "COUNTROWS('Orders')")
     assert measures["Returns (Count)"] == ("Returns", "COUNTROWS('Returns')")
-    kpi = {p.display_name: p for p in map_visuals(workbook, model, MigrationReport())}["Key Performance Indicators"]
-    assert {"Orders (Count)", "Returns (Count)"} <= {f.property for f in kpi.visuals[0].wells["Values"]}
+    kpi = next(v for p in map_visuals(workbook, model, MigrationReport()) for v in p.visuals
+               if v.source_sheet == "Key Performance Indicators")
+    assert {"Orders (Count)", "Returns (Count)"} <= {f.property for f in kpi.wells["Values"]}
 
 
 def test_a_row_count_of_a_single_table_source_finds_its_table():

@@ -15,6 +15,8 @@ workbook = "Book1.twb"
 
 [[sheet]]
 name = "Key Performance Indicators"
+# Every sheet on the dashboard is a visual there, with no page of its own (hidden in Tableau or not).
+page = "Executive Overview"
 # A Measure Names / Measure Values text table: one row of nine headline numbers.
 # Title in Tableau: "Executive Overview - Profitability <State/Province filter>".
 title = "Executive Overview - Profitability"
@@ -50,6 +52,7 @@ notes = [
 
 [[sheet]]
 name = "Sales by Category"
+page = "Executive Overview"
 # Area marks, MONTH(Order Date) across, one panel per Category, coloured by the
 # "Order Profitable?" calculation (Profitable / Unprofitable); SUM(Profit) in the tooltip.
 # Tableau stacks area marks by default. Title: "<Sheet Name> <State/Province filter>".
@@ -63,6 +66,7 @@ roles.Tooltips = ["Profit:sum"]
 
 [[sheet]]
 name = "Sales by segment"
+page = "Executive Overview"
 # Same design as "Sales by Category", one panel per Segment.
 title = "Sales by segment"
 visual = ["stackedAreaChart"]
@@ -93,6 +97,7 @@ notes = [
 
 [[sheet]]
 name = "profit ratio by geography"
+page = "Executive Overview"
 # A filled map of US and Canadian states coloured by profit ratio (orange-blue diverging),
 # Country/Region and State/Province as location; nothing on Size.
 title = "profit ratio by geography"

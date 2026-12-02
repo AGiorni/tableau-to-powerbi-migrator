@@ -19,7 +19,7 @@ def _retitle(results: list[str]) -> dict:
     return {"visual": KPI, "content": json.dumps(data)}
 
 
-def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_twb, tmp_path, monkeypatch, scripted_agent_chat,
+def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat,
                                                               first_pass_without):
     first_pass_without(titles=[KPI])  # a problem for the agent to fix
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
@@ -35,7 +35,7 @@ def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_twb, tmp_pat
         callbacks=(LiveLog(stream=out, max_agent_steps=25),),
     )
 
-    migrate(book1_twb, tmp_path, context)
+    migrate(book1_sheets_twb, tmp_path, context)
 
     log = out.getvalue().splitlines()
     starts = [line[2:] for line in log if line.startswith("> ")]

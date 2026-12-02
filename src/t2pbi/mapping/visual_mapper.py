@@ -189,25 +189,29 @@ def map_visuals(
 
 
 def _gets_own_page(ws: TableauWorksheet, in_a_tooltip: bool, shown_on: list[str], report: MigrationReport) -> bool:
-    """Whether a worksheet becomes a page of its own: what a Tableau viewer can open as a tab.
+    """Whether a worksheet becomes a page of its own.
 
-    - visible: yes — a viewer can open it, whether or not a dashboard also shows it;
     - shown in another sheet's tooltip: yes, hidden or not (it becomes the tooltip page);
-    - hidden and shown on a dashboard: no — viewers only see it there, so it's only a visual on
-      that dashboard's page;
+    - shown on a dashboard: no, hidden or not — it's a visual on that dashboard's page. A sheet
+      built for a dashboard is a part of it, and authors often leave such sheets unhidden
+      (account_management: all 44 sheets of its one dashboard visible, 45 pages); a page of its
+      own repeats the dashboard's visual (owner's decision, 2026-12-02);
+    - on no dashboard and visible: yes, a view of its own;
     - hidden and on no dashboard (only in a story, which isn't migrated): yes, with a warning,
       so nothing is lost.
     """
 
-    if not ws.hidden or in_a_tooltip:
+    if in_a_tooltip:
         return True
     if shown_on:
         report.add(
             IssueSeverity.INFO, "visual", ws.name,
-            "Hidden in Tableau: no page of its own; it's a visual on "
+            f"{'Hidden in Tableau' if ws.hidden else 'Part of a dashboard'}: no page of its own; it's a visual on "
             + ", ".join(f"'{d}'" for d in shown_on) + ".",
         )
         return False
+    if not ws.hidden:
+        return True
     report.add(
         IssueSeverity.WARNING, "visual", ws.name,
         "Hidden in Tableau but shown on no dashboard (stories aren't migrated); "

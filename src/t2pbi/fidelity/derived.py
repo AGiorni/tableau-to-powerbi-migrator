@@ -9,8 +9,8 @@ refinement agent what's missing. It states **coverage**, never the mapper's choi
 - the title Tableau displays (static part); whether the sheet is a viz-in-tooltip, and then which
   sheets' tooltips show it (their visuals must link to it); its sort;
 - for dashboards, the sheets they show and the slicers for their filter cards;
-- where the sheet is seen: a sheet hidden in Tableau and shown on a dashboard has no tab of its
-  own, so it's expected only as a visual on that dashboard's page, not as a page.
+- where the sheet is seen: a sheet shown on a dashboard, hidden in Tableau or not, is a part of
+  that dashboard, so it's expected only as a visual on the dashboard's page, not as a page.
 
 It never states a visual type or which role a field belongs in: those are the mapper's decisions,
 and copying its rules here would only reproduce its blind spots. How close this gets to a
@@ -49,10 +49,11 @@ def derive_expectations(workbook: TableauWorkbook, workbook_file: str) -> Workbo
     sheets = []
     for ws in workbook.worksheets:
         sheet = _worksheet(ws, calcs, names, ws.name in tooltip_sheets, parameters)
-        # What Tableau viewers see: a hidden sheet only inside a dashboard (the first one showing
-        # it). A tooltip sheet keeps its page, as the tooltip.
+        # A sheet on a dashboard is seen there (the first one showing it), hidden or not: authors
+        # often leave a dashboard's sheets unhidden (account_management: all 44). A tooltip sheet
+        # keeps its page, as the tooltip.
         shown_on = [d.name for d in workbook.dashboards if ws.name in d.worksheet_names]
-        if ws.hidden and shown_on and sheet.kind != "tooltip":
+        if shown_on and sheet.kind != "tooltip":
             sheet.page = shown_on[0]
         if sheet.kind == "tooltip":
             sheet.tooltip_hosts = [w.name for w in workbook.worksheets if ws.name in w.tooltip_sheets]
