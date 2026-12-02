@@ -723,6 +723,10 @@ def _categorical_filter(ref: TableauFieldRef, root: etree._Element) -> TableauFi
     children = root.findall("./groupfilter")
     if function == "member":
         return TableauFilter(field=ref, kind="include", members=[_member(root.get("member"))])
+    if function == "range" and root.get("from") is not None and root.get("to") is not None:
+        # A run of members ticked in a row: from .. to in the field's order, both kept (sales_forecast
+        # stages "Decide" .. "Select", superstore_analysis years 2013 .. 2016). A null is outside.
+        return TableauFilter(field=ref, kind="between", members=[root.get("from"), root.get("to")])
     if function == "union" and children and all(c.get("function") == "member" for c in children):
         return TableauFilter(field=ref, kind="include", members=[_member(c.get("member")) for c in children])
     if (function == "except" and len(children) >= 2 and children[0].get("function") == "level-members"

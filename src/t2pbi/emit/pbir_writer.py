@@ -84,6 +84,10 @@ def build_visual_json(visual: PBIVisual) -> dict:
     }
 
 
+# QueryComparisonKind of each bound: 2 = GreaterThanOrEqual, 3 = LessThan, 4 = LessThanOrEqual.
+_BOUNDS = {"range": (2, 3), "between": (2, 4)}
+
+
 def filter_json(flt: PBIFilter, index: int = 0) -> dict:
     """A visual-level filter as Power BI Desktop writes it: a Categorical filter (``In``, or
     ``Not In`` to leave members out), or a TopN filter keeping the members a subquery ranks first.
@@ -104,10 +108,9 @@ def filter_json(flt: PBIFilter, index: int = 0) -> dict:
         return {"Column": inner}
 
     column = ref(flt.field)
-    if flt.kind == "range":
-        # QueryComparisonKind: 2 = GreaterThanOrEqual, 3 = LessThan.
+    if flt.kind in _BOUNDS:
         low, high = ({"Comparison": {"ComparisonKind": kind, "Left": column, "Right": {"Literal": {"Value": v}}}}
-                     for kind, v in zip((2, 3), flt.values, strict=True))
+                     for kind, v in zip(_BOUNDS[flt.kind], flt.values, strict=True))
         return {
             "name": new_object_name(),
             "field": field_expression(flt.field),

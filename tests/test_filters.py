@@ -220,6 +220,21 @@ def test_ranks_that_are_not_one_to_n_are_not_a_top_n(tmp_path):
         assert any("Filters not migrated" in i.message for i in report.issues)
 
 
+def test_a_run_of_members_is_a_between_filter(tmp_path):
+    # sales_pipeline Primary Competitor: "Big Box Corp." .. "iFan Distributors Inc." (the null left out).
+    run = ("<filter class='categorical' column='[ds].[none:Region:nk]'>"
+           "<groupfilter from='&quot;Central&quot;' function='range' level='[none:Region:nk]' to='&quot;West&quot;' "
+           "user:ui-enumeration='inclusive' /></filter>")
+    workbook = _workbook(tmp_path, run)
+    assert [(f.kind, f.members) for f in workbook.worksheets[0].filters] == [("between", ['"Central"', '"West"'])]
+
+    (flt,) = build_visual_json(map_visuals(workbook, _model(), MigrationReport())[0].visuals[0])["filterConfig"]["filters"]
+    both = flt["filter"]["Where"][0]["Condition"]["And"]
+    assert flt["type"] == "Advanced"
+    assert [(c["Comparison"]["ComparisonKind"], c["Comparison"]["Right"]["Literal"]["Value"])
+            for c in (both["Left"], both["Right"])] == [(2, "'Central'"), (4, "'West'")]
+
+
 def test_filter_literals_follow_the_column_type():
     assert _filter_literal('"East"', PBIDataType.STRING) == "'East'"
     assert _filter_literal("3", PBIDataType.INT64) == "3L"

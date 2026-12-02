@@ -146,10 +146,11 @@ class PBIFieldRef(BaseModel):
 class PBIFilter(BaseModel):
     """A visual-level filter. ``values`` are PBIR literal texts (``'East'``, ``3L``, ``true``,
     ``null``) for an include/exclude list; ``count`` and ``order_by`` rank a Top N filter; a
-    ``range`` keeps values from ``values[0]`` (included) to ``values[1]`` (left out)."""
+    ``range`` keeps values from ``values[0]`` (included) to ``values[1]`` (left out), a ``between``
+    from ``values[0]`` to ``values[1]``, both included."""
 
     field: PBIFieldRef
-    kind: Literal["include", "exclude", "top", "bottom", "range"]
+    kind: Literal["include", "exclude", "top", "bottom", "range", "between"]
     values: list[str] = Field(default_factory=list)
     count: int | None = None
     order_by: PBIFieldRef | None = None
