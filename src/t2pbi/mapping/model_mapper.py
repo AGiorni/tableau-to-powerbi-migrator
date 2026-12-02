@@ -574,12 +574,15 @@ def _map_row_level_calculations(
         numeric = data_type in (PBIDataType.INT64, PBIDataType.DOUBLE, PBIDataType.DECIMAL)
         summarize = (_AGGREGATION_MAP.get(calc.aggregation or "", SummarizeBy.SUM)
                      if calc.role is TableauRole.MEASURE and numeric else SummarizeBy.NONE)
+        constant = constant_dax(calc.formula)
         table.columns.append(PBIColumn(
             name=calc.display_name, data_type=data_type, source_column="", summarize_by=summarize,
-            expression=UNTRANSLATED_DAX, description=f"TODO: translate from Tableau calc: {calc.formula}",
+            expression=constant or UNTRANSLATED_DAX,
+            description=None if constant else f"TODO: translate from Tableau calc: {calc.formula}",
             format_string=_number_format(calc),
         ))
-        pending[f"{table.name}::{calc.display_name}"] = calc
+        if constant is None:
+            pending[f"{table.name}::{calc.display_name}"] = calc
 
 
 _SET_RANKING = re.compile(r"^\s*(SUM|AVG|MIN|MAX|COUNT)\s*\(\s*\[([^\]]+)\]\s*\)\s*$", re.IGNORECASE)
@@ -721,6 +724,8 @@ def _map_calculated_field(
     calc: TableauCalculatedField,
     pending: dict[str, TableauCalculatedField],
 ) -> PBIMeasure:
+    if (constant := constant_dax(calc.formula)) is not None:
+        return PBIMeasure(name=calc.display_name, expression=constant, format_string=_number_format(calc))
     measure = PBIMeasure(
         name=calc.display_name,
         expression=UNTRANSLATED_DAX,
@@ -729,6 +734,21 @@ def _map_calculated_field(
     )
     pending[f"{table_name}::{calc.display_name}"] = calc
     return measure
+
+
+# A constant: 0, -1.5, or MIN/MAX/AVG/ATTR of one (MIN(1), AVG(0)), the layout tricks Tableau
+# authors type on a shelf to space out marks. Not SUM(1): it counts rows.
+_CONSTANT = re.compile(r"^\s*(?:(?:MIN|MAX|AVG|ATTR)\s*\(\s*(-?\d+(?:\.\d+)?)\s*\)|(-?\d+(?:\.\d+)?))\s*$",
+                       re.IGNORECASE)
+
+
+def constant_dax(formula: str | None) -> str | None:
+    """A formula that is a number, or an aggregate of one other than SUM, as that number: the
+    input answers it, so no translation is asked for (the model once answered AVG(0) with
+    "0娱乐主管", which fails every visual that uses it)."""
+
+    m = _CONSTANT.match(formula or "")
+    return None if m is None else m.group(1) or m.group(2)
 
 
 def _build_partition(
