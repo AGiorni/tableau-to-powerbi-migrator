@@ -175,6 +175,15 @@ class PBIParagraph(BaseModel):
     align: str | None = Field(default=None, description="'left', 'center' or 'right'.")
 
 
+class PBIDataColor(BaseModel):
+    """A colour a chart draws its data in: the data points where ``field`` (a column) equals
+    ``value`` (a PBIR literal), or with no value the series of ``field`` (a measure)."""
+
+    field: PBIFieldRef
+    value: str | None = None
+    color: str = Field(description="'#rrggbb'.")
+
+
 class PBIVisual(BaseModel):
     """A single report visual."""
 
@@ -217,6 +226,14 @@ class PBIVisual(BaseModel):
     card_label: str | None = Field(default=None, description="A card's label in place of its measure's name.")
     card_reference: PBIFieldRef | None = Field(
         default=None, description="A measure a card shows as a reference label under its callout."
+    )
+    data_colors: list[PBIDataColor] = Field(
+        default_factory=list, description="Tableau's palette colours for the series or categories drawn."
+    )
+    color_measure: PBIFieldRef | None = Field(
+        default=None,
+        description="A measure returning each data point's colour ('#rrggbb'): Tableau's colour by a "
+        "calculation the chart doesn't draw (the top bar highlighted).",
     )
 
 

@@ -44,7 +44,7 @@ from t2pbi.ir.tableau_ir import (
     counted_table,
     strip_brackets,
 )
-from t2pbi.mapping import date_levels, kpi_labels, quick_calcs
+from t2pbi.mapping import data_colors, date_levels, kpi_labels, quick_calcs
 from t2pbi.mapping.model_mapper import row_count_measure_name
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_catalog import VISUAL_CATALOG, enforce_wells
@@ -184,6 +184,10 @@ def map_visuals(
         visual = _to_visual(decision, wells, ws.title or ws.name, sort_field, descending)
         visual.source_sheet = ws.name
         visual.filters = _map_filters(ws, column_table, measure_table, display_names, column_types, report, formulas)
+        visual.data_colors, visual.color_measure = data_colors.visual_colours(
+            ws, visual, lambda ref: _resolve_field(ref, column_table, measure_table, display_names),
+            measure_table, column_types,
+        )
         by_worksheet[ws.name] = visual
         if _gets_own_page(ws, ws.name in tooltip_sheets, dashboards_of.get(ws.name, []), report):
             if ws.name in tooltip_sheets:

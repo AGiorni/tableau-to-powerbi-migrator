@@ -39,7 +39,7 @@ from t2pbi.ir.tableau_ir import (
     counted_table,
     strip_brackets,
 )
-from t2pbi.mapping import date_levels, kpi_labels
+from t2pbi.mapping import data_colors, date_levels, kpi_labels
 from t2pbi.mapping.number_formats import power_bi_format
 from t2pbi.mapping.powerquery import build_m_source, csv_file_source
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
@@ -121,6 +121,7 @@ def map_model(
     _add_date_level_columns(workbook, model, report)
     _add_quick_calc_measures(workbook, model, report)
     kpi_labels.add_label_measures(workbook, model)
+    data_colors.add_colour_measures(workbook, model)
     return MappingResult(model=model, pending_expressions=pending)
 
 

@@ -209,6 +209,11 @@ class TableauEncoding(BaseModel):
 
     kind: str = Field(description="Encoding type: color/size/text/label/tooltip/detail/...")
     field: TableauFieldRef
+    palette: dict[str, str] = Field(
+        default_factory=dict,
+        description="A colour encoding's colour per value, as Tableau's palette map assigns it: the value "
+        "as Tableau writes it (\"East\", true, 3) -> '#rrggbb'. Empty when Tableau picks the colours.",
+    )
 
 
 class TableCalcAddressing(BaseModel):
@@ -277,6 +282,10 @@ class TableauWorksheet(BaseModel):
     encodings: list[TableauEncoding] = Field(default_factory=list)
     # Measures listed by a Measure Names filter (a Measure Names/Measure Values table).
     measure_names: list[TableauFieldRef] = Field(default_factory=list)
+    measure_colors: list[tuple[TableauFieldRef, str]] = Field(
+        default_factory=list,
+        description="Coloured by Measure Names: each measure's colour from the palette, (measure, '#rrggbb').",
+    )
     measure_values_on: list[str] = Field(
         default_factory=list,
         description="The shelves ('rows'/'cols') that hold Measure Values as an axis.",

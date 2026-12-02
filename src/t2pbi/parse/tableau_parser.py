@@ -65,7 +65,8 @@ def parse_workbook(loaded: LoadedWorkbook) -> TableauWorkbook:
 
     hidden = _hidden_sheets(root)
     shown = _parameter_texts(root)
-    worksheets = [_parse_worksheet(ws, shown) for ws in root.findall("./worksheets/worksheet")]
+    palettes = _datasource_palettes(root)
+    worksheets = [_parse_worksheet(ws, shown, palettes) for ws in root.findall("./worksheets/worksheet")]
     shared = _shared_view_filters(root)
     for ws in worksheets:
         ws.hidden = ws.name in hidden
@@ -704,7 +705,11 @@ def _run_texts(runs: list[etree._Element], shown: dict[str, str]) -> list[str]:
 _PARAMETER_INSERT = re.compile(rf"<\[{_PARAMETERS_DATASOURCE}\]\.\[[^<>]*\]>")
 
 
-def _parse_worksheet(ws_el: etree._Element, shown: dict[str, str] | None = None) -> TableauWorksheet:
+def _parse_worksheet(
+    ws_el: etree._Element,
+    shown: dict[str, str] | None = None,
+    palettes: dict[str, dict[str, str]] | None = None,
+) -> TableauWorksheet:
     ds_names = [
         ds.get("name")
         for ds in ws_el.findall("./table/view/datasources/datasource")
@@ -718,11 +723,24 @@ def _parse_worksheet(ws_el: etree._Element, shown: dict[str, str] | None = None)
     cols = _parse_shelf(cols_text)
     # Measure Values on a shelf ("[ds].[Multiple Values]"): its own axis, not a field ref.
     measure_values_on = [s for s, text in (("rows", rows_text), ("cols", cols_text)) if "[Multiple Values]" in text]
+    # A palette set on the sheet itself, else the datasource's for the field.
+    palettes = {**(palettes or {}), **{
+        enc.get("field") or "": colours
+        for enc in ws_el.iterfind("./table/style/style-rule[@element='mark']/encoding[@attr='color']")
+        if (colours := _palette_colours(enc))
+    }}
     encodings = [
-        TableauEncoding(kind=etree.QName(enc).localname, field=ref)
+        TableauEncoding(kind=kind, field=ref, palette=palettes.get(enc.get("column") or "", {}) if kind == "color" else {})
         for enc in ws_el.findall(".//encodings/*")
-        if (ref := _parse_field_ref(enc.get("column"))) is not None
+        if (ref := _parse_field_ref(enc.get("column"))) is not None and (kind := etree.QName(enc).localname)
     ]
+    # Coloured by Measure Names: the palette's values are the measures themselves ("[ds].[sum:X:qk]").
+    measure_colors = next((
+        [(ref, colour) for value, colour in palettes[column].items()
+         if (ref := _parse_field_ref(value.strip('"'))) is not None]
+        for enc in ws_el.iterfind(".//encodings/color")
+        if (column := enc.get("column") or "").endswith("[:Measure Names]") and column in palettes
+    ), [])
 
     name = ws_el.get("name") or ""
     title, title_fields = _parse_title(ws_el, name, shown or {})
@@ -735,6 +753,7 @@ def _parse_worksheet(ws_el: etree._Element, shown: dict[str, str] | None = None)
         encodings=encodings,
         measure_names=_parse_measure_names(ws_el),
         measure_values_on=measure_values_on,
+        measure_colors=measure_colors,
         table_calcs=_parse_table_calcs(ws_el),
         dual_axes=_parse_dual_axes(ws_el),
         axis_marks=_parse_axis_marks(ws_el),
@@ -748,6 +767,30 @@ def _parse_worksheet(ws_el: etree._Element, shown: dict[str, str] | None = None)
         sorts=_parse_sorts(ws_el),
         filters=_parse_filters(ws_el),
     )
+
+
+def _palette_colours(enc_el: etree._Element) -> dict[str, str]:
+    """A colour encoding's palette map: ``<map to='#78bd38'><bucket>"Above SLA"</bucket></map>``
+    -> {'"Above SLA"': '#78bd38'}. A continuous (interpolated) colour has no buckets: {}."""
+
+    return {
+        bucket.text: colour
+        for m in enc_el.iterfind("./map") if (colour := m.get("to"))
+        for bucket in m.iterfind("./bucket") if bucket.text
+    }
+
+
+def _datasource_palettes(root: etree._Element) -> dict[str, dict[str, str]]:
+    """The palette maps a datasource keeps for its fields (every sheet colouring by the field uses
+    them), by column as an encoding names it: ``[ds].[none:Sentiment:nk]``."""
+
+    palettes: dict[str, dict[str, str]] = {}
+    for ds_el in root.iterfind("./datasources/datasource"):
+        for enc in ds_el.iterfind("./style/style-rule[@element='mark']/encoding[@attr='color']"):
+            field = enc.get("field") or ""
+            if "\n" not in field and (colours := _palette_colours(enc)):
+                palettes[f"[{ds_el.get('name') or ''}].{field}"] = colours
+    return palettes
 
 
 def _parse_dual_axes(ws_el: etree._Element) -> dict[str, list[str]]:

@@ -201,6 +201,8 @@ def _visual_body(visual: PBIVisual, query: dict | None) -> dict:
         objects["lineStyles"] = [{"properties": {"lineChartType": string_literal("linear")}}]
     if visual.visual_type == "cardVisual" and (visual.card_label or visual.card_reference):
         objects |= kpi_card_objects(visual)
+    if visual.data_colors or visual.color_measure:
+        objects["dataPoint"] = data_point_colours(visual)
     if objects:
         body["objects"] = objects
     return body
@@ -272,6 +274,34 @@ def data_bars_object(visual: PBIVisual) -> list[dict]:
         bars = {key: {"solid": {"color": literal(f"'{colour}'")}} for key, colour in _BAR_COLOURS.items()}
         bars |= {"reverseDirection": literal("false"), "hideText": literal("false")}
         entries.append({"properties": {"dataBars": bars}, "selector": {"metadata": _refs(field)[0]}})
+    return entries
+
+
+def data_point_colours(visual: PBIVisual) -> list[dict]:
+    """The ``dataPoint`` fills drawing the chart in Tableau's palette colours.
+
+    - a value's colour: selected by a scope identity, the coloured column equal to the value;
+    - a measure series' colour: selected by the series' queryRef;
+    - the colour measure: "conditional formatting by field value", a fill read from the measure for
+      every data point (a data wildcard selector, instances only)."""
+
+    entries = []
+    for colour in visual.data_colors:
+        fill = {"fill": {"solid": {"color": string_literal(colour.color)}}}
+        if colour.value is None:
+            selector: dict = {"metadata": _refs(colour.field)[0]}
+        else:
+            selector = {"data": [{"scopeId": {"Comparison": {
+                "ComparisonKind": 0,
+                "Left": field_expression(colour.field),
+                "Right": {"Literal": {"Value": colour.value}},
+            }}}]}
+        entries.append({"properties": fill, "selector": selector})
+    if visual.color_measure is not None:
+        entries.append({
+            "properties": {"fill": {"solid": {"color": {"expr": field_expression(visual.color_measure)}}}},
+            "selector": {"data": [{"dataViewWildcard": {"matchingOption": 1}}]},
+        })
     return entries
 
 
