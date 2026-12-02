@@ -18,7 +18,8 @@ _FOLD = (
 )
 
 
-def _sheet(tmp_path, rows: str, cols: str, mark: str = "Automatic", style: str = "", encodings: str = ""):
+def _sheet(tmp_path, rows: str, cols: str, mark: str = "Automatic", style: str = "", encodings: str = "",
+           panes: str = ""):
     twb = tmp_path / "x.twb"
     twb.write_text(
         "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource caption='Deals' name='d'>"
@@ -39,7 +40,7 @@ def _sheet(tmp_path, rows: str, cols: str, mark: str = "Automatic", style: str =
         "<calculation class='tableau' formula='{ FIXED [Stage] : SUM([Amount]) }' /></column>"
         "</datasource></datasources><worksheets><worksheet name='S'><table>"
         f"<view><datasources><datasource name='d' /></datasources></view>{style}"
-        f"<panes><pane><mark class='{mark}' /><encodings>{encodings}</encodings></pane></panes>"
+        f"<panes><pane><mark class='{mark}' /><encodings>{encodings}</encodings></pane>{panes}</panes>"
         f"<rows>{rows}</rows><cols>{cols}</cols></table></worksheet></worksheets></workbook>",
         encoding="utf-8",
     )
@@ -89,6 +90,29 @@ def test_a_pie_on_a_dual_axis_of_constants_is_a_donut(tmp_path, cols, style, vis
 
     assert visual.visual_type == visual_type
     assert _bound(visual) == {"Category": ["Stage"], "Y": ["Amount"]}
+
+
+@pytest.mark.parametrize(("profit_mark", "amount_mark", "visual_type"), [
+    ("Bar", "Automatic", "lineClusteredColumnComboChart"),  # Automatic along a continuous date: a line
+    ("Line", "Bar", "lineClusteredColumnComboChart"),
+    ("Bar", "Bar", None),  # two bar panes: no combo
+])
+def test_bars_and_a_line_on_a_dual_axis_are_a_combo_chart(tmp_path, profit_mark, amount_mark, visual_type):
+    # superstore_analysis "Analysis Sales Trend": Profit bars and a Sales line by month, each on its
+    # own axis; drawn as two lines on one axis.
+    pane = "<pane id='{i}' y-axis-name='[d].[sum:{field}:qk]'><mark class='{mark}' /></pane>"
+    _, visual = _sheet(
+        tmp_path, "([d].[sum:Profit:qk] + [d].[sum:Amount:qk])", "[d].[tmn:Day:qk]",
+        style=_FOLD.format(field="sum:Amount:qk").replace("scope='cols'", "scope='rows'"),
+        panes=pane.format(i=1, field="Profit", mark=profit_mark) + pane.format(i=2, field="Amount", mark=amount_mark),
+    )
+
+    if visual_type is None:
+        assert visual.visual_type != "lineClusteredColumnComboChart"
+    else:
+        assert visual.visual_type == visual_type
+        bars, line = ("Profit", "Amount") if profit_mark == "Bar" else ("Amount", "Profit")
+        assert _bound(visual)["Y"] == [bars] and _bound(visual)["Y2"] == [line]
 
 
 @pytest.mark.parametrize("mark", ["Circle", "Shape"])

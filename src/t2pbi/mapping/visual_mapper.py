@@ -597,6 +597,21 @@ def _map_worksheet(
     if waterfall is not None:
         return waterfall
 
+    # Bars and a line on a dual axis (superstore_analysis: Profit bars, Sales line on its own
+    # axis): Power BI's line and clustered column chart, the line on the secondary axis. It has
+    # no horizontal form, so only a pair on Rows.
+    combo = _bar_line_pair(ws, formulas or {}, date_fields)
+    if combo is not None and col_dims:
+        bars, line = (resolve_one(r) for r in combo)
+        if bars is not None and line is not None and bars != line:
+            return MappingDecision(
+                visual_type="lineClusteredColumnComboChart",
+                wells={role: fields for role, fields in {
+                    "Category": col_dims, "Y": [bars], "Y2": [line], "Series": color_dims[:1],
+                    "Tooltips": _dedup([f for f in tooltip_measures if f not in (bars, line)])}.items() if fields},
+                rationale="Bars and a line on a dual axis -> line and clustered column chart.",
+            )
+
     # A Measure Names/Measure Values sheet, a text/square mark, or a sheet with no axis -> table.
     # Tableau draws an axis only for a continuous field; with every Rows/Columns field discrete
     # (dimensions, a discrete measure or Index() as a header) the view is a grid of headers.
@@ -797,6 +812,31 @@ def _tracks(ws: TableauWorksheet, formulas: dict[str, str]) -> list[TableauField
             if len(constant) == 1 and pair[0].field != pair[1].field:
                 found.extend(constant)
     return found
+
+
+def _bar_line_pair(
+    ws: TableauWorksheet, formulas: dict[str, str], date_fields: frozenset[str],
+) -> tuple[TableauFieldRef, TableauFieldRef] | None:
+    """Two measures on a dual axis on Rows, one pane drawing bars and the other a line (an
+    Automatic pane along a continuous date draws a line): (bars, line). A constant track is no
+    pair (see :func:`_tracks`)."""
+
+    def mark(ref: TableauFieldRef) -> str:
+        drawn = ws.axis_marks.get(ref.raw, "")
+        return ("Line" if _continuous_date(ws, date_fields) else "Bar") if drawn == "Automatic" else drawn
+
+    folded = ws.dual_axes.get("rows", [])
+    for i, ref in enumerate(ws.rows):
+        if i == 0 or ref.raw not in folded:
+            continue
+        pair = [ws.rows[i - 1], ref]
+        if (any(r.role is not TableauRole.MEASURE or _constant_over_view(r, formulas) for r in pair)
+                or pair[0].field == pair[1].field):
+            continue
+        marks = [mark(r) for r in pair]
+        if sorted(marks) == ["Bar", "Line"]:
+            return pair[marks.index("Bar")], pair[marks.index("Line")]
+    return None
 
 
 def _constant_over_view(ref: TableauFieldRef, formulas: dict[str, str]) -> bool:

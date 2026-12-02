@@ -737,6 +737,7 @@ def _parse_worksheet(ws_el: etree._Element, shown: dict[str, str] | None = None)
         measure_values_on=measure_values_on,
         table_calcs=_parse_table_calcs(ws_el),
         dual_axes=_parse_dual_axes(ws_el),
+        axis_marks=_parse_axis_marks(ws_el),
         is_map=_is_map_worksheet(ws_el),
         size_bar=next((ref for enc in ws_el.iterfind(".//style-rule[@element='mark']/encoding[@attr='size-bar']")
                        if (ref := _parse_field_ref(enc.get("field"))) is not None), None),
@@ -757,6 +758,18 @@ def _parse_dual_axes(ws_el: etree._Element) -> dict[str, list[str]]:
         if enc.get("fold") == "true" and (ref := _parse_field_ref(enc.get("field"))) is not None:
             folded.setdefault(enc.get("scope") or "", []).append(ref.raw)
     return folded
+
+
+def _parse_axis_marks(ws_el: etree._Element) -> dict[str, str]:
+    """Each measure pane's mark: ``<pane y-axis-name='[ds].[sum:Profit:qk]'><mark class='Bar'/>``."""
+
+    marks: dict[str, str] = {}
+    for pane in ws_el.iterfind("./table/panes/pane"):
+        mark = pane.find("./mark")
+        axis = _parse_field_ref(pane.get("y-axis-name") or pane.get("x-axis-name"))
+        if mark is not None and axis is not None and mark.get("class"):
+            marks.setdefault(axis.raw, mark.get("class") or "")
+    return marks
 
 
 def _parse_filters(ws_el: etree._Element) -> list[TableauFilter]:

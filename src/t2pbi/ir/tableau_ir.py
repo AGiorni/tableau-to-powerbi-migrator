@@ -289,6 +289,11 @@ class TableauWorksheet(BaseModel):
         description="Per shelf ('rows'/'cols'), the measures drawn on a dual axis with the one "
         "before them (Tableau folds their axes), as column-instance names (TableauFieldRef.raw).",
     )
+    axis_marks: dict[str, str] = Field(
+        default_factory=dict,
+        description="The mark each measure's own pane draws, by its column-instance name "
+        "(TableauFieldRef.raw): a dual axis can pair bars with a line.",
+    )
     is_map: bool = Field(default=False, description="Geographic worksheet (map source/geometry).")
     size_bar: TableauFieldRef | None = Field(
         default=None,
