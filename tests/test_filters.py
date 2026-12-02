@@ -97,6 +97,37 @@ def test_filters_become_visual_level_filters(tmp_path):
     assert not [i for i in report.issues if "Filters not migrated" in i.message]
 
 
+def test_a_filter_on_every_sheet_of_a_datasource_filters_each_sheet(tmp_path):
+    # account_management: one parent account, filtered in <shared-views> for every datasource
+    # ("all using related data sources"): each targets its own datasource's field. Sheets showed
+    # every account's totals.
+    twb = tmp_path / "x.twb"
+    sheet = ("<worksheet name='{name}'><table><view><datasources><datasource name='{ds}' /></datasources>{own}"
+             "</view><panes><pane><mark class='Bar' /></pane></panes>"
+             "<rows>[{ds}].[none:Region:nk]</rows><cols>[{ds}].[sum:Sales:qk]</cols></table></worksheet>")
+    own = ("<filter class='categorical' column='[b].[none:Account:nk]'><groupfilter function='member' "
+           "level='[none:Account:nk]' member='&quot;Acme&quot;' /></filter>")
+    shared = ("<shared-view name='{ds}'><filter class='categorical' column='[a].[none:Account:nk]' context='true'>"
+              "<groupfilter function='member' level='[none:Account:nk]' member='&quot;Top 4&quot;' />{target}"
+              "</filter></shared-view>")
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?>"
+        "<workbook xmlns:user='http://www.tableausoftware.com/xml/user'><worksheets>"
+        + sheet.format(name="A", ds="a", own="") + sheet.format(name="B", ds="b", own=own)
+        + sheet.format(name="C", ds="c", own="")
+        + "</worksheets><shared-views>"
+        + shared.format(ds="a", target="")
+        + shared.format(ds="b", target="<target field='[b].[none:Account:nk]' />")
+        + "</shared-views></workbook>",
+        encoding="utf-8",
+    )
+    a, b, c = parse_workbook(load_workbook(twb)).worksheets
+
+    assert [(f.field.datasource, f.field.field, f.members) for f in a.filters] == [("a", "Account", ['"Top 4"'])]
+    assert [f.members for f in b.filters] == [['"Acme"']]  # the sheet's own filter on the field wins
+    assert c.filters == []  # a datasource with no shared filter
+
+
 def test_a_null_member_is_kept(tmp_path):
     # account_management, sales_summary: Tableau writes a null member as %null%.
     nulls = _INCLUDE.replace("&quot;East&quot;", "%null%")

@@ -66,8 +66,12 @@ def parse_workbook(loaded: LoadedWorkbook) -> TableauWorkbook:
     hidden = _hidden_sheets(root)
     shown = _parameter_texts(root)
     worksheets = [_parse_worksheet(ws, shown) for ws in root.findall("./worksheets/worksheet")]
+    shared = _shared_view_filters(root)
     for ws in worksheets:
         ws.hidden = ws.name in hidden
+        for flt in (f for ds in ws.datasource_names for f in shared.get(ds, [])):
+            if not any(own.field.field == flt.field.field for own in ws.filters):
+                ws.filters.append(flt)
     dashboards = [_parse_dashboard(db, shown) for db in root.findall("./dashboards/dashboard")]
 
     return TableauWorkbook(
@@ -779,6 +783,30 @@ def _parse_filters(ws_el: etree._Element) -> list[TableauFilter]:
         if parsed is not None:
             filters.append(parsed)
     return filters
+
+
+def _shared_view_filters(root: etree._Element) -> dict[str, list[TableauFilter]]:
+    """Filters applied to every sheet using a datasource, by datasource (``<shared-views>``).
+
+    A filter set to "all using this data source" or "all using related data sources" lives there,
+    not in the sheets (account_management: every datasource filtered to one parent account, the
+    profile the dashboard shows). Across datasources, ``<target field=...>`` names the filtered
+    field in the shared view's own datasource."""
+
+    shared: dict[str, list[TableauFilter]] = {}
+    for view in root.iterfind("./shared-views/shared-view"):
+        for flt in view.iterfind("./filter"):
+            group = flt.find("./groupfilter")
+            if flt.get("class") != "categorical" or group is None:
+                continue
+            if any(g.get(f"{{{_USER_NS}}}ui-action-filter") for g in flt.iter("groupfilter")):
+                continue
+            target = flt.find("./target")
+            ref = _parse_field_ref(target.get("field") if target is not None else flt.get("column"))
+            parsed = _categorical_filter(ref, group) if ref is not None else None
+            if parsed is not None:
+                shared.setdefault(view.get("name") or "", []).append(parsed)
+    return shared
 
 
 def _categorical_filter(ref: TableauFieldRef, root: etree._Element) -> TableauFilter | None:
