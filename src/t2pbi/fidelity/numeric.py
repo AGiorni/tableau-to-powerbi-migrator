@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 
 from t2pbi.fidelity.expectations import FieldSpec, Reference, SheetExpectation, WorkbookExpectations
 from t2pbi.fidelity.project import Project
-from t2pbi.fidelity.structural import CheckResult, describe, matches
+from t2pbi.fidelity.structural import CheckResult, _sheet_visual, describe, matches
 
 # QueryAggregateFunction code -> DAX aggregation (5 is CountNonNull, Tableau's CNT).
 DAX_AGGREGATIONS = {0: "SUM", 1: "AVERAGE", 2: "DISTINCTCOUNT", 3: "MIN", 4: "MAX", 5: "COUNTA", 6: "MEDIAN"}
@@ -65,7 +65,11 @@ async def score_numeric(expected: WorkbookExpectations, project: Project, query:
 
 async def _sheet_values(sheet: SheetExpectation, project: Project, query: Query):
     page = project.page(sheet.page_name)
-    visual = next((v for v in page.visuals if not v.visual_type.endswith("licer")), None) if page else None
+    # On a dashboard's page, the visual made from this sheet; on its own page, the page's visual.
+    if sheet.page_name != sheet.name:
+        visual = _sheet_visual(sheet, page)
+    else:
+        visual = next((v for v in page.visuals if not v.visual_type.endswith("licer")), None) if page else None
     bound = [f for fields in visual.roles.values() for f in fields] if visual else []
 
     plans: list[tuple[FieldSpec, str | None, str]] = []

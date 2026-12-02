@@ -73,6 +73,14 @@ class ColumnOrigin(BaseModel):
     source_column: str = Field(description="Physical column name, e.g. 'Sales'.")
 
 
+class TableauBin(BaseModel):
+    """One group of a grouped column: its label and the members it gathers, as Tableau writes
+    them (``"East"``, ``18``); None is Tableau's Null."""
+
+    label: str | None
+    members: list[str | None] = Field(default_factory=list)
+
+
 class TableauColumn(BaseModel):
     """A physical or logical column exposed by a datasource."""
 
@@ -84,6 +92,12 @@ class TableauColumn(BaseModel):
         default=None, description="Default aggregation, e.g. 'Sum', 'Count', 'Year'."
     )
     hidden: bool = False
+    default_format: str | None = Field(
+        default=None, description="Tableau's number format for the field, e.g. 'c\"$\"#,##0;(\"$\"#,##0)'."
+    )
+    # A group (Tableau's "categorical-bin"): members of ``group_of`` gathered under labels.
+    group_of: str | None = Field(default=None, description="Internal name of the grouped column.")
+    bins: list[TableauBin] = Field(default_factory=list)
 
     @property
     def display_name(self) -> str:
@@ -99,8 +113,14 @@ class TableauCalculatedField(BaseModel):
     datatype: TableauDataType = TableauDataType.UNKNOWN
     role: TableauRole = TableauRole.MEASURE
     aggregation: str | None = None
+    default_format: str | None = Field(default=None, description="Tableau's number format for the field.")
     is_lod: bool = Field(
         default=False, description="True if the formula contains an LOD expression ({FIXED/INCLUDE/EXCLUDE})."
+    )
+    row_level: bool = Field(
+        default=False,
+        description="One value per row of the data (no aggregation or table calculation, directly or "
+        "through the calculations it uses; a FIXED LOD counts as row-level). Set by the parser.",
     )
 
     @property
@@ -153,6 +173,7 @@ class TableauDatasource(BaseModel):
         description="Raw logical column name (e.g. '[Sales]') -> physical origin.",
     )
     extract: TableauExtract | None = None
+    sets: list[TableauSet] = Field(default_factory=list)
 
     @property
     def display_name(self) -> str:
@@ -171,6 +192,11 @@ class TableauFieldRef(BaseModel):
     aggregation: str = Field(default="none", description="Tableau agg code: none/sum/avg/cnt/...")
     role: TableauRole = TableauRole.DIMENSION
     raw: str = Field(default="", description="Original column-instance name for debugging.")
+    datasource: str | None = Field(
+        default=None,
+        description="Internal name of the datasource the field belongs to (the ``[ds].`` qualifier); "
+        "two datasources may each have a field of one name.",
+    )
     table_calc: str | None = Field(
         default=None,
         description="A quick table calculation applied on top: pcto (percent of total), pcdf "
@@ -183,6 +209,25 @@ class TableauEncoding(BaseModel):
 
     kind: str = Field(description="Encoding type: color/size/text/label/tooltip/detail/...")
     field: TableauFieldRef
+    palette: dict[str, str] = Field(
+        default_factory=dict,
+        description="A colour encoding's colour per value, as Tableau's palette map assigns it: the value "
+        "as Tableau writes it (\"East\", true, 3) -> '#rrggbb'. Empty when Tableau picks the colours.",
+    )
+
+
+class TableCalcAddressing(BaseModel):
+    """How a sheet computes a table calculation (Tableau's "Compute using"), from the
+    ``<table-calc>`` of its column instance."""
+
+    column: str = Field(description="Internal name of the field the table calculation is (Calculation_1).")
+    ordering: str = Field(
+        default="Rows",
+        description="Tableau ordering-type, the direction of travel: Columns (table down: along the "
+        "Rows dimensions), Rows (table across: along the Columns dimensions), Field (along "
+        "``field``), Pane, Table, ...",
+    )
+    field: TableauFieldRef | None = Field(default=None, description="The field computed along, for Field.")
 
 
 class TableauSort(BaseModel):
@@ -191,6 +236,39 @@ class TableauSort(BaseModel):
     dimension: TableauFieldRef
     direction: Literal["asc", "desc"] = "asc"
     by: TableauFieldRef | None = None
+
+
+class TableauFilter(BaseModel):
+    """A filter on a worksheet's Filters shelf that changes what it shows.
+
+    ``include``/``exclude``: the listed members of ``field`` (``None`` is Tableau's Null).
+    ``top``/``bottom``: the ``count`` members of ``field`` ranked by ``by``, a Tableau aggregate
+    expression such as ``SUM([job_ads])``.
+    ``range``: dates from ``low`` (included) to ``high`` (left out), ISO ``YYYY-MM-DD``.
+    ``between``: the members from ``members[0]`` to ``members[1]`` in the field's order, both kept.
+    """
+
+    field: TableauFieldRef
+    kind: Literal["include", "exclude", "top", "bottom", "range", "between"]
+    members: list[str | None] = Field(default_factory=list)
+    count: int | None = None
+    by: str | None = None
+    low: str | None = None
+    high: str | None = None
+
+
+class TableauSet(BaseModel):
+    """A set: a named subset of one field's members, which formulas test (``IF [State Set]``)
+    and shelves split by (in / out). ``rule`` says which members are in, as a filter would; an
+    empty ``include`` is a set filled by a dashboard's set action, saved empty."""
+
+    name: str
+    caption: str | None = None
+    rule: TableauFilter
+
+    @property
+    def display_name(self) -> str:
+        return self.caption or strip_brackets(self.name)
 
 
 class TableauWorksheet(BaseModel):
@@ -204,7 +282,38 @@ class TableauWorksheet(BaseModel):
     encodings: list[TableauEncoding] = Field(default_factory=list)
     # Measures listed by a Measure Names filter (a Measure Names/Measure Values table).
     measure_names: list[TableauFieldRef] = Field(default_factory=list)
+    measure_colors: list[tuple[TableauFieldRef, str]] = Field(
+        default_factory=list,
+        description="Coloured by Measure Names: each measure's colour from the palette, (measure, '#rrggbb').",
+    )
+    measure_values_on: list[str] = Field(
+        default_factory=list,
+        description="The shelves ('rows'/'cols') that hold Measure Values as an axis.",
+    )
+    table_calcs: list[TableCalcAddressing] = Field(
+        default_factory=list, description="How this sheet computes the table calculations it shows."
+    )
+    dual_axes: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Per shelf ('rows'/'cols'), the measures drawn on a dual axis with the one "
+        "before them (Tableau folds their axes), as column-instance names (TableauFieldRef.raw).",
+    )
+    label: list[list[str | TableauFieldRef]] = Field(
+        default_factory=list,
+        description="The marks' customized label, line by line: static text and the fields it "
+        "inserts (<[ds].[sum:Sales:qk]>). A KPI sheet lays its numbers out this way.",
+    )
+    axis_marks: dict[str, str] = Field(
+        default_factory=dict,
+        description="The mark each measure's own pane draws, by its column-instance name "
+        "(TableauFieldRef.raw): a dual axis can pair bars with a line.",
+    )
     is_map: bool = Field(default=False, description="Geographic worksheet (map source/geometry).")
+    size_bar: TableauFieldRef | None = Field(
+        default=None,
+        description="The measure a mark style sizes each mark's width by (<encoding attr='size-bar'>): "
+        "sales_pipeline's Partner squares, each as wide as its share of the row.",
+    )
     title: str | None = Field(
         default=None,
         description="Static text of a custom title, with <Sheet Name> filled in and field inserts "
@@ -217,6 +326,7 @@ class TableauWorksheet(BaseModel):
         default_factory=list, description="Sheets embedded in this sheet's tooltip (viz in tooltip)."
     )
     sorts: list[TableauSort] = Field(default_factory=list)
+    filters: list[TableauFilter] = Field(default_factory=list)
     hidden: bool = Field(
         default=False,
         description="Hidden in Tableau: no tab of its own, so viewers see it only inside the "
@@ -224,12 +334,44 @@ class TableauWorksheet(BaseModel):
     )
 
 
-class TableauDashboardZone(BaseModel):
-    """One placed item on a dashboard: an embedded worksheet or a filter (slicer) card."""
+class TableauTextRun(BaseModel):
+    """A run of a dashboard text object: text in one style (``<formatted-text><run ...>``)."""
 
-    kind: str = Field(description="'worksheet' or 'filter'.")
+    text: str
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
+    color: str | None = Field(default=None, description="'#rrggbb'.")
+    size: float | None = Field(default=None, description="Font size in points.")
+    font: str | None = None
+    align: str | None = Field(default=None, description="'left', 'center' or 'right'.")
+
+
+class TableauDashboardZone(BaseModel):
+    """One placed item on a dashboard: an embedded worksheet, a filter (slicer) card or a text
+    object."""
+
+    kind: str = Field(description="'worksheet', 'filter' or 'text'.")
     worksheet: str | None = Field(default=None, description="Embedded/target worksheet name.")
     field: TableauFieldRef | None = Field(default=None, description="Filtered field (filter zones).")
+    hidden: bool = Field(
+        default=False,
+        description="Hidden by the author (itself or a container holding it): not shown when the "
+        "dashboard opens, though a show/hide button can bring it back.",
+    )
+    show_title: bool = Field(
+        default=True,
+        description="Whether the zone shows its sheet's title (show-title='false' hides it, as most "
+        "dashboard zones do: the dashboard names what each sheet shows).",
+    )
+    paragraphs: list[list[TableauTextRun]] = Field(
+        default_factory=list, description="A text zone's text: its lines, each a list of styled runs."
+    )
+    background: str | None = Field(
+        default=None,
+        description="A text zone's background colour ('#rrggbb'): its own, or that of the container it "
+        "sits in (white text on a dark band).",
+    )
     # Position/size in Tableau's 100000 x 100000 dashboard grid.
     x: int = 0
     y: int = 0
@@ -243,6 +385,13 @@ class TableauDashboard(BaseModel):
     name: str
     worksheet_names: list[str] = Field(default_factory=list)
     zones: list[TableauDashboardZone] = Field(default_factory=list)
+    legend_sheets: list[str] = Field(
+        default_factory=list,
+        description="The sheets whose colour legend the dashboard shows (a zone of type 'color'); "
+        "a sheet without one shows no legend there.",
+    )
+    width: int | None = Field(default=None, description="Width in pixels of a fixed-size dashboard.")
+    height: int | None = Field(default=None, description="Height in pixels of a fixed-size dashboard.")
 
 
 class TableauWorkbook(BaseModel):
@@ -261,12 +410,25 @@ class TableauWorkbook(BaseModel):
         Ads", "Profit Ratio"), and the model's columns and measures are named after those."""
 
         names: dict[str, str] = {}
-        for ds in self.datasources:
-            for field in [*ds.columns, *ds.calculated_fields]:
-                internal = strip_brackets(field.name)
-                if field.display_name != internal:
-                    names.setdefault(internal, field.display_name)
+        fields = [f for ds in self.datasources for f in [*ds.columns, *ds.calculated_fields, *ds.sets]]
+        # Parameters ("[Parameters].[Parameter 4]" in formulas) become measures named after them.
+        for field in [*fields, *self.parameters]:
+            internal = strip_brackets(field.name)
+            if field.display_name != internal:
+                names.setdefault(internal, field.display_name)
         return names
+
+    def ambiguous_names(self) -> dict[str, dict[str, str]]:
+        """Internal names two datasources show differently: internal name -> {datasource name:
+        shown name}. Each datasource names its own fields, so one internal name can be two fields
+        (sales_summary: a "Today" calculation in Salesforce and in Quota, Quota's shown as
+        "Today (Quota)"); :meth:`display_names` keeps only the first."""
+
+        shown: dict[str, dict[str, str]] = {}
+        for ds in self.datasources:
+            for field in [*ds.columns, *ds.calculated_fields, *ds.sets]:
+                shown.setdefault(strip_brackets(field.name), {})[ds.name] = field.display_name
+        return {internal: by_ds for internal, by_ds in shown.items() if len(set(by_ds.values())) > 1}
 
 
 # Tableau's per-table row count ("Orders (Count)" in the data pane) is a column of datatype 'table'
@@ -286,3 +448,6 @@ def strip_brackets(name: str) -> str:
     """Remove the surrounding square brackets from a Tableau name ('[Sales]' -> 'Sales')."""
 
     return name[1:-1] if name.startswith("[") and name.endswith("]") else name
+
+
+TableauDatasource.model_rebuild()  # its ``sets`` refer to TableauSet, defined after it

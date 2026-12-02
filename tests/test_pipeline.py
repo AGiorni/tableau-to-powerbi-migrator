@@ -75,5 +75,5 @@ def test_rerunning_into_the_same_folder_replaces_the_project(book1_twb, tmp_path
     second = migrate(book1_twb, tmp_path, context)
 
     pages = list(second.pbip_path.parent.glob("Book1.Report/definition/pages/*/page.json"))
-    assert len(pages) == 6
+    assert len(pages) == 2  # the dashboard and the tooltip page
     assert settings.is_file()

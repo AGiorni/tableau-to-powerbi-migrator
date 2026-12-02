@@ -17,7 +17,7 @@ from t2pbi.ir.powerbi_ir import (
 )
 
 _TAB = "\t"
-_QUOTE_TRIGGERS = set(" .=:'")
+_QUOTE_TRIGGERS = set(" .=:'\"")
 
 
 def render_semantic_model(model: PBIModel) -> dict[str, str]:
@@ -27,11 +27,34 @@ def render_semantic_model(model: PBIModel) -> dict[str, str]:
         "database.tmdl": _render_database(model),
         "model.tmdl": _render_model(model),
     }
+    used: set[str] = set()
     for table in model.tables:
-        files[f"tables/{table.name}.tmdl"] = _render_table(table)
+        files[f"tables/{table_file_name(table.name, used)}.tmdl"] = _render_table(table)
     if model.relationships:
         files["relationships.tmdl"] = _render_relationships(model.relationships)
     return files
+
+
+_RESERVED_FILE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def table_file_name(name: str, used: set[str]) -> str:
+    """A file name (without ``.tmdl``) for table ``name`` that Windows accepts, unique in ``used``
+    (case-insensitively), which it's added to.
+
+    The file name doesn't name the table: TMDL reads that from the ``table`` line inside, so any
+    file name loads. Table names come from Tableau, where ``|``, ``:``, ``?`` and the like are
+    allowed ("Sales Data Extract | Tableau Accelerators"); written as is, they fail the write.
+    """
+
+    stem = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in name).rstrip(" .") or "table"
+    if stem.split(".")[0].upper() in _RESERVED_FILE_NAMES:
+        stem = f"_{stem}"
+    candidate, n = stem, 2
+    while candidate.casefold() in used:
+        candidate, n = f"{stem} ({n})", n + 1
+    used.add(candidate.casefold())
+    return candidate
 
 
 def _render_database(model: PBIModel) -> str:
@@ -74,14 +97,21 @@ def _render_table(table: PBITable) -> str:
 
 
 def _render_column(column: PBIColumn) -> list[str]:
-    lines = [f"{_TAB}column {_name(column.name)}"]
+    lines = [f"{_TAB}/// {line}" for line in (column.description.splitlines() or [""])] if column.description else []
+    if column.expression is not None:  # a calculated column: its DAX, and no source column
+        lines += _render_expression_property(f"column {_name(column.name)}", column.expression, 1)
+    else:
+        lines.append(f"{_TAB}column {_name(column.name)}")
     lines.append(f"{_TAB}{_TAB}dataType: {column.data_type.value}")
     if column.is_hidden:
         lines.append(f"{_TAB}{_TAB}isHidden")
     lines.append(f"{_TAB}{_TAB}summarizeBy: {column.summarize_by.value}")
-    lines.append(f"{_TAB}{_TAB}sourceColumn: {_quote_value(column.source_column)}")
+    if column.expression is None:
+        lines.append(f"{_TAB}{_TAB}sourceColumn: {_quote_value(column.source_column)}")
     if column.format_string:
-        lines.append(f"{_TAB}{_TAB}formatString: {column.format_string}")
+        lines.append(f"{_TAB}{_TAB}formatString: {_quote_value(column.format_string)}")
+    if column.sort_by_column:
+        lines.append(f"{_TAB}{_TAB}sortByColumn: {_name(column.sort_by_column)}")
     return lines
 
 
@@ -92,7 +122,10 @@ def _render_measure(measure: PBIMeasure) -> list[str]:
             lines.append(f"{_TAB}/// {desc_line}")
     lines.extend(_render_expression_property(f"measure {_name(measure.name)}", measure.expression, 1))
     if measure.format_string:
-        lines.append(f"{_TAB}{_TAB}formatString: {measure.format_string}")
+        # Quoted only when it must be: a literal in quotes ("$"#,##0), or spaces at an end.
+        fmt = measure.format_string
+        quoted = '"' in fmt or fmt != fmt.strip()
+        lines.append(f"{_TAB}{_TAB}formatString: {_quote_value(fmt) if quoted else fmt}")
     if measure.display_folder:
         lines.append(f"{_TAB}{_TAB}displayFolder: {measure.display_folder}")
     if measure.is_hidden:

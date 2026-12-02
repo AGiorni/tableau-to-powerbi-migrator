@@ -41,6 +41,18 @@ def test_enforce_wells_trims_over_capacity_role():
     assert any("Series" in w for w in warnings)
 
 
+def test_a_chart_with_several_measures_takes_no_legend():
+    # web_traffic: Desktop drew "There's too many columns in the Legend bucket".
+    wells = {"Category": [_col("Month")], "Y": [_agg("Value"), _agg("Reference")], "Series": [_col("Highlight")]}
+    cleaned, warnings = enforce_wells("stackedAreaChart", wells)
+
+    assert "Series" not in cleaned and len(cleaned["Y"]) == 2
+    assert any("Highlight" in w for w in warnings)
+    # One measure keeps its legend.
+    one = {"Category": [_col("Month")], "Y": [_agg("Value")], "Series": [_col("Highlight")]}
+    assert "Series" in enforce_wells("stackedAreaChart", one)[0]
+
+
 def test_enforce_wells_flags_missing_required():
     cleaned, warnings = enforce_wells("clusteredColumnChart", {"Category": [_col("City")]})
 

@@ -25,6 +25,7 @@ class FakeBridge:
         self.open_reports = open_reports
         self.asked: list[int] = []
         self.closed: list[int] = []
+        self.shown: dict[int, list[str]] = {}  # dialogs each Desktop shows
 
     def bridge_pids(self) -> set[int]:
         return self.pipes.pop(0) if len(self.pipes) > 1 else self.pipes[0]
@@ -50,6 +51,7 @@ def fake(monkeypatch, tmp_path):
         monkeypatch.setattr(bridge, "bridge_pids", fb.bridge_pids)
         monkeypatch.setattr(bridge, "_run", fb.run)
         monkeypatch.setattr(bridge, "close", fb.closed.append)
+        monkeypatch.setattr(bridge, "dialogs", lambda pid: fb.shown.get(pid, []))
         monkeypatch.setattr(bridge, "_POLL_SECONDS", 0.01)
         return fb
     return install
@@ -89,6 +91,44 @@ def test_a_desktop_that_never_shows_the_project_is_closed_and_only_that_one(fake
         bridge.open_report(ours, timeout=0.2)
     assert fb.closed == [300]  # what this run launched; never 100 or 200, other runs' Desktops
     assert "pid 200:" in str(error.value)
+
+
+def test_a_project_desktop_refuses_fails_at_once_and_its_desktop_is_closed(fake, tmp_path, monkeypatch):
+    # web_traffic (2026-12-01): "Issues were found" (a circular dependency) over an Untitled
+    # Desktop; the bridge only ever said "Host is not ready", and the run waited out 300s.
+    ours = tmp_path / "web_traffic.pbip"
+    ours.write_text("{}")
+    fb = fake(before=set(), after={300}, states={300: [None]}, launched=250, open_reports=300)
+    fb.shown[300] = ["Issues were found"]
+    started = bridge.time.monotonic()
+
+    with pytest.raises(bridge.BridgeError, match="refused web_traffic.pbip: it showed 'Issues were found'"):
+        bridge.open_report(ours, timeout=300)
+    assert bridge.time.monotonic() - started < 5
+    assert sorted(fb.closed) == [250, 300]  # the refused Desktop too: it would never be usable
+
+
+def test_another_dialog_is_reported_after_a_grace_period(fake, tmp_path, monkeypatch):
+    ours = tmp_path / "Book1.pbip"
+    ours.write_text("{}")
+    fb = fake(before=set(), after={300}, states={300: [None]}, launched=300, open_reports=300)
+    fb.shown[300] = ["Sign in"]
+    monkeypatch.setattr(bridge, "_DIALOG_GRACE_SECONDS", 0.05)
+
+    with pytest.raises(bridge.BridgeError, match="shown the dialog 'Sign in'"):
+        bridge.open_report(ours, timeout=300)
+    assert fb.closed == [300]
+
+
+def test_a_dialog_while_loading_is_no_failure_when_the_project_opens(fake, tmp_path):
+    ours = tmp_path / "Book1.pbip"
+    ours.write_text("{}")
+    fb = fake(before=set(), after={300}, states={300: [None, None, _connected(300, ours)]},
+              launched=300, open_reports=300)
+    fb.shown[300] = ["Loading"]
+
+    assert bridge.open_report(ours, timeout=30) == 300
+    assert fb.closed == []
 
 
 def _listing() -> dict:

@@ -61,20 +61,41 @@ def _csv(connection: TableauConnection, columns: list[PBIColumn]) -> str:
         ),
         "Headers = Table.PromoteHeaders(Source, [PromoteAllScalars=true])",
     ]
-    return _finish(steps, "Headers", columns)
+    logicals = [c for c in columns if c.data_type is PBIDataType.BOOLEAN]
+    if not logicals:
+        return _finish(steps, "Headers", columns)
+    # A boolean in a CSV is text, and not always "true"/"false": Tableau's Hyper writes an extract's
+    # booleans as t/f, which "type logical" turns into errors and the model loads as blanks
+    # (sales_summary: Closed blank on every row, so a Closed = true filter emptied the dashboard).
+    pairs = ", ".join(
+        f'{{"{_esc(c.source_column)}", each if _ = null or Text.Trim(_) = "" then null else '
+        f'List.Contains({{"t", "true", "1", "yes", "y"}}, Text.Lower(Text.Trim(_))), type logical}}'
+        for c in logicals
+    )
+    steps.append(f"Logicals = Table.TransformColumns(Headers, {{{pairs}}})")
+    return _finish(steps, "Logicals", [c for c in columns if c.data_type is not PBIDataType.BOOLEAN])
 
 
-def csv_file_source(path: str, columns: list[PBIColumn], absent: list[PBIColumn] | None = None) -> str:
+def csv_file_source(
+    path: str, columns: list[PBIColumn], absent: list[PBIColumn] | None = None, distinct: bool = False
+) -> str:
     """A query reading a CSV file t2pbi wrote (an unpacked extract). ``absent`` columns aren't in
-    the file: they're added empty, so the model's columns all exist when the table loads."""
+    the file: they're added empty, so the model's columns all exist when the table loads.
+    ``distinct`` keeps only ``columns``, each combination once (a table read from a file that
+    holds other tables' columns too)."""
 
     connection = TableauConnection(cls="textscan", filename=path)
     query = _csv(connection, columns)
-    if not absent:
+    if not absent and not distinct:
         return query
     body, last = query.rsplit("\nin\n    ", 1)
     steps = [body]
-    for column in absent:
+    if distinct and columns:
+        names = ", ".join(f'"{_esc(c.source_column)}"' for c in columns)
+        steps.append(f"Selected = Table.SelectColumns({last}, {{{names}}})")
+        steps.append("Distinct = Table.Distinct(Selected)")
+        last = "Distinct"
+    for column in absent or []:
         steps.append(
             f'Added{len(steps)} = Table.AddColumn({last}, "{_esc(column.source_column)}", each null, '
             f'{_M_TYPES.get(column.data_type, "type any")})'

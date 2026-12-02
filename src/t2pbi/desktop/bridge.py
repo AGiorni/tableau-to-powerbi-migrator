@@ -31,6 +31,25 @@ _PIPE_PREFIX = "pbi-desktop-bridge-"
 _POLL_SECONDS = 3.0
 # Desktop processes this Python process launched, so they can always be closed (close_all).
 _LAUNCHED: set[int] = set()
+# Dialog titles meaning Desktop refused the project: it will never open it. "Issues were found"
+# is the load check of a PBIP's definition (a circular dependency between measures, a duplicate
+# name, ...); its text is web content UI Automation can't read, only the title.
+_REFUSALS = ("Issues were found",)
+# Another dialog (a sign-in, a prompt) holding the load this long with no file open is reported
+# instead of waiting out the whole timeout.
+_DIALOG_GRACE_SECONDS = 60.0
+# Titles of the windows a process shows: its top-level windows and the dialogs inside them.
+_DIALOGS_SCRIPT = """
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$AE = [System.Windows.Automation.AutomationElement]
+$scope = [System.Windows.Automation.TreeScope]
+$byPid = New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, {pid})
+$isWindow = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window)
+foreach ($main in $AE::RootElement.FindAll($scope::Children, $byPid)) {{
+  if ($main.Current.Name -notlike '*Power BI Desktop') {{ $main.Current.Name }}
+  foreach ($d in $main.FindAll($scope::Children, $isWindow)) {{ $d.Current.Name }}
+}}
+"""
 
 
 class BridgeError(RuntimeError):
@@ -120,32 +139,83 @@ def open_report(pbip: Path, timeout: float = 300.0) -> int:
     before = bridge_pids()
     # The CLI's own wait would only find "a" Desktop (see the module docstring); this one is ours.
     payload = _run("open", str(pbip), "--timeout", "1", timeout=60)
-    launched = payload.get("launched", {}).get("launchedProcessId")
+    launched_id = payload.get("launched", {}).get("launchedProcessId")
+    launched = int(launched_id) if launched_id else None
     if launched:
-        _LAUNCHED.add(int(launched))
+        _LAUNCHED.add(launched)
     seen: dict[int, str] = {}
+    shown: dict[tuple[int, str], float] = {}  # (pid, dialog title) -> when first seen
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for pid in sorted(bridge_pids() - before):
             try:
                 state = instance(pid)
             except BridgeError:
-                continue  # still starting
+                state = None  # still starting, or held by a dialog
             opened = (state or {}).get("currentFilePath") or ""
             seen[pid] = opened
             if state and state.get("bridgeStatus") == "connected" and opened and _same_file(opened, pbip):
                 if launched:
-                    _LAUNCHED.discard(int(launched))
+                    _LAUNCHED.discard(launched)
                 _LAUNCHED.add(pid)
                 return pid
+            if not opened:
+                _check_dialogs(pid, pbip, launched, shown)
         time.sleep(_POLL_SECONDS)
     if launched:
-        close(int(launched))
+        close(launched)
     others = "; ".join(f"pid {pid}: {path or 'no file yet'}" for pid, path in seen.items()) or "none"
+    titles = sorted({title for _, title in shown})
     raise BridgeError(
-        f"No new Desktop opened {pbip.name} within {timeout:.0f}s (new Desktops seen: {others}). "
-        "If Desktop shows a sign-in dialog, sign in once and retry."
+        f"No new Desktop opened {pbip.name} within {timeout:.0f}s (new Desktops seen: {others}"
+        + (f"; dialogs: {', '.join(titles)}" if titles else "")
+        + "). If Desktop shows a sign-in dialog, sign in once and retry."
     )
+
+
+def _check_dialogs(pid: int, pbip: Path, launched: int | None, shown: dict[tuple[int, str], float]) -> None:
+    """Fail fast when a new Desktop, still without a file, shows a dialog: at once for one meaning
+    Desktop refused the project, after a grace period for any other (sign-in, prompt).
+
+    A refused Desktop is closed: it never becomes usable, and left open it piles up across runs
+    (with no file open it can't be told apart from another run's by its project, but it is dead
+    for any run)."""
+
+    now = time.monotonic()
+    for title in dialogs(pid):
+        if title in _REFUSALS:
+            close(pid)
+            if launched:
+                close(launched)
+            raise BridgeError(
+                f"Desktop refused {pbip.name}: it showed '{title}' (a problem in the project's "
+                "definition, such as a circular dependency between measures or calculated columns, or "
+                "a duplicate name; Desktop shows the details but doesn't expose them to automation)."
+            )
+        first = shown.setdefault((pid, title), now)
+        if now - first >= _DIALOG_GRACE_SECONDS:
+            if launched:
+                close(launched)
+            raise BridgeError(
+                f"Desktop has shown the dialog '{title}' for {now - first:.0f}s without opening "
+                f"{pbip.name}. If it is a sign-in, sign in once and retry."
+            )
+
+
+def dialogs(pid: int) -> list[str]:
+    """Titles of the dialogs Desktop ``pid`` shows (its other windows and the windows inside its
+    main one), read with UI Automation. Empty off Windows or when they can't be read."""
+
+    if sys.platform != "win32":
+        return []
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _DIALOGS_SCRIPT.format(pid=int(pid))],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.strip() for line in out.splitlines() if line.strip()]
 
 
 def instance(pid: int) -> dict | None:

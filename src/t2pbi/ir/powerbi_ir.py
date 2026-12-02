@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -56,6 +57,13 @@ class PBIColumn(BaseModel):
     summarize_by: SummarizeBy = SummarizeBy.NONE
     is_hidden: bool = False
     format_string: str | None = None
+    # A calculated column's DAX (computed in the model, not loaded: source_column is unused).
+    expression: str | None = None
+    # Another column of the table whose values order this one (month names by month number).
+    sort_by_column: str | None = None
+    description: str | None = Field(
+        default=None, description="Emitted as a /// description; used for migration TODOs."
+    )
 
 
 class PBIMeasure(BaseModel):
@@ -87,6 +95,11 @@ class PBITable(BaseModel):
     measures: list[PBIMeasure] = Field(default_factory=list)
     partition: PBIPartition | None = None
     is_hidden: bool = False
+    source_datasource: str | None = Field(
+        default=None,
+        description="Internal name of the Tableau datasource the table comes from: a shelf field "
+        "resolves to its own datasource's table when several tables have a column of its name.",
+    )
 
 
 class PBIRelationship(BaseModel):
@@ -130,12 +143,63 @@ class PBIFieldRef(BaseModel):
     function: int | None = None
 
 
+class PBIFilter(BaseModel):
+    """A visual-level filter. ``values`` are PBIR literal texts (``'East'``, ``3L``, ``true``,
+    ``null``) for an include/exclude list; ``count`` and ``order_by`` rank a Top N filter; a
+    ``range`` keeps values from ``values[0]`` (included) to ``values[1]`` (left out), a ``between``
+    from ``values[0]`` to ``values[1]``, both included."""
+
+    field: PBIFieldRef
+    kind: Literal["include", "exclude", "top", "bottom", "range", "between"]
+    values: list[str] = Field(default_factory=list)
+    count: int | None = None
+    order_by: PBIFieldRef | None = None
+
+
+class PBITextRun(BaseModel):
+    """Text in one style, in a textbox paragraph."""
+
+    value: str
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
+    color: str | None = None
+    size: float | None = Field(default=None, description="Font size in points.")
+    font: str | None = None
+
+
+class PBIParagraph(BaseModel):
+    """A line of a textbox."""
+
+    runs: list[PBITextRun] = Field(default_factory=list)
+    align: str | None = Field(default=None, description="'left', 'center' or 'right'.")
+
+
+class PBIDataColor(BaseModel):
+    """A colour a chart draws its data in: the data points where ``field`` (a column) equals
+    ``value`` (a PBIR literal), or with no value the series of ``field`` (a measure)."""
+
+    field: PBIFieldRef
+    value: str | None = None
+    color: str = Field(description="'#rrggbb'.")
+
+
 class PBIVisual(BaseModel):
     """A single report visual."""
 
     name: str = Field(description="20-char identifier used as the visual folder/name.")
     visual_type: str = Field(description="e.g. 'clusteredColumnChart', 'tableEx', 'lineChart'.")
     title: str | None = Field(default=None, description="Visual title shown above the chart.")
+    show_title: bool = Field(
+        default=True,
+        description="False: no title is drawn (a Tableau dashboard zone that hides its sheet's title); the "
+        "title text is kept, so the visual still says which sheet it shows.",
+    )
+    show_legend: bool = Field(
+        default=True,
+        description="False: a chart with a series draws no legend (a Tableau dashboard that doesn't show "
+        "the sheet's colour legend).",
+    )
     x: float = 0
     y: float = 0
     z: int = 0
@@ -146,11 +210,30 @@ class PBIVisual(BaseModel):
     wells: dict[str, list[PBIFieldRef]] = Field(default_factory=dict)
     sort_field: PBIFieldRef | None = Field(default=None, description="Field to sort the visual by.")
     sort_descending: bool = True
+    data_bars: bool = Field(
+        default=False, description="A table or matrix whose measures are drawn as bars in their cells (a Tableau bar table)."
+    )
+    filters: list[PBIFilter] = Field(default_factory=list)
+    hidden: bool = Field(default=False, description="On the page but hidden (a Tableau zone the author hid).")
     tooltip_page: str | None = Field(
         default=None, description="Name of the report-page tooltip shown on hover (a viz in tooltip)."
     )
     source_sheet: str | None = Field(
         default=None, description="The Tableau worksheet this visual was made from (written as a PBIR annotation)."
+    )
+    paragraphs: list[PBIParagraph] = Field(default_factory=list, description="A textbox's text.")
+    background: str | None = Field(default=None, description="A background colour drawn behind the visual.")
+    card_label: str | None = Field(default=None, description="A card's label in place of its measure's name.")
+    card_reference: PBIFieldRef | None = Field(
+        default=None, description="A measure a card shows as a reference label under its callout."
+    )
+    data_colors: list[PBIDataColor] = Field(
+        default_factory=list, description="Tableau's palette colours for the series or categories drawn."
+    )
+    color_measure: PBIFieldRef | None = Field(
+        default=None,
+        description="A measure returning each data point's colour ('#rrggbb'): Tableau's colour by a "
+        "calculation the chart doesn't draw (the top bar highlighted).",
     )
 
 
