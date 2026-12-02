@@ -176,12 +176,31 @@ def _ranked(tmp_path, formula: str, members: range, sort: str = ""):
 
 _SORT_DESC = ("<shelf-sorts><shelf-sort-v2 dimension-to-sort='[d].[none:Vendor:nk]' direction='DESC' "
               "is-on-innermost-dimension='true' measure-to-sort-by='[d].[sum:Amount:qk]' shelf='rows' /></shelf-sorts>")
+# The dimension's Sort dialog, "by field" (medical TOP 5 MARKETS: City by SUM(Sales), descending).
+_FIELD_SORT_DESC = "<computed-sort column='[d].[none:Vendor:nk]' direction='DESC' using='[d].[sum:Amount:qk]' />"
+
+
+def test_a_field_sort_orders_the_visual(tmp_path):
+    visual, _ = _ranked(tmp_path, "INDEX()", range(1, 4), _FIELD_SORT_DESC)
+    assert (visual.sort_field.property, visual.sort_descending) == ("Amount", True)
+
+
+def test_a_sort_by_a_measure_the_chart_doesnt_show_rides_as_a_tooltip(tmp_path):
+    # web_traffic: each KPI's bars sorted by the selected KPI's value, not on the chart.
+    hidden = "<computed-sort column='[d].[none:Vendor:nk]' direction='DESC' using='[d].[usr:Calculation_1:ok]' />"
+    visual, _ = _ranked(tmp_path, "SUM([Amount]) * 2", range(1, 1), hidden)
+    assert visual.visual_type == "clusteredBarChart"
+    assert [f.property for f in visual.wells["Tooltips"]] == ["Rank"]
+    assert (visual.sort_field.property, visual.sort_descending) == ("Rank", True)
+
+
 @pytest.mark.parametrize(
     ("formula", "sort", "kind"),
     [
         ("RANK_UNIQUE(ZN(SUM([Amount])),'desc')", "", "top"),  # spend_analytics: top 8 vendors by spend
         ("RANK(SUM([Amount]), 'asc')", "", "bottom"),
         ("INDEX()", _SORT_DESC, "top"),  # web_traffic: the first 15 sources, sorted by sessions
+        ("INDEX()", _FIELD_SORT_DESC, "top"),  # sorted in the dimension's Sort dialog instead
     ],
 )
 def test_a_filter_on_ranks_one_to_n_is_a_top_n(tmp_path, formula, sort, kind):

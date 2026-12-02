@@ -823,17 +823,19 @@ def _parse_tooltip_sheets(ws_el: etree._Element) -> list[str]:
 
 
 def _parse_sorts(ws_el: etree._Element) -> list[TableauSort]:
-    """Shelf sorts (``<shelf-sort-v2>``): a dimension ordered by a measure, ascending or descending."""
+    """A dimension ordered by a measure, ascending or descending: a shelf sort
+    (``<shelf-sort-v2>``, the toolbar's sort buttons) or a field sort (``<computed-sort>``, the
+    dimension's Sort dialog "by field": medical TOP 5 MARKETS, City by SUM(Sales) descending; 31
+    in the corpus, 7 workbooks)."""
 
     sorts: list[TableauSort] = []
-    for el in ws_el.iter("shelf-sort-v2"):
-        dimension = _parse_field_ref(el.get("dimension-to-sort"))
+    for el in ws_el.iter("shelf-sort-v2", "computed-sort"):
+        dimension = _parse_field_ref(el.get("dimension-to-sort") if el.tag == "shelf-sort-v2" else el.get("column"))
         if dimension is None:
             continue
+        by = el.get("measure-to-sort-by") if el.tag == "shelf-sort-v2" else el.get("using")
         direction = "desc" if (el.get("direction") or "").upper().startswith("DESC") else "asc"
-        sorts.append(
-            TableauSort(dimension=dimension, direction=direction, by=_parse_field_ref(el.get("measure-to-sort-by")))
-        )
+        sorts.append(TableauSort(dimension=dimension, direction=direction, by=_parse_field_ref(by)))
     return sorts
 
 

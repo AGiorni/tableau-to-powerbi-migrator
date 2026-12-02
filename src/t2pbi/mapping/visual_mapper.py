@@ -289,12 +289,24 @@ def _sort_of(
             base = resolve(ref.model_copy(update={"table_calc": None}))
             if base is not None:
                 share_of.append((base, PBIFieldRef(entity=calc.table, property=calc.name, kind=FieldKind.MEASURE)))
+    spec = VISUAL_CATALOG.get(decision.visual_type)
+    tooltips = spec.roles.get("Tooltips") if spec is not None else None
     for sort in ws.sorts:
         ref = sort.by if sort.by is not None else sort.dimension
         target = resolve(ref)
         if target is not None and target not in shown:
             target = next((share for base, share in share_of if base == target), target)
         if target is not None and target in shown:
+            return target, sort.direction == "desc"
+        # Tableau sorts a header by any measure; a Power BI visual sorts by a field of its query.
+        # A chart carries the measure as a tooltip and sorts by it (web_traffic: each KPI's bars
+        # by the selected KPI's value, a measure the bars don't show), when the sorted header is
+        # its axis: a sort of a legend or small-multiples field would reorder a trend's months
+        # instead. The wells are extended in place.
+        axis = wells.get("Category", [])[:1]
+        if (target is not None and target.kind is not FieldKind.COLUMN and sort.by is not None
+                and tooltips in ("Measure", "GroupingOrMeasure") and axis and resolve(sort.dimension) == axis[0]):
+            wells.setdefault("Tooltips", []).append(target)
             return target, sort.direction == "desc"
     for shelf in (ws.rows, ws.cols):
         if shelf and shelf[0].role is TableauRole.DIMENSION:
