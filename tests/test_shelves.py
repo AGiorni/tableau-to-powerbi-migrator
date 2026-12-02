@@ -184,6 +184,15 @@ def test_squares_sized_by_their_share_of_the_row_are_a_100_percent_bar(tmp_path,
                                   "Y": ["Sum of Amount (% of Total along Stage)"]}
 
 
+@pytest.mark.parametrize(("day", "visual_type"), [("none:Day:qk", "lineChart"), ("none:Rep:nk", "clusteredColumnChart")])
+def test_an_automatic_mark_along_an_exact_date_axis_is_a_line(tmp_path, day, visual_type):
+    # medical PRODUCT INVENTORY BY WEEK (LINE): the exact date as a continuous axis, a line per
+    # product in Tableau; drawn as columns because only date levels (tmn:, yr:) counted as an axis.
+    _, visual = _sheet(tmp_path, "([d].[none:Stage:nk] * [d].[sum:Amount:qk])", f"[d].[{day}]")
+
+    assert visual.visual_type == visual_type
+
+
 def test_discrete_fields_only_make_a_text_table(tmp_path):
     # superstore_analysis: MONTH(Order Date) / SUM(Sales) as discrete headers, Profit in the cells.
     _, visual = _sheet(tmp_path, "([d].[none:Rep:nk] / [d].[sum:Amount:ok])", "",

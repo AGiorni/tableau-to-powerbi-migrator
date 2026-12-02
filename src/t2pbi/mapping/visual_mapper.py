@@ -32,6 +32,7 @@ from t2pbi.ir.powerbi_ir import (
 )
 from t2pbi.ir.tableau_ir import (
     TableauDashboardZone,
+    TableauDataType,
     TableauFieldRef,
     TableauFilter,
     TableauRole,
@@ -107,6 +108,9 @@ def map_visuals(
     column_types = {(t.name, c.name): c.data_type for t in model.tables for c in t.columns}
     # Calculation formulas by internal name: a few chart recipes are recognised by them.
     formulas = {strip_brackets(c.name): c.formula for ds in workbook.datasources for c in ds.calculated_fields}
+    date_fields = frozenset(strip_brackets(f.name) for ds in workbook.datasources
+                            for f in [*ds.columns, *ds.calculated_fields]
+                            if f.datatype in (TableauDataType.DATE, TableauDataType.DATETIME))
     tooltip_sheets = {name for ws in workbook.worksheets for name in ws.tooltip_sheets}
     dashboards_of: dict[str, list[str]] = {}
     for dash in workbook.dashboards:
@@ -116,7 +120,7 @@ def map_visuals(
     pages: list[PBIReportPage] = []
     by_worksheet: dict[str, PBIVisual] = {}
     for ws in workbook.worksheets:
-        decision = _map_worksheet(ws, column_table, measure_table, display_names, formulas)
+        decision = _map_worksheet(ws, column_table, measure_table, display_names, formulas, date_fields)
         if decision is None:
             report.add(
                 IssueSeverity.WARNING,
@@ -434,7 +438,10 @@ def _map_worksheet(
     measure_table: dict[str, str],
     display_names: dict[str, str],
     formulas: dict[str, str] | None = None,
+    date_fields: frozenset[str] = frozenset(),
 ) -> MappingDecision | None:
+    """``date_fields``: the internal names of the workbook's date and datetime fields."""
+
     def resolve(ref: TableauFieldRef) -> PBIFieldRef | None:
         return _resolve_field(ref, column_table, measure_table, display_names)
 
@@ -609,7 +616,7 @@ def _map_worksheet(
     # per measure, each on its own axis, a row per member. That is a table of those measures: one
     # chart would put amounts, counts and percentages on a single axis. A dimension crossed with
     # them on Columns (Year * (Sales + Growth)) repeats the panes per member: a matrix.
-    if col_measures and (row_dims or col_dims) and not row_measures and not _continuous_date(ws):
+    if col_measures and (row_dims or col_dims) and not row_measures and not _continuous_date(ws, date_fields):
         data = [r for r in ws.cols if not _placeholder(r, formulas or {})]
         if _axis_panes(data, ws.dual_axes.get("cols", [])) >= 2:
             _, measures = _split(_dedup(resolve_all(data)))
@@ -636,7 +643,7 @@ def _map_worksheet(
         return _fallback(all_fields, features)
 
     # Tableau's Automatic mark is a line along a continuous date axis, bars otherwise.
-    mark = "Line" if ws.mark_class == "Automatic" and _continuous_date(ws) else ws.mark_class
+    mark = "Line" if ws.mark_class == "Automatic" and _continuous_date(ws, date_fields) else ws.mark_class
     # A line through Measure Values across categories, no date in the view: Tableau's lollipop,
     # each stem drawn from the constant (MIN(0)) to the value. A bar per category says the same.
     dated = any(r.aggregation in _DATE_LEVEL_CODES for r in [*ws.rows, *ws.cols])
@@ -744,10 +751,14 @@ def _constant_over_view(ref: TableauFieldRef, formulas: dict[str, str]) -> bool:
     return bool(formula.strip()) and bool(_VIEW_CONSTANT.match(formula))
 
 
-def _continuous_date(ws: TableauWorksheet) -> bool:
-    """A date on Columns or Rows drawn as a continuous axis (green pill: ``tmn:Order Date:qk``)."""
+def _continuous_date(ws: TableauWorksheet, date_fields: frozenset[str] = frozenset()) -> bool:
+    """A date on Columns or Rows drawn as a continuous axis (green pill): a date level
+    (``tmn:Order Date:qk``) or the exact date (``none:Order Date:qk``, a field of ``date_fields``;
+    medical's inventory by week: one line per product in Tableau, drawn as columns)."""
 
-    return any(r.aggregation in _DATE_LEVEL_CODES and r.role is TableauRole.MEASURE for r in [*ws.cols, *ws.rows])
+    return any(r.role is TableauRole.MEASURE
+               and (r.aggregation in _DATE_LEVEL_CODES or r.aggregation == "none" and r.field in date_fields)
+               for r in [*ws.cols, *ws.rows])
 
 
 def _map_filters(
