@@ -77,6 +77,20 @@ def test_measures_side_by_side_become_a_table(tmp_path):
     assert visual.data_bars  # Automatic over discrete rows draws bars
 
 
+@pytest.mark.parametrize("mark", ["Circle", "Shape"])
+def test_a_list_laid_out_on_constant_axes_is_a_table(tmp_path, mark):
+    # call_center's call log: a row per Id, MIN(1) repeated across Columns to space the panes out,
+    # each pane showing one field as text. The text is the data; the constant is no column.
+    _, visual = _sheet(
+        tmp_path, "[d].[none:Rep:nk]", "([d].[min:Calculation_2:qk] + [d].[min:Calculation_2:qk])", mark,
+        encodings="<text column='[d].[none:Stage:nk]' /><text column='[d].[sum:Amount:qk]' />"
+                  "<color column='[d].[none:Stage:nk]' />",
+    )
+
+    assert visual.visual_type == "tableEx"
+    assert _bound(visual) == {"Values": ["Rep", "Stage", "Amount"]}
+
+
 @pytest.mark.parametrize(("mark", "bars"), [("Bar", True), ("Circle", False)])
 def test_a_bar_table_draws_its_measures_as_data_bars(tmp_path, mark, bars):
     _, visual = _sheet(tmp_path, "[d].[none:Rep:nk]", "([d].[sum:Amount:qk] + [d].[sum:Profit:qk])", mark=mark)

@@ -599,7 +599,16 @@ def _map_worksheet(
     no_axis = not shelf_measures or (
         all(r.role is TableauRole.DIMENSION for r in [*ws.rows, *ws.cols]) and not values_axis
     )
-    if values_table or ws.mark_class in _TABLE_MARKS or no_axis:
+    # A list laid out on constant axes: rows headed by a dimension, the same MIN(-1) repeated across
+    # Columns, each pane's marks showing one field as text (call_center's call log, hospitality's
+    # reservation details). The constants only space the columns out; the text is the data.
+    listed = (
+        not values_axis and ws.mark_class in _SCATTER_MARKS
+        and any(r.role is TableauRole.DIMENSION for r in [*ws.rows, *ws.cols])
+        and all(_placeholder(r, formulas or {}) for r in [*ws.rows, *ws.cols] if r.role is TableauRole.MEASURE)
+        and any(e.kind in ("text", "label") for e in ws.encodings)
+    )
+    if values_table or ws.mark_class in _TABLE_MARKS or no_axis or listed:
         # A text table shows its headers in shelf order, then its Text/Label fields in the cells;
         # a colour field is part of the view too.
         marks = [f for e in ws.encodings if e.kind in ("text", "label") for f in resolve_all([e.field])]
@@ -630,7 +639,7 @@ def _map_worksheet(
                 wells={role: fields for role, fields in wells.items() if fields},
                 rationale="Crosstab (dimensions on Columns, a measure per cell) -> matrix.",
             )
-        headers = [*resolve_all(ws.rows), *resolve_all(ws.cols)]
+        headers = resolve_all(r for r in [*ws.rows, *ws.cols] if not (listed and _placeholder(r, formulas or {})))
         values = _dedup([*headers, *marks, *color_dims, *measure_values])
         if values:
             return MappingDecision(
