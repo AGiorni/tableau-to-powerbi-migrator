@@ -196,6 +196,9 @@ def _visual_body(visual: PBIVisual, query: dict | None) -> dict:
         objects["legend"] = [{"properties": {"show": literal("false")}}]
     if visual.paragraphs:
         objects["general"] = [{"properties": {"paragraphs": textbox_paragraphs(visual)}}]
+    if visual.visual_type in _SMOOTHED_TYPES:
+        # Tableau joins a line's points with straight segments; the base theme smooths them.
+        objects["lineStyles"] = [{"properties": {"lineChartType": string_literal("linear")}}]
     if objects:
         body["objects"] = objects
     return body
@@ -203,6 +206,13 @@ def _visual_body(visual: PBIVisual, query: dict | None) -> dict:
 
 # The roles a chart draws a legend for.
 _LEGEND_ROLES = {"Series", "Legend"}
+
+# The visuals whose lines the base theme draws smoothed (lineStyles.lineChartType "smooth"; its
+# "Straight line" style is "linear").
+_SMOOTHED_TYPES = {
+    "lineChart", "areaChart", "stackedAreaChart", "hundredPercentStackedAreaChart",
+    "lineClusteredColumnComboChart", "lineStackedColumnComboChart",
+}
 
 
 def _measures_on_axes(visual: PBIVisual) -> int:

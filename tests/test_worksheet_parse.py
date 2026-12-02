@@ -337,6 +337,22 @@ def test_no_visual_draws_power_bis_automatic_subtitle():
     assert "subTitle" not in build_visual_json(text)["visual"]["visualContainerObjects"]
 
 
+@pytest.mark.parametrize(("visual_type", "straight"), [
+    ("lineChart", True), ("stackedAreaChart", True), ("lineClusteredColumnComboChart", True),
+    ("clusteredBarChart", False),
+])
+def test_lines_are_straight_as_in_tableau(visual_type, straight):
+    # superstore_business Sales Over Time, hospitality check-in trend: Tableau joins the points
+    # with straight segments; the base theme smooths every line.
+    from t2pbi.emit.pbir_writer import build_visual_json
+    from t2pbi.ir.powerbi_ir import PBIFieldRef, PBIVisual
+
+    visual = PBIVisual(name="v", visual_type=visual_type, wells={"Category": [PBIFieldRef(entity="T", property="Day")]})
+    objects = build_visual_json(visual)["visual"].get("objects", {})
+    expected = [{"properties": {"lineChartType": {"expr": {"Literal": {"Value": "'linear'"}}}}}]
+    assert (objects.get("lineStyles") == expected) is straight
+
+
 def test_calculations_of_two_datasources_get_distinct_names(tmp_path):
     # account_management: two datasources each with a calculation captioned "1" -> one measure name.
     twb = tmp_path / "x.twb"
