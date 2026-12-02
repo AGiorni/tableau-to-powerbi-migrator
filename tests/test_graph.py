@@ -16,6 +16,7 @@ from t2pbi.graph import (
 )
 from t2pbi.ingest import load_workbook
 from t2pbi.ir.tableau_ir import TableauCalculatedField
+from t2pbi.llm import NoAnswerChat
 from t2pbi.mapping.model_mapper import UNTRANSLATED_DAX
 from t2pbi.mapping.report import IssueSeverity
 from t2pbi.parse import parse_workbook
@@ -53,7 +54,6 @@ def test_graph_shape():
         "map_model",
         "translate_expressions",
         "validate_expressions",
-        "flag_untranslated",
         "map_visuals",
         "validate_model",
         "assemble",
@@ -75,7 +75,6 @@ def test_graph_shape():
     assert ("unpack_extracts", "map_model", None, False) in edges
     # Decisions are conditional edges with named routes, not branches hidden inside nodes.
     assert ("map_model", "translate_expressions", "translate", True) in edges
-    assert ("map_model", "flag_untranslated", "no_llm", True) in edges
     assert ("map_model", "map_visuals", "nothing_to_translate", True) in edges
     assert ("validate_expressions", "translate_expressions", "repair", True) in edges
     assert ("validate_expressions", "map_visuals", "done", True) in edges
@@ -104,16 +103,26 @@ def test_graph_shape():
     assert ("finalize_refine", "__end__", None, False) in edges
 
 
-def test_no_llm_path(superstore_twb, tmp_path):
-    visited, _ = _run(superstore_twb, tmp_path, MigrationContext(run_output_validation=False))
+def test_every_run_translates_with_the_llm(superstore_twb, tmp_path):
+    """There is no path around the LLM: a model that never answers still gets every attempt."""
+
+    visited, _ = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     assert visited == [
         "ingest",
         "map_model",
-        "flag_untranslated",
+        "translate_expressions", "validate_expressions",  # first attempt
+        "translate_expressions", "validate_expressions",  # repair
         "map_visuals",
         "validate_model",
         "assemble",
     ]
+
+
+def test_a_run_without_a_chat_model_is_refused(superstore_twb, tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError, match="t2pbi needs an LLM"):
+        migrate(superstore_twb, tmp_path, MigrationContext(chat_model=None, run_output_validation=False))
 
 
 def test_repair_loop_fixes_unbalanced_dax(superstore_twb, tmp_path, fake_chat):
@@ -167,7 +176,7 @@ def test_output_validation_runs_both_validators_when_enabled(superstore_twb, tmp
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: pbir)
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda path: seen_paths.append(path) or tmdl)
 
-    visited, state = _run(superstore_twb, tmp_path, MigrationContext(run_output_validation=True))
+    visited, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=True))
 
     assert visited[-2:] == ["validate_tmdl", "validate_pbir"]
     assert seen_paths == [tmp_path / "superstore.SemanticModel" / "definition"]
@@ -182,7 +191,7 @@ def test_output_validators_are_skipped_not_failed_when_tools_are_missing(superst
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
 
-    _, state = _run(superstore_twb, tmp_path, MigrationContext(run_output_validation=True))
+    _, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=True))
 
     validator_issues = [i for i in state.issues if i.stage in ("tmdl", "pbir")]
     assert {i.stage for i in validator_issues if "skipped" in i.message} == {"tmdl", "pbir"}
@@ -190,7 +199,6 @@ def test_output_validators_are_skipped_not_failed_when_tools_are_missing(superst
 
 
 def test_route_expressions():
-    no_llm = SimpleNamespace(context=MigrationContext())
     with_llm = SimpleNamespace(context=MigrationContext(chat_model=object()))
     empty = MigrationState(input_path="x", out_dir="y")
     pending = empty.model_copy(
@@ -198,16 +206,13 @@ def test_route_expressions():
     )
 
     assert nodes.route_expressions(empty, with_llm) == "nothing_to_translate"
-    assert nodes.route_expressions(pending, no_llm) == "no_llm"
     assert nodes.route_expressions(pending, with_llm) == "translate"
 
 
 def test_route_refine():
     state = MigrationState(input_path="x", out_dir="y")
-    assert nodes.route_refine(state, SimpleNamespace(context=MigrationContext())) == "done"
-    asked_no_llm = SimpleNamespace(context=MigrationContext(refine=True))
-    assert nodes.route_refine(state, asked_no_llm) == "done"  # the graph completes without an LLM
-    asked = SimpleNamespace(context=MigrationContext(refine=True, chat_model=object()))
+    assert nodes.route_refine(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat()))) == "done"
+    asked = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), refine=True))
     assert nodes.route_refine(state, asked) == "refine"
 
 
@@ -235,17 +240,17 @@ def test_refine_builds_a_workspace_and_a_work_list(book1_twb, tmp_path, monkeypa
 
 def test_packaged_data_is_opt_in():
     state = MigrationState(input_path="x.twbx", out_dir="y")
-    default = SimpleNamespace(context=MigrationContext())
+    default = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat()))
     assert nodes.route_packaged_data(state, default) == "source_connections"
-    opted = SimpleNamespace(context=MigrationContext(use_packaged_data=True))
+    opted = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), use_packaged_data=True))
     assert nodes.route_packaged_data(state, opted) == "packaged_data"
 
 
 def test_route_desktop_and_route_work():
     state = MigrationState(input_path="x", out_dir="y", work_items=[WorkItem(page="A"), WorkItem(page="B")])
-    assert nodes.route_desktop(state, SimpleNamespace(context=MigrationContext())) == "desktop"
-    assert nodes.route_desktop(state, SimpleNamespace(context=MigrationContext(use_desktop=False))) == "checks_only"
-    budget = SimpleNamespace(context=MigrationContext(max_refine_items=2))
+    assert nodes.route_desktop(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat()))) == "desktop"
+    assert nodes.route_desktop(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), use_desktop=False))) == "checks_only"
+    budget = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), max_refine_items=2))
     assert nodes.route_work(state, budget) == "work"
     assert nodes.route_work(state.model_copy(update={"refine_picks": 2}), budget) == "done"
     assert nodes.route_work(state.model_copy(update={"work_items": []}), budget) == "done"
@@ -268,14 +273,14 @@ def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_twb, tmp_
     monkeypatch.setattr(nodes.bridge, "open_report", lambda pbip: opened.append(pbip) or 4242)
     monkeypatch.setattr(nodes, "load_data", no_data)
     monkeypatch.setattr(nodes, "broken_measures", one_broken)
-    project = migrate(book1_twb, tmp_path / "project", MigrationContext(run_output_validation=False))
+    project = migrate(book1_twb, tmp_path / "project", MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     state = MigrationState(
         input_path=str(book1_twb), out_dir=str(tmp_path), pbip_path=str(project.pbip_path),
         workbook=parse_workbook(load_workbook(book1_twb)),
     )
 
     def open_with(folder):
-        return nodes.open_desktop(state, SimpleNamespace(context=MigrationContext(reference_images=folder)))
+        return nodes.open_desktop(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), reference_images=folder)))
 
     none_given = open_with(None)
     assert none_given["desktop_pid"] == 4242 and none_given["references"] == {} and len(opened) == 1
@@ -322,7 +327,7 @@ def test_open_desktop_judges_pages_only(book1_hidden_twb, tmp_path, monkeypatch)
     monkeypatch.setattr(nodes.bridge, "open_report", lambda _pbip: 4242)
     monkeypatch.setattr(nodes, "load_data", no_data)
     monkeypatch.setattr(nodes, "broken_measures", _healthy)
-    project = migrate(book1_hidden_twb, tmp_path / "project", MigrationContext(run_output_validation=False))
+    project = migrate(book1_hidden_twb, tmp_path / "project", MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     shots = tmp_path / "screenshots"
     for sheet in ("Executive Overview", "Sales by Category"):  # a dashboard, a hidden sheet on it
         (shots / sheet).mkdir(parents=True)
@@ -332,7 +337,7 @@ def test_open_desktop_judges_pages_only(book1_hidden_twb, tmp_path, monkeypatch)
         workbook=parse_workbook(load_workbook(book1_hidden_twb)),
     )
 
-    update = nodes.open_desktop(state, SimpleNamespace(context=MigrationContext(reference_images=str(shots))))
+    update = nodes.open_desktop(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), reference_images=str(shots))))
 
     assert set(update["references"]) == {"Executive Overview"}
     messages = [i.message for i in update["issues"]]

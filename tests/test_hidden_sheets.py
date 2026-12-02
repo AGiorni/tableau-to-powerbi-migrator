@@ -11,6 +11,7 @@ from t2pbi.fidelity import read_project, score_structural
 from t2pbi.fidelity.derived import derive_expectations
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.ingest import load_workbook
+from t2pbi.llm import NoAnswerChat
 from t2pbi.mapping.model_mapper import map_model
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_mapper import map_visuals
@@ -30,7 +31,7 @@ def test_the_hidden_flag_is_read_from_the_sheets_window(book1_hidden_twb, book1_
 
 
 def test_hidden_sheets_on_a_dashboard_get_no_page_of_their_own(book1_hidden_twb, tmp_path):
-    result = migrate(book1_hidden_twb, tmp_path, MigrationContext(run_output_validation=False))
+    result = migrate(book1_hidden_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
 
     project = read_project(tmp_path)
     assert {p.display_name for p in project.pages} == {"Executive Overview", TOOLTIP}
@@ -54,7 +55,7 @@ def test_a_hidden_sheet_on_no_dashboard_keeps_its_page(book1_hidden_twb):
 
 
 def test_derived_checks_look_for_hidden_sheets_on_their_dashboard(book1_hidden_twb, tmp_path):
-    migrate(book1_hidden_twb, tmp_path, MigrationContext(run_output_validation=False))
+    migrate(book1_hidden_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     workbook = parse_workbook(load_workbook(book1_hidden_twb))
     results = score_structural(derive_expectations(workbook, "Book1_hidden.twb"), read_project(tmp_path))
 
@@ -72,7 +73,7 @@ def test_derived_checks_look_for_hidden_sheets_on_their_dashboard(book1_hidden_t
 
 def test_no_own_page_fails_when_a_hidden_sheet_gets_a_page(book1_hidden_twb, book1_twb, tmp_path):
     # Book1's output has a page per worksheet: judged by Book1_hidden's rule, those are extra.
-    migrate(book1_twb, tmp_path, MigrationContext(run_output_validation=False))
+    migrate(book1_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     workbook = parse_workbook(load_workbook(book1_hidden_twb))
     results = score_structural(derive_expectations(workbook, "Book1_hidden.twb"), read_project(tmp_path))
     extra = {r.sheet for r in results if r.check == "no-own-page" and not r.passed}
@@ -80,7 +81,7 @@ def test_no_own_page_fails_when_a_hidden_sheet_gets_a_page(book1_hidden_twb, boo
 
 
 def test_a_hidden_sheets_problems_go_to_the_dashboard_page(book1_hidden_twb, tmp_path):
-    result = migrate(book1_hidden_twb, tmp_path, MigrationContext(run_output_validation=False))
+    result = migrate(book1_hidden_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     workbook = parse_workbook(load_workbook(book1_hidden_twb))
     project = read_project(tmp_path)
     results = score_structural(derive_expectations(workbook, "Book1_hidden.twb"), project)

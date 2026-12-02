@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from t2pbi.graph import MigrationContext, migrate
+from t2pbi.llm import NoAnswerChat
 from t2pbi.mapping.report import IssueSeverity
 from t2pbi.validate.tmdl_cli import definition_dir, iter_findings, run_tmdl_validation
 
@@ -40,7 +41,7 @@ def test_definition_dir_follows_the_pbip_name():
 
 @pytest.mark.external("tmdl-validate")
 def test_broken_tmdl_is_reported(superstore_twb, tmp_path):
-    result = migrate(superstore_twb, tmp_path / "ok", MigrationContext(run_output_validation=False))
+    result = migrate(superstore_twb, tmp_path / "ok", MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     broken = tmp_path / "broken"
     shutil.copytree(definition_dir(result.pbip_path), broken)
     table = broken / "tables" / "Superstore.tmdl"

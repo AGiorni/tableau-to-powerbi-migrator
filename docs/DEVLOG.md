@@ -9,6 +9,38 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-01 — The LLM is required: no more no-LLM mode
+
+**Decision (the user's).** t2pbi is an agentic accelerator; a user of the finished product must
+not run it without an LLM. This reverses the rule, held since the graph refactor, that every
+LLM path falls back to a deterministic result and the graph completes with `chat_model=None`.
+- *Gone:* the `no_llm` route and the `flag_untranslated` node, the CLI's `--no-llm`, and the
+  routers' `chat_model is None` checks (`route_refine` now asks only whether the run wants
+  refinement). `map_visuals` always uses the LLM router.
+- *Required:* `MigrationContext.chat_model` has no default; `ingest`, the graph's entry, refuses
+  a context without one, and the CLI stops with a message when Azure OpenAI isn't configured.
+- *Kept, also the user's call:* an unusable answer degrades and is reported, as before (a
+  calculation stays `BLANK()` with an ERROR after its attempts, an unmatched sheet is skipped with
+  a warning, the agent's run ends and the review decides). The refine option stays.
+
+**Tests and offline scoring keep running without an LLM** (the user: what matters is the end
+user). They pass `t2pbi.llm.NoAnswerChat`, a chat model that answers every call with nothing,
+so each LLM step takes the failure path above. That keeps them offline and repeatable without a
+mode in the graph: the snapshot's `nollm` run, `scripts/fidelity.py` without `--llm` (the
+first-pass loop's deterministic ratchet) and CI all use it.
+
+**Verified.** 270 tests pass; ruff clean. Snapshot against the previous commit: every emitted
+file identical in all 12 runs; the runs with a fake answering LLM unchanged; in the stand-in run,
+each untranslated calculation's WARNING ("no LLM configured") became the ERROR a failed
+translation already reported ("could not produce valid DAX"). The architecture diagram's test
+caught the stale `flag_untranslated` node before anything else did.
+
+**For the merge of `firstpass/loop`.** That branch still has `--no-llm` paths in
+`scripts/fidelity.py` and builds `MigrationContext()` without a model in new tests; after the
+merge they need `NoAnswerChat`, as here.
+
+---
+
 ## 2026-12-01 — The architecture diagram is drawn from a spec, and tested against the code
 
 **Why (the user's).** The diagram in `docs/architecture.html` is how the owner follows where the

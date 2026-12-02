@@ -354,6 +354,7 @@ html { scroll-behavior: smooth; }
     "local": "local"
   },
   "changes": [
+    {"date": "1 Dec", "text": "The LLM is required: the no-LLM route (flag_untranslated) and --no-llm are gone; a model that can't help takes each step's failure path.", "nodes": ["__start__", "ingest", "map_model", "translate_expressions"]},
     {"date": "1 Dec", "text": "The agent edits the model (measures, calculated columns); sync_desktop reopens Desktop after a model change, or when it stops answering; Desktop opens without screenshots too.", "nodes": ["fix_item", "sync_desktop", "review_item", "open_desktop"]},
     {"date": "30 Nov", "text": "Pages are judged only once two screenshots agree; the judge and the review get data facts (visuals with no data); each run opens a Desktop of its own.", "nodes": ["assess", "review_item", "open_desktop"]},
     {"date": "27 Nov", "text": "Opt-in packaged data (unpack_extracts); validator errors became work for the agent.", "nodes": ["unpack_extracts", "assess"]}
@@ -388,7 +389,7 @@ html { scroll-behavior: smooth; }
     "issues": "Everything any node found: the migration report. Appended to, never replaced."
   },
   "context": {
-    "chat_model": "The LangChain chat model (Azure OpenAI); None = no LLM.",
+    "chat_model": "The LangChain chat model (Azure OpenAI). Required: no run goes without it. Tests and offline scoring pass NoAnswerChat, a stand-in that never answers.",
     "run_output_validation": "Run Microsoft's validators on the written files (--no-validate turns it off).",
     "max_translation_attempts": "Translate passes per calculated field (default 2).",
     "refine": "Run the refinement stage (--refine).",
@@ -401,14 +402,14 @@ html { scroll-behavior: smooth; }
   },
   "nodes": [
     {"id": "__start__", "label": "START", "row": 0, "col": 1, "kind": "terminal", "card": "t2pbi migrate · tests → migrate()",
-     "does": "The CLI (or a test) builds a MigrationContext and invokes the graph with the two inputs. There is no other way to run a migration.",
+     "does": "The CLI (or a test) builds a MigrationContext and invokes the graph with the two inputs. There is no other way to run a migration. The chat model is required: the CLI stops when Azure OpenAI isn't configured, and ingest refuses a context without one.",
      "reads": [], "writes": ["input_path", "out_dir"], "context": ["callbacks"], "tools": [],
      "code": ["cli.py", "graph/pipeline.py migrate()"]},
     {"id": "ingest", "row": 1, "col": 1, "card": "read .twb / .twbx → Tableau IR",
      "does": "Opens the .twb, or the .twb inside a .twbx, and parses it into the Tableau IR: datasources, columns, calculations (LOD flagged), joins, parameters, worksheets with their shelves, hidden sheets, dashboard zones.",
      "reads": ["input_path"], "writes": ["workbook", "issues"], "context": [], "tools": [],
      "code": ["ingest/loader.py", "parse/tableau_parser.py", "ir/tableau_ir.py"],
-     "fails": "A missing or malformed workbook raises here and stops the run: the only node that does."},
+     "fails": "A missing or malformed workbook, or a context without a chat model, raises here and stops the run: the only node that does."},
     {"id": "unpack_extracts", "row": 2, "col": 2, "card": ".twbx extract → CSV (opt-in)", "changed": "27 Nov",
      "does": "Exports every table of the .twbx's Hyper extracts to <out>/data/*.csv, so the model loads the packaged data instead of the workbook's own connections. For previews and the local corpus; a real migration keeps the live source.",
      "reads": ["input_path", "out_dir", "workbook"], "writes": ["extracts", "issues"], "context": [],
@@ -425,22 +426,18 @@ html { scroll-behavior: smooth; }
      "reads": ["workbook", "model", "pending_expressions", "dax_feedback", "translation_attempts"], "writes": ["dax_candidates", "provider_errors", "translation_attempts"],
      "context": ["chat_model"], "tools": [["llm", "a Tableau formula → one DAX expression"]],
      "code": ["mapping/expression_translator.py"],
-     "fails": "A provider error is recorded per field and reported; nothing raises."},
+     "fails": "A provider error or an empty answer is recorded per field; validation sends it back for repair, and after the last attempt it is an ERROR and the measure stays BLANK()."},
     {"id": "validate_expressions", "row": 5, "col": 1, "card": "accept DAX, or send it back",
      "does": "Checks each candidate offline (balanced brackets and quotes; references against the model). Accepted DAX replaces the BLANK() measure; a refused one stays pending with the reason. When the attempts run out, what's left is an ERROR and stays BLANK().",
      "reads": ["model", "pending_expressions", "dax_candidates", "provider_errors", "translation_attempts"], "writes": ["model", "pending_expressions", "dax_candidates", "dax_feedback", "provider_errors", "issues"],
      "context": ["max_translation_attempts"], "tools": [],
      "code": ["validate/dax.py"]},
-    {"id": "flag_untranslated", "row": 4, "col": 2, "card": "no LLM: BLANK() + a warning",
-     "does": "Without an LLM, every pending calculation stays a BLANK() measure, with a warning naming it.",
-     "reads": ["pending_expressions"], "writes": ["pending_expressions", "issues"], "context": [], "tools": [],
-     "code": ["graph/nodes.py"]},
     {"id": "map_visuals", "row": 6, "col": 1, "card": "sheets & dashboards → pages",
      "does": "Each visible worksheet and every dashboard becomes a page, each worksheet a visual chosen by shelf rules (mark, shelves, colour, map), with roles checked against the visual catalog. A hidden sheet shown on a dashboard is only a visual there; a viz-in-tooltip sheet becomes a hidden tooltip page. Sheets no rule matches go to the LLM router.",
      "reads": ["workbook", "model"], "writes": ["pages", "issues"], "context": ["chat_model"],
      "tools": [["llm", "picks a visual for sheets no rule matches"], ["catalog", "the roles and field kinds each visual type takes"]],
      "code": ["mapping/visual_mapper.py", "mapping/visual_decision.py", "mapping/visual_router_llm.py", "mapping/visual_catalog.py"],
-     "fails": "Without the LLM, an unmatched sheet is skipped with a warning; a visual missing a required role falls back to a card or a table."},
+     "fails": "When the LLM gives no usable answer, an unmatched sheet is skipped with a warning; a visual missing a required role falls back to a card or a table."},
     {"id": "validate_model", "row": 7, "col": 1, "card": "tables, partitions, keys",
      "does": "Structural checks of the model in memory: duplicate tables, missing partitions, relationship columns that don't exist. Reports only; never blocks.",
      "reads": ["model"], "writes": ["issues"], "context": [], "tools": [],
@@ -515,20 +512,18 @@ html { scroll-behavior: smooth; }
     {"from": "ingest", "to": "unpack_extracts", "route": "packaged_data", "when": "the run asks for the packaged data (--use-packaged-data)", "ctx": ["use_packaged_data"], "shape": ["hook", 35, 0]},
     {"from": "ingest", "to": "map_model", "route": "source_connections", "when": "otherwise: the workbook's own connections", "ctx": ["use_packaged_data"], "shape": ["down"]},
     {"from": "unpack_extracts", "to": "map_model", "shape": ["drop", 0, 22, "R"]},
-    {"from": "map_model", "to": "translate_expressions", "route": "translate", "when": "calculations to translate, and an LLM", "ctx": ["chat_model"], "shape": ["down"]},
-    {"from": "map_model", "to": "flag_untranslated", "route": "no_llm", "when": "calculations to translate, no LLM", "ctx": ["chat_model"], "shape": ["hook", 50, 50]},
+    {"from": "map_model", "to": "translate_expressions", "route": "translate", "when": "the workbook has calculated fields", "ctx": [], "shape": ["down"]},
     {"from": "map_model", "to": "map_visuals", "route": "nothing_to_translate", "when": "no calculated fields", "ctx": [], "shape": ["chanL", 316, 35, 24, 4]},
     {"from": "translate_expressions", "to": "validate_expressions", "shape": ["down"]},
     {"from": "validate_expressions", "to": "translate_expressions", "route": "repair", "when": "a field is still pending (cleared once the attempts are spent)", "ctx": ["max_translation_attempts"], "shape": ["chanR", 620, 35, 35, 4]},
     {"from": "validate_expressions", "to": "map_visuals", "route": "done", "when": "nothing pending", "ctx": [], "shape": ["down"]},
-    {"from": "flag_untranslated", "to": "map_visuals", "shape": ["drop", 0, 46, "R"]},
     {"from": "map_visuals", "to": "validate_model", "shape": ["down"]},
     {"from": "validate_model", "to": "assemble", "shape": ["down"]},
     {"from": "assemble", "to": "validate_tmdl", "route": "validate", "when": "output validation on (the default)", "ctx": ["run_output_validation"], "shape": ["down"]},
     {"from": "assemble", "to": "__end__", "route": "skip", "when": "--no-validate", "ctx": ["run_output_validation"], "shape": ["stub", 35]},
     {"from": "validate_tmdl", "to": "validate_pbir", "shape": ["down"]},
-    {"from": "validate_pbir", "to": "prepare_workspace", "route": "refine", "when": "--refine, and an LLM", "ctx": ["refine", "chat_model"], "shape": ["down"]},
-    {"from": "validate_pbir", "to": "__end__", "route": "done", "when": "otherwise", "ctx": ["refine", "chat_model"], "shape": ["stub", 35]},
+    {"from": "validate_pbir", "to": "prepare_workspace", "route": "refine", "when": "--refine", "ctx": ["refine"], "shape": ["down"]},
+    {"from": "validate_pbir", "to": "__end__", "route": "done", "when": "otherwise", "ctx": ["refine"], "shape": ["stub", 35]},
     {"from": "prepare_workspace", "to": "open_desktop", "route": "desktop", "when": "Desktop allowed (the default)", "ctx": ["use_desktop"], "shape": ["down"]},
     {"from": "prepare_workspace", "to": "assess", "route": "checks_only", "when": "--no-desktop", "ctx": ["use_desktop"], "shape": ["chanL", 316, 35, 22, 11]},
     {"from": "open_desktop", "to": "assess", "shape": ["down"]},
@@ -868,7 +863,7 @@ html { scroll-behavior: smooth; }
         <rect class="box-llm" x="456" y="280" width="328" height="60" rx="6"/>
         <text class="t-name" x="472" y="302">router (Pie, Circle, …)</text>
         <text class="t-desc" x="472" y="320">LLM picks from 16 visual types</text>
-        <text class="t-desc t-warn" x="472" y="335">no LLM → worksheet skipped</text>
+        <text class="t-desc t-warn" x="472" y="335">no usable answer → worksheet skipped</text>
         <line class="ln" x1="196" y1="340" x2="196" y2="366" marker-end="url(#bh)"/>
         <text class="t-lab" x="206" y="357">yes</text>
 
@@ -950,29 +945,29 @@ html { scroll-behavior: smooth; }
 <section id="llm">
   <div class="section-head">
     <h2>Where the LLM is called</h2>
-    <p>Two places in the first pass, two more in refinement (<code>--refine</code>), all reading the chat model from <code>runtime.context</code>. Every answer is re-checked in code, and every path falls back to the deterministic result, so a missing or misbehaving LLM never produces a broken file.</p>
+    <p>Two places in the first pass, two more in refinement (<code>--refine</code>), all reading the chat model from <code>runtime.context</code>. The LLM is required: the CLI won't run without Azure OpenAI. Every answer is re-checked in code, and an unusable one takes a failure path that is reported, so a misbehaving LLM never produces a broken file. Tests and offline scoring use <code>NoAnswerChat</code>, a stand-in that never answers, which takes exactly those paths.</p>
   </div>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Call</th><th>Asked</th><th>Answer checked by</th><th>Without an LLM</th></tr></thead>
+      <thead><tr><th>Call</th><th>Asked</th><th>Answer checked by</th><th>When the answer is unusable</th></tr></thead>
       <tbody>
         <tr>
           <td class="llm">translate_expressions ⇄ validate_expressions</td>
           <td>One Tableau formula → one DAX expression, given every table and column name.</td>
           <td><code>validate_expressions</code>: empty or unbalanced → kept pending and sent back on the <code>repair</code> route with the reason, up to <code>max_translation_attempts</code> (default 2). Unknown references → warning only.</td>
-          <td><code>no_llm</code> route → <code>flag_untranslated</code>: stays <code>BLANK()</code>, warning. Budget spent → ERROR, still <code>BLANK()</code>.</td>
+          <td>Sent back with the reason; after the last attempt, an ERROR and the measure stays <code>BLANK()</code>. A provider error is reported the same way.</td>
         </tr>
         <tr>
           <td class="llm">LLMVisualRouter</td>
           <td>For worksheets no rule matched: pick a visual type and assign fields to roles, as JSON.</td>
           <td>Rebuilt from field names it was given, run through <code>enforce_wells</code>, rejected if the type is unknown or a required role is empty.</td>
-          <td><code>DefaultRouter</code>: the worksheet is skipped with a warning.</td>
+          <td>The rules' own decision (<code>DefaultRouter</code>, the router's fallback): the worksheet is skipped with a warning.</td>
         </tr>
         <tr>
           <td class="llm">fix_item (refinement agent)</td>
           <td>Fix one page: given the Tableau facts, the page as it is, the problems, the review's reasons on a retry and, with Desktop, both pictures. Reads and writes the report's <code>page.json</code> / <code>visual.json</code> files whole (<code>refine/report_files.py</code>, page and visual files only), looking up roles, formatting and literals with Microsoft's <code>powerbi-report-author</code>; adds, replaces or deletes the model's measures and calculated columns one TMDL object at a time (<code>refine/model_files.py</code>); at most <code>max_agent_steps</code> model calls (default 25).</td>
           <td>Every save is validated (PBIR validator + model references; a model save also by the TMDL validator and, with Desktop open, by the model engine on what changed since the last commit) and the errors go back to the agent to repair. Writes outside the page files, invalid JSON, a renamed file, a data column or a partition are refused. Then <code>review_item</code>: no new validator error, no passing check broken, a target fixed (a check or a validator error), picture not worse — else <code>git</code> revert.</td>
-          <td><code>route_refine</code> → <code>done</code>: no refinement; the first-pass project is the result.</td>
+          <td>The run ends early (provider error or budget); whatever it changed still goes to the review.</td>
         </tr>
         <tr>
           <td class="llm">visual judge (assess, review_item)</td>
@@ -1032,7 +1027,7 @@ html { scroll-behavior: smooth; }
     <table>
       <thead><tr><th>src/t2pbi/…</th><th>Job</th></tr></thead>
       <tbody>
-        <tr><td>cli.py</td><td>Flags <code>--out</code>, <code>--no-llm</code>, <code>--no-validate</code>, <code>--report</code>, <code>--refine</code>, <code>--reference-images</code>, <code>--no-desktop</code>, <code>--use-packaged-data</code>, <code>--quiet</code> → a <code>MigrationContext</code>; prints counts and the live log; exits 1 when errors remain.</td></tr>
+        <tr><td>cli.py</td><td>Flags <code>--out</code>, <code>--no-validate</code>, <code>--report</code>, <code>--refine</code>, <code>--reference-images</code>, <code>--no-desktop</code>, <code>--use-packaged-data</code>, <code>--quiet</code> → a <code>MigrationContext</code>; prints counts and the live log; exits 1 when errors remain.</td></tr>
         <tr><td>graph/pipeline.py</td><td><code>build_graph()</code>: the topology, the only runner. <code>migrate()</code> invokes it. Start here.</td></tr>
         <tr><td>graph/nodes.py</td><td>Every node (thin: delegates, returns a partial update) and every router. The graph above lists them with what each reads and writes.</td></tr>
         <tr><td>graph/state.py</td><td><code>MigrationState</code> (data, serializable) and <code>MigrationContext</code> (chat model, flags, budgets).</td></tr>
@@ -1081,8 +1076,8 @@ html { scroll-behavior: smooth; }
     </div>
     <div>
       <div class="card-title">Commands</div>
-<pre># run, no LLM
-t2pbi migrate samples\Book1\Book1.twb --out out --no-llm
+<pre># run (needs Azure OpenAI in .env)
+t2pbi migrate samples\Book1\Book1.twb --out out
 
 # with a JSON issue report
 t2pbi migrate x.twb --out out --report out\report.json

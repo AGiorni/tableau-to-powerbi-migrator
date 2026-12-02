@@ -9,7 +9,6 @@
            [translate]            -> translate_expressions -> validate_expressions
                                                                  [repair] -> translate_expressions
                                                                  [done]   -> map_visuals
-           [no_llm]               -> flag_untranslated     -> map_visuals
            [nothing_to_translate] -> map_visuals
       -> map_visuals -> validate_model -> assemble
            [validate] -> validate_tmdl -> validate_pbir
@@ -89,7 +88,6 @@ def build_graph() -> MigrationGraph:
     graph.add_node("map_model", nodes.map_model)
     graph.add_node("translate_expressions", nodes.translate_expressions)
     graph.add_node("validate_expressions", nodes.validate_expressions)
-    graph.add_node("flag_untranslated", nodes.flag_untranslated)
     graph.add_node("map_visuals", nodes.map_visuals)
     graph.add_node("validate_model", nodes.validate_model)
     graph.add_node("assemble", nodes.assemble)
@@ -116,7 +114,6 @@ def build_graph() -> MigrationGraph:
         nodes.route_expressions,
         {
             "translate": "translate_expressions",
-            "no_llm": "flag_untranslated",
             "nothing_to_translate": "map_visuals",
         },
     )
@@ -126,7 +123,6 @@ def build_graph() -> MigrationGraph:
         nodes.route_after_expression_validation,
         {"repair": "translate_expressions", "done": "map_visuals"},
     )
-    graph.add_edge("flag_untranslated", "map_visuals")
     graph.add_edge("map_visuals", "validate_model")
     graph.add_edge("validate_model", "assemble")
     graph.add_conditional_edges(
@@ -167,11 +163,11 @@ def recursion_limit(context: MigrationContext) -> int:
 def migrate(
     input_path: str | Path,
     out_dir: str | Path,
-    context: MigrationContext | None = None,
+    context: MigrationContext,
 ) -> MigrationResult:
-    """Invoke the migration graph on one workbook and return its typed result."""
+    """Invoke the migration graph on one workbook and return its typed result. The context's
+    chat model is required (``ingest`` refuses a run without one)."""
 
-    context = context or MigrationContext()
     try:
         final = build_graph().invoke(
             MigrationState(input_path=str(input_path), out_dir=str(out_dir)),

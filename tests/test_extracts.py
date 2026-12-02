@@ -15,6 +15,7 @@ import pytest
 
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.ingest import load_workbook
+from t2pbi.llm import NoAnswerChat
 from t2pbi.parse import parse_workbook
 
 SAMPLES = Path(__file__).resolve().parents[1] / "samples"
@@ -60,14 +61,14 @@ def _partition(out: Path) -> str:
     return next(out.glob("*.SemanticModel/definition/tables/Superstore.tmdl")).read_text(encoding="utf-8")
 
 
-_PACKAGED = MigrationContext(run_output_validation=False, use_packaged_data=True)
+_PACKAGED = MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False, use_packaged_data=True)
 
 
 def test_by_default_the_workbooks_own_connection_is_kept(tmp_path):
     # A migration keeps the live source: a snapshot of the data would never refresh.
     package = _packaged_superstore(tmp_path)
 
-    result = migrate(package, tmp_path / "out", MigrationContext(run_output_validation=False))
+    result = migrate(package, tmp_path / "out", MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
 
     assert "/data/orders.csv" in _partition(tmp_path / "out")
     assert not (tmp_path / "out" / "data").exists()
@@ -110,7 +111,7 @@ def test_a_plain_twb_is_never_unpacked(book1_twb, tmp_path):
     # Book1's extract names a temp file on the author's machine; its Excel source is what counts.
     workbook = parse_workbook(load_workbook(book1_twb))
     assert workbook.datasources[0].extract is not None
-    result = migrate(book1_twb, tmp_path, MigrationContext(run_output_validation=False, use_packaged_data=True))
+    result = migrate(book1_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False, use_packaged_data=True))
     assert not (tmp_path / "data").exists()
     assert not any(i.message.startswith(("Unpacked", "Data not unpacked")) for i in result.report.issues)
 

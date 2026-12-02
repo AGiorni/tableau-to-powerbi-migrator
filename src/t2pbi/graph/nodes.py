@@ -59,8 +59,17 @@ from t2pbi.validate.report_refs import check_report_references
 
 
 def ingest(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
-    """Read the .twb/.twbx and parse it into the Tableau IR."""
+    """Read the .twb/.twbx and parse it into the Tableau IR.
 
+    The graph's entry, so it also enforces what every run needs: a chat model. t2pbi has no
+    no-LLM mode; tests and offline scoring pass ``t2pbi.llm.NoAnswerChat``.
+    """
+
+    if runtime.context.chat_model is None:
+        raise ValueError(
+            "t2pbi needs an LLM: configure Azure OpenAI (T2PBI_AZURE_OPENAI_ENDPOINT and "
+            "T2PBI_AZURE_OPENAI_DEPLOYMENT in .env)."
+        )
     workbook = parse_workbook(load_workbook(state.input_path))
     report = MigrationReport()
     if not runtime.context.use_packaged_data and extracts.packaged_extracts(workbook, state.input_path):
@@ -212,30 +221,13 @@ def validate_expressions(state: MigrationState, runtime: Runtime[MigrationContex
     }
 
 
-def flag_untranslated(state: MigrationState) -> dict:
-    """No LLM configured: leave every calculated field as BLANK() and say so in the report."""
-
-    report = MigrationReport()
-    for calc in state.pending_expressions.values():
-        report.add(
-            IssueSeverity.WARNING,
-            "expression",
-            calc.display_name,
-            "Calculated field awaiting DAX translation (no LLM configured); left as BLANK()."
-            + (" Contains an LOD expression." if calc.is_lod else ""),
-            detail=calc.formula,
-        )
-    return {"pending_expressions": {}, "issues": report.issues}
-
-
 def map_visuals(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     """Worksheets -> visuals; dashboards and the worksheets Tableau viewers can open -> report
     pages. Unmatched worksheets go to the LLM router."""
 
     assert state.workbook is not None and state.model is not None
-    chat = runtime.context.chat_model
-    router = LLMVisualRouter(chat) if chat is not None else None
     report = MigrationReport()
+    router = LLMVisualRouter(runtime.context.chat_model)
     pages = visual_mapper.map_visuals(state.workbook, state.model, report, router=router)
     return {"pages": pages, "issues": report.issues}
 
@@ -831,7 +823,7 @@ def _page_kind(state: MigrationState, page: str) -> str:
 # Routers
 # --------------------------------------------------------------------------------------------
 
-ExpressionRoute = Literal["translate", "no_llm", "nothing_to_translate"]
+ExpressionRoute = Literal["translate", "nothing_to_translate"]
 RepairRoute = Literal["repair", "done"]
 OutputValidationRoute = Literal["validate", "skip"]
 RefineRoute = Literal["refine", "done"]
@@ -846,11 +838,9 @@ SyncRoute = Literal["review", "work", "done"]
 def route_expressions(
     state: MigrationState, runtime: Runtime[MigrationContext]
 ) -> ExpressionRoute:
-    """After model mapping: translate with the LLM, flag for manual work, or move on."""
+    """After model mapping: translate the calculated fields with the LLM, or move on."""
 
-    if not state.pending_expressions:
-        return "nothing_to_translate"
-    return "translate" if runtime.context.chat_model is not None else "no_llm"
+    return "translate" if state.pending_expressions else "nothing_to_translate"
 
 
 def route_after_expression_validation(state: MigrationState) -> RepairRoute:
@@ -876,10 +866,9 @@ def route_packaged_data(state: MigrationState, runtime: Runtime[MigrationContext
 
 
 def route_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> RefineRoute:
-    """After validation: refine only when asked to and an LLM is configured."""
+    """After validation: refine only when the run asks for it."""
 
-    context = runtime.context
-    return "refine" if context.refine and context.chat_model is not None else "done"
+    return "refine" if runtime.context.refine else "done"
 
 
 def route_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> DesktopRoute:

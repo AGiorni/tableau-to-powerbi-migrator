@@ -56,9 +56,12 @@ orchestration path.
 ## Conventions
 
 - Deterministic code parses and generates; LLMs are used **only** where the workbook is genuinely
-  ambiguous. If the input already answers the question, read the input. Every LLM path must fall
-  back safely to the deterministic result, and the graph must still complete with
-  `MigrationContext(chat_model=None)`.
+  ambiguous. If the input already answers the question, read the input.
+- The LLM is **required** (the user's decision, 2026-12-01): there is no no-LLM mode or route, the
+  CLI stops without Azure OpenAI, and `MigrationContext.chat_model` has no default. An unusable
+  answer still degrades and is reported (a calculation stays `BLANK()`, a sheet is skipped), never
+  breaks the project. Tests and offline scoring pass `t2pbi.llm.NoAnswerChat`, a stand-in that
+  never answers, so they stay offline and repeatable; don't add a user-facing way around the LLM.
 - Unmappable input degrades with a report warning; it does not raise. A partial migration that
   opens beats a clean failure.
 - The visual catalog JSON is generated, not hand-edited — refresh it with

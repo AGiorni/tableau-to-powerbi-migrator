@@ -96,15 +96,17 @@ class MigrationState(BaseModel):
 class MigrationContext:
     """Per-run dependencies and settings, injected as ``runtime.context``."""
 
-    # LangChain chat model; None runs the deterministic path (no translation, no LLM router).
-    chat_model: Any | None = None
+    # The LangChain chat model (Azure OpenAI). Required: t2pbi is an agentic accelerator and every
+    # run uses the LLM. Its failures degrade (a calculation stays BLANK(), a sheet is skipped) and
+    # are reported. Tests and offline scoring pass t2pbi.llm.NoAnswerChat, which never answers.
+    chat_model: Any
     # Run the external validators over the written project: TMDL (TOM) and PBIR
     # (powerbi-report-author). Each is skipped on its own when its tool isn't installed.
     run_output_validation: bool = True
     # Translate passes per calculated field: the first attempt plus repairs.
     max_translation_attempts: int = 2
     # After validation, let the refinement agent fix what the first pass got wrong (needs
-    # chat_model and validation on; Power BI Desktop for the review). Off by default.
+    # validation on; Power BI Desktop for the review). Off by default.
     refine: bool = False
     # Agent runs in one refinement (a retry of a refused page counts), and model calls per run.
     max_refine_items: int = 10

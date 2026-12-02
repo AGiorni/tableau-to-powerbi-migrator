@@ -2,7 +2,7 @@
 
 Prefers Entra ID (passwordless) auth via ``DefaultAzureCredential``; falls back to an API key
 only when ``T2PBI_AZURE_OPENAI_API_KEY`` is set. Returns ``None`` when Azure OpenAI is not
-configured so callers can degrade to the deterministic path.
+configured; the CLI then stops, since a migration needs the LLM.
 """
 
 from __future__ import annotations

@@ -17,6 +17,7 @@ from t2pbi.fidelity.project import Page, Project, Visual
 from t2pbi.fidelity.references import match_screenshots
 from t2pbi.fidelity.structural import matches
 from t2pbi.graph import MigrationContext, migrate
+from t2pbi.llm import NoAnswerChat
 
 _ROOT = Path(__file__).resolve().parents[1]
 _EXPECTATION_FILES = sorted((_ROOT / "samples").glob("*/expected.toml"))
@@ -25,7 +26,7 @@ _EXPECTATION_FILES = sorted((_ROOT / "samples").glob("*/expected.toml"))
 @pytest.mark.parametrize("expectations", _EXPECTATION_FILES, ids=lambda p: p.parent.name)
 def test_sample_fidelity_matches_expectations(expectations, tmp_path):
     expected = load_expectations(expectations)
-    migrate(expectations.parent / expected.workbook, tmp_path, MigrationContext(run_output_validation=False))
+    migrate(expectations.parent / expected.workbook, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
 
     results = score_structural(expected, read_project(tmp_path))
 

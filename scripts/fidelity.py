@@ -41,7 +41,7 @@ from t2pbi.fidelity.derived import derive_expectations
 from t2pbi.fidelity.references import match_screenshots
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.ingest import load_workbook
-from t2pbi.llm import build_chat_model
+from t2pbi.llm import NoAnswerChat, build_chat_model
 from t2pbi.observe import LiveLog
 from t2pbi.observe.phoenix import enable_phoenix
 from t2pbi.parse import parse_workbook
@@ -80,13 +80,14 @@ def main(argv: list[str] | None = None) -> int:
 
     names = args.workbooks or sorted(p.parent.name for p in _SAMPLES.glob("*/expected.toml"))
     args.llm = args.llm or args.refine
-    chat = build_chat_model() if (args.llm or args.render) else None
+    # Without --llm, a stand-in that never answers: offline, and identical on every run.
+    chat = build_chat_model() if (args.llm or args.render) else NoAnswerChat()
     if args.llm and chat is None:
         print("--llm given but no Azure OpenAI configured (T2PBI_AZURE_OPENAI_*).", file=sys.stderr)
         return 2
 
     enable_phoenix()  # traces to a local Phoenix, if T2PBI_PHOENIX=true
-    live = () if args.quiet else (LiveLog(max_agent_steps=MigrationContext().max_agent_steps),)
+    live = () if args.quiet else (LiveLog(max_agent_steps=MigrationContext.max_agent_steps),)
     out_root = Path(args.out)
     if args.local:
         return _score_corpus(Path(args.local), out_root, chat if args.llm else None, live)
@@ -100,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
             _SAMPLES / name / expected.workbook,
             project_dir,
             MigrationContext(
-                chat_model=chat if args.llm else None,
+                chat_model=chat if args.llm else NoAnswerChat(),
                 run_output_validation=args.refine,  # refinement runs after validation
                 refine=args.refine,
                 reference_images=str(references) if references.is_dir() else None,

@@ -10,6 +10,7 @@ import pytest
 
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.ingest import load_workbook
+from t2pbi.llm import NoAnswerChat
 from t2pbi.parse import parse_workbook
 from t2pbi.refine import agent
 from t2pbi.refine.agent import build_brief, make_tools, run_agent, tableau_facts
@@ -24,7 +25,7 @@ DASHBOARD = "Executive Overview"
 @pytest.fixture(scope="module")
 def book1_project(tmp_path_factory):
     out = tmp_path_factory.mktemp("book1")
-    migrate(BOOK1, out, MigrationContext(run_output_validation=False))
+    migrate(BOOK1, out, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     return out
 
 

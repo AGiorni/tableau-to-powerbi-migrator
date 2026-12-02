@@ -16,12 +16,10 @@ graph TD
     START([start]) --> ingest
     ingest --> map_model
     map_model -.->|translate| translate_expressions
-    map_model -.->|no_llm| flag_untranslated
     map_model -.->|nothing_to_translate| map_visuals
     translate_expressions --> validate_expressions
     validate_expressions -.->|repair| translate_expressions
     validate_expressions -.->|done| map_visuals
-    flag_untranslated --> map_visuals
     map_visuals --> validate_model
     validate_model --> assemble
     assemble -.->|validate| validate_tmdl
@@ -49,10 +47,12 @@ graph TD
 Dotted edges are decisions made by a router at run time. Regenerate the exact diagram from the
 code with `python -c "from t2pbi.graph import build_graph; print(build_graph().get_graph().draw_mermaid())"`.
 
-Deterministic code does parsing and generation. LLMs (Azure OpenAI) are used only where the
+Deterministic code does parsing and generation. The LLM (Azure OpenAI) is used where the
 workbook is genuinely ambiguous: calculated field → DAX translation (with a validate-and-repair
-loop) and visual mapping for worksheets no rule matches. With no LLM configured, the graph
-takes the deterministic route and still produces an openable project.
+loop) and visual mapping for worksheets no rule matches. t2pbi is an agentic accelerator, so the
+LLM is required: the CLI won't run without it. An unusable answer still degrades and is reported
+(the calculation stays `BLANK()` with an error, the sheet is skipped with a warning), so the
+project always opens.
 
 ## Status
 
@@ -104,10 +104,10 @@ cd tools; npm ci; cd ..
 dotnet publish tools\tmdl-validate -c Release -o tools\tmdl-validate\bin\publish
 ```
 
-Run a migration (deterministic path, no LLM calls):
+Run a migration (needs Azure OpenAI: `T2PBI_AZURE_OPENAI_*` in `.env`, see `.env.example`):
 
 ```powershell
-t2pbi migrate .\samples\Book1\Book1.twb --out .\out --no-llm --report .\out\report.json
+t2pbi migrate .\samples\Book1\Book1.twb --out .\out --report .\out\report.json
 ```
 
 The model keeps each workbook's own connections, so the migrated report refreshes from the
