@@ -738,6 +738,7 @@ def _parse_worksheet(ws_el: etree._Element, shown: dict[str, str] | None = None)
         table_calcs=_parse_table_calcs(ws_el),
         dual_axes=_parse_dual_axes(ws_el),
         axis_marks=_parse_axis_marks(ws_el),
+        label=_parse_label(ws_el),
         is_map=_is_map_worksheet(ws_el),
         size_bar=next((ref for enc in ws_el.iterfind(".//style-rule[@element='mark']/encoding[@attr='size-bar']")
                        if (ref := _parse_field_ref(enc.get("field"))) is not None), None),
@@ -758,6 +759,37 @@ def _parse_dual_axes(ws_el: etree._Element) -> dict[str, list[str]]:
         if enc.get("fold") == "true" and (ref := _parse_field_ref(enc.get("field"))) is not None:
             folded.setdefault(enc.get("scope") or "", []).append(ref.raw)
     return folded
+
+
+_LABEL_INSERT = re.compile(r"<(\[[^<>]+\]\.\[[^<>]+\])>")
+
+
+def _parse_label(ws_el: etree._Element) -> list[list[str | TableauFieldRef]]:
+    """The first pane's customized label, line by line, as static text and field refs. The runs
+    are joined first: an insert may span three runs (``<``, ``[ds].[field]``, ``>``). Tableau's
+    paragraph marks are dropped; blank lines too. [] when a line inserts a field not read."""
+
+    label = ws_el.find("./table/panes/pane/customized-label")
+    if label is None:
+        return []
+    text = _PARAGRAPH_MARK.sub("", "".join(run.text or "" for run in label.iterfind("./formatted-text/run")))
+    lines: list[list[str | TableauFieldRef]] = []
+    for line in text.split("\n"):
+        parts: list[str | TableauFieldRef] = []
+        last = 0
+        for m in _LABEL_INSERT.finditer(line):
+            if m.start() > last:
+                parts.append(line[last:m.start()])
+            ref = _parse_field_ref(m.group(1))
+            if ref is None:
+                return []
+            parts.append(ref)
+            last = m.end()
+        if last < len(line):
+            parts.append(line[last:])
+        if any(not isinstance(p, str) or p.strip() for p in parts):
+            lines.append(parts)
+    return lines
 
 
 def _parse_axis_marks(ws_el: etree._Element) -> dict[str, str]:

@@ -49,6 +49,9 @@ class MappingDecision(BaseModel):
     sort_field: PBIFieldRef | None = None
     sort_descending: bool = True
     data_bars: bool = False
+    # A KPI card laid out as Tableau's text block: its heading and the line under the callout.
+    card_label: str | None = None
+    card_reference: PBIFieldRef | None = None
     source: DecisionSource = DecisionSource.RULES
     confidence: float = 1.0
     rationale: str = ""

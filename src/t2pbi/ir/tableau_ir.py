@@ -289,6 +289,11 @@ class TableauWorksheet(BaseModel):
         description="Per shelf ('rows'/'cols'), the measures drawn on a dual axis with the one "
         "before them (Tableau folds their axes), as column-instance names (TableauFieldRef.raw).",
     )
+    label: list[list[str | TableauFieldRef]] = Field(
+        default_factory=list,
+        description="The marks' customized label, line by line: static text and the fields it "
+        "inserts (<[ds].[sum:Sales:qk]>). A KPI sheet lays its numbers out this way.",
+    )
     axis_marks: dict[str, str] = Field(
         default_factory=dict,
         description="The mark each measure's own pane draws, by its column-instance name "

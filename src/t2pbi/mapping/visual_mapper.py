@@ -44,7 +44,7 @@ from t2pbi.ir.tableau_ir import (
     counted_table,
     strip_brackets,
 )
-from t2pbi.mapping import date_levels, quick_calcs
+from t2pbi.mapping import date_levels, kpi_labels, quick_calcs
 from t2pbi.mapping.model_mapper import row_count_measure_name
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_catalog import VISUAL_CATALOG, enforce_wells
@@ -245,6 +245,8 @@ def _to_visual(
         sort_field=sort_field,
         sort_descending=sort_descending,
         data_bars=decision.data_bars and decision.visual_type in ("tableEx", "pivotTable"),
+        card_label=decision.card_label if decision.visual_type == "cardVisual" else None,
+        card_reference=decision.card_reference if decision.visual_type == "cardVisual" else None,
         **_VISUAL_BOX,
     )
 
@@ -558,6 +560,21 @@ def _map_worksheet(
                                                  for f in resolve_all([e.field]) if f.kind is not FieldKind.COLUMN]])
     has_dimension = any(f.kind is FieldKind.COLUMN for f in [*row_dims, *col_dims, *encoding_fields])
     if card_measures and not has_dimension and not values_table:
+        callout = kpi_labels.callout_name(ws.name)
+        label = kpi_labels.split_label(ws)
+        if callout in measure_table and label is not None:
+            # Tableau's KPI text block: the card shows the label's lines as one callout and a
+            # reference under it (see kpi_labels); the fields stay in the tooltips.
+            reference = kpi_labels.reference_name(ws.name)
+            return MappingDecision(
+                visual_type="cardVisual",
+                wells={"Data": [PBIFieldRef(entity=measure_table[callout], property=callout, kind=FieldKind.MEASURE)],
+                       "Tooltips": _dedup([*card_measures, *tooltip_measures])},
+                card_label=label.heading,
+                card_reference=PBIFieldRef(entity=measure_table[reference], property=reference,
+                                           kind=FieldKind.MEASURE) if reference in measure_table else None,
+                rationale="KPI text block (a customized label of measures) -> card with a reference label.",
+            )
         return MappingDecision(
             visual_type="cardVisual",
             wells={"Data": card_measures, "Tooltips": [f for f in tooltip_measures if f not in card_measures]},

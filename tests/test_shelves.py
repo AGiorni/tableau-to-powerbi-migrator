@@ -115,6 +115,62 @@ def test_bars_and_a_line_on_a_dual_axis_are_a_combo_chart(tmp_path, profit_mark,
         assert _bound(visual)["Y"] == [bars] and _bound(visual)["Y2"] == [line]
 
 
+def test_a_kpi_text_block_is_one_card_with_a_reference_label(tmp_path):
+    # superstore_business "Total Sales": nothing on the shelves, the label lays the numbers out:
+    # a heading, the value with its arrow, then "Previous 7 days: <prior> (<change>)". Bound field
+    # by field, the card drew a row of tiny tiles.
+    label = ("<customized-label><formatted-text><run>Sales</run><run>Æ\n</run>"
+             "<run>&lt;[d].[sum:Amount:qk]&gt;&lt;[d].[usr:Calculation_1:qk]&gt;</run>"
+             "<run>\nPrevious: &lt;</run><run>[d].[sum:Profit:qk]</run><run>&gt; (&quot;x&quot;)</run>"
+             "</formatted-text></customized-label>")
+    encodings = ("<text column='[d].[sum:Amount:qk]' /><text column='[d].[usr:Calculation_1:qk]' />"
+                 "<text column='[d].[sum:Profit:qk]' />")
+    ws, visual = _sheet(tmp_path, "", "", "Text", encodings=encodings + "</encodings>" + label + "<encodings>")
+
+    assert [[p if isinstance(p, str) else p.field for p in line] for line in ws.label] == [
+        ["Sales"], ["Amount", "Calculation_1"], ["Previous: ", "Profit", ' ("x")']]
+    assert visual.visual_type == "cardVisual"
+    assert _bound(visual) == {"Data": ["S (callout)"], "Tooltips": ["Amount", "Deal Count", "Profit"]}
+    assert visual.card_label == "Sales"
+    assert visual.card_reference.property == "S (reference)"
+
+    # One tile; the heading as its label; the reference under the callout, selected as Desktop
+    # needs it (with the metadata selector alone Desktop draws no reference label).
+    from t2pbi.emit.pbir_writer import build_visual_json
+
+    objects = build_visual_json(visual)["visual"]["objects"]
+    callout = {"metadata": "Deals.S (callout)"}
+    assert objects["layout"][0]["properties"]["maxTiles"]["expr"]["Literal"]["Value"] == "1D"
+    assert objects["label"][0]["selector"] == callout
+    assert objects["label"][0]["properties"]["text"]["expr"]["Literal"]["Value"] == "'Sales'"
+    reference = objects["referenceLabel"][0]
+    assert reference["properties"]["value"]["expr"]["Measure"]["Property"] == "S (reference)"
+    assert reference["selector"] == {"data": [{"dataViewWildcard": {"matchingOption": 0}}], **callout, "id": "1"}
+    assert objects["referenceLabelTitle"][0]["properties"]["show"]["expr"]["Literal"]["Value"] == "false"
+
+
+def test_kpi_label_measures_join_the_lines_text_and_fields(tmp_path):
+    label = ("<customized-label><formatted-text><run>&lt;[d].[sum:Amount:qk]&gt; CW</run><run>Æ\n</run>"
+             "<run>&lt;[d].[sum:Profit:qk]&gt; PW</run></formatted-text></customized-label>")
+    twb = tmp_path / "k.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource caption='Deals' name='d'>"
+        "<column datatype='real' default-format='c&quot;$&quot;#,##0' name='[Amount]' role='measure' "
+        "type='quantitative' /><column datatype='real' name='[Profit]' role='measure' type='quantitative' />"
+        "</datasource></datasources><worksheets><worksheet name='K'><table>"
+        "<view><datasources><datasource name='d' /></datasources></view>"
+        f"<panes><pane><mark class='Text' /><encodings><text column='[d].[sum:Amount:qk]' />"
+        f"<text column='[d].[sum:Profit:qk]' /></encodings>{label}</pane></panes>"
+        "<rows /><cols /></table></worksheet></worksheets></workbook>",
+        encoding="utf-8",
+    )
+    model = map_model(parse_workbook(load_workbook(twb)), MigrationReport()).model
+    measures = {m.name: m.expression for t in model.tables for m in t.measures}
+    # A number keeps its Tableau format; a field without one is written as it is.
+    assert measures["K (callout)"] == "FORMAT(SUM('Deals'[Amount]), \"\"\"$\"\"#,##0\") & \" CW\""
+    assert measures["K (reference)"] == "SUM('Deals'[Profit]) & \" PW\""
+
+
 @pytest.mark.parametrize("mark", ["Circle", "Shape"])
 def test_a_list_laid_out_on_constant_axes_is_a_table(tmp_path, mark):
     # call_center's call log: a row per Id, MIN(1) repeated across Columns to space the panes out,

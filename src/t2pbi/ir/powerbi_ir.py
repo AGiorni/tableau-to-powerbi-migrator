@@ -214,6 +214,10 @@ class PBIVisual(BaseModel):
     )
     paragraphs: list[PBIParagraph] = Field(default_factory=list, description="A textbox's text.")
     background: str | None = Field(default=None, description="A background colour drawn behind the visual.")
+    card_label: str | None = Field(default=None, description="A card's label in place of its measure's name.")
+    card_reference: PBIFieldRef | None = Field(
+        default=None, description="A measure a card shows as a reference label under its callout."
+    )
 
 
 def new_object_name() -> str:

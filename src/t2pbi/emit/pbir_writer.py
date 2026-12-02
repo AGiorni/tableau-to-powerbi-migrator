@@ -199,6 +199,8 @@ def _visual_body(visual: PBIVisual, query: dict | None) -> dict:
     if visual.visual_type in _SMOOTHED_TYPES:
         # Tableau joins a line's points with straight segments; the base theme smooths them.
         objects["lineStyles"] = [{"properties": {"lineChartType": string_literal("linear")}}]
+    if visual.visual_type == "cardVisual" and (visual.card_label or visual.card_reference):
+        objects |= kpi_card_objects(visual)
     if objects:
         body["objects"] = objects
     return body
@@ -271,6 +273,33 @@ def data_bars_object(visual: PBIVisual) -> list[dict]:
         bars |= {"reverseDirection": literal("false"), "hideText": literal("false")}
         entries.append({"properties": {"dataBars": bars}, "selector": {"metadata": _refs(field)[0]}})
     return entries
+
+
+def kpi_card_objects(visual: PBIVisual) -> dict:
+    """A card laid out as Tableau's KPI text block: one tile, its label the block's heading, and the
+    reference measure drawn under the callout with no title of its own.
+
+    Each object is selected by the callout's queryRef. The reference label also needs a data
+    wildcard selector and an id: with the metadata alone, or no selector, Desktop draws no
+    reference label (Desktop-verified on superstore_business, Consumer Sales)."""
+
+    callout = visual.wells.get("Data", [])
+    if not callout:
+        return {}
+    selector = {"metadata": _refs(callout[0])[0]}
+    objects: dict = {"layout": [{"properties": {"maxTiles": literal("1D")}}]}
+    if visual.card_label:
+        objects["label"] = [{"properties": {"show": literal("true"), "text": string_literal(visual.card_label)},
+                             "selector": selector}]
+    if visual.card_reference:
+        objects["referenceLabel"] = [{
+            # A property value is an expression: {"expr": {"Measure": ...}}. The bare measure is
+            # ignored without an error (Desktop-verified).
+            "properties": {"value": {"expr": field_expression(visual.card_reference)}},
+            "selector": {"data": [{"dataViewWildcard": {"matchingOption": 0}}], **selector, "id": "1"},
+        }]
+        objects["referenceLabelTitle"] = [{"properties": {"show": literal("false")}, "selector": selector}]
+    return objects
 
 
 def title_object(title: str | None, show: bool = True) -> list[dict]:
