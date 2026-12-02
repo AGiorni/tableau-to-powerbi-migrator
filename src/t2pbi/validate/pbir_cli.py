@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from t2pbi.mapping.report import IssueSeverity
-from t2pbi.toolchain import command, find_node_tool
+from t2pbi.toolchain import command, find_node_tool, run_tool
 
 _CLI = "powerbi-report-author"
 # The offline schema fetch failing is an environment artifact, not a defect in the file.
@@ -36,11 +36,8 @@ def run_report_author(*cli_args: str, timeout: float = 120.0) -> dict | None:
 
     args = command(exe, *cli_args)
     try:
-        # check=False: a validation failure is a non-zero exit but still prints the diagnostics.
-        # UTF-8: the JSON names the report's own pages and files; the Windows code page can't decode them all.
-        proc = subprocess.run(
-            args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False
-        )
+        # A validation failure is a non-zero exit but still prints the diagnostics.
+        proc = run_tool(args, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
 

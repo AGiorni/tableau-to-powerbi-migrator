@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from t2pbi.graph import MigrationContext, migrate
+from t2pbi.llm import NoAnswerChat
 from t2pbi.validate.report_refs import check_report_references
 
 _SAMPLES = sorted((Path(__file__).resolve().parents[1] / "samples").glob("*/*.twb"))
@@ -15,13 +16,13 @@ _SAMPLES = sorted((Path(__file__).resolve().parents[1] / "samples").glob("*/*.tw
 
 @pytest.mark.parametrize("workbook", _SAMPLES, ids=lambda p: p.stem)
 def test_every_sample_references_only_what_its_model_has(workbook, tmp_path):
-    migrate(workbook, tmp_path, MigrationContext(run_output_validation=False))
+    migrate(workbook, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     assert [str(p) for p in check_report_references(tmp_path)] == []
 
 
 @pytest.fixture
 def book1(book1_twb, tmp_path):
-    migrate(book1_twb, tmp_path, MigrationContext(run_output_validation=False))
+    migrate(book1_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     return tmp_path
 
 

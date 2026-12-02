@@ -23,6 +23,14 @@
   --llm-soft: #f0eafc;
   --warn: #b3261e;
   --warn-soft: #fbecea;
+  --ok: #1f7a4c;
+  --pbi: #8a5a00;
+  --pbi-soft: #fdf1d8;
+  --tab: #146b84;
+  --tab-soft: #e1f0f5;
+  --loc: #4a5566;
+  --loc-soft: #edf0f4;
+  --band: #eef1f7;
   --display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
   --sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -32,6 +40,7 @@
     --bg: #10131a; --surface: #171b24; --sunk: #131720; --fg: #e5e9f0; --muted: #9ba4b4;
     --line: #2b3240; --line-strong: #4a5468; --accent: #86a8ff; --accent-soft: #1a2442;
     --llm: #b8a1ff; --llm-soft: #231c3a; --warn: #ff8c82; --warn-soft: #3a1c1a;
+    --ok: #5fd39a; --pbi: #f2c14e; --pbi-soft: #33280f; --tab: #74c3da; --tab-soft: #10303a; --loc: #aeb7c6; --loc-soft: #232a37; --band: #141924;
     color-scheme: dark;
   }
 }
@@ -39,6 +48,7 @@
   --bg: #10131a; --surface: #171b24; --sunk: #131720; --fg: #e5e9f0; --muted: #9ba4b4;
   --line: #2b3240; --line-strong: #4a5468; --accent: #86a8ff; --accent-soft: #1a2442;
   --llm: #b8a1ff; --llm-soft: #231c3a; --warn: #ff8c82; --warn-soft: #3a1c1a;
+    --ok: #5fd39a; --pbi: #f2c14e; --pbi-soft: #33280f; --tab: #74c3da; --tab-soft: #10303a; --loc: #aeb7c6; --loc-soft: #232a37; --band: #141924;
   color-scheme: dark;
 }
 
@@ -51,7 +61,7 @@ body {
   padding-right: max(16px, env(safe-area-inset-right, 0px));
   padding-block: 32px 64px;
 }
-.wrap { max-width: 980px; margin: 0 auto; display: grid; gap: 48px; }
+.wrap { max-width: 1240px; margin: 0 auto; display: grid; gap: 48px; }
 header { display: grid; gap: 12px; }
 .eyebrow { font: 600 12px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 h1 { font: 600 clamp(28px, 5vw, 40px)/1.1 var(--display); margin: 0; text-wrap: balance; }
@@ -146,6 +156,113 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
 
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
 html { scroll-behavior: smooth; }
+
+[hidden] { display: none !important; }
+/* Grid children shrink to the page; wide diagrams and tables scroll inside their own frame. */
+.wrap > *, section > *, figure > * { min-width: 0; }
+
+/* ---------- The graph (drawn by script from #graph-spec) ----------
+   Two kinds of line only: solid neutral = always the next node; dashed accent + named pill = a
+   router's decision. Tools are badges on the nodes, coloured by family, never lines. */
+.changes { display: grid; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; }
+.changes-title { font: 600 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.changes ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 14px; }
+.changes li { max-width: 110ch; }
+.changes-nodes { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 4px; }
+.dt-new { font: 600 11px var(--mono); color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
+
+.graph-legend { display: grid; gap: 10px; font-size: 13px; color: var(--muted); }
+.lg-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+.lg-item, .lg-tool { display: inline-flex; align-items: center; gap: 8px; }
+.lg-label { width: 100%; }
+.lg-next { stroke: var(--fg); stroke-width: 1.6; }
+.lg-route { stroke: var(--accent); stroke-width: 1.8; stroke-dasharray: 6 4; }
+.lg-pill, .route-pill { font: 600 11px var(--mono); color: var(--accent); background: var(--surface); border: 1.5px solid var(--accent); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
+.lg-agent { display: inline-block; width: 22px; height: 14px; border-radius: 4px; background: var(--llm-soft); border: 1.5px solid var(--llm); }
+.lg-new { font: 600 11px var(--mono); color: var(--accent); }
+.lg-tool-name { color: var(--fg); }
+
+.graph-layout { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.graph-frame { padding: 8px; }
+.graph-frame svg.g { min-width: 760px; }
+.details { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; display: grid; gap: 16px; font-size: 14px; min-width: 0; }
+@media (min-width: 1180px) {
+  .graph-layout { grid-template-columns: minmax(0, 1fr) 380px; }
+  .details { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 16px); max-height: calc(100vh - 32px); overflow: auto; }
+}
+.trace { margin: 4px 4px 8px; font-size: 13px; color: var(--fg); display: flex; gap: 10px; align-items: center; }
+.trace button, .node-btn, .chip-btn, .tool-badge { font: inherit; cursor: pointer; }
+.trace button { font-size: 12px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); border-radius: 4px; padding: 1px 8px; }
+
+/* stage bands */
+.g .g-band rect { fill: var(--band); }
+.g .g-stage { font: 600 11px var(--mono); letter-spacing: .08em; fill: var(--muted); }
+.g .g-stage-note { font: 11px var(--sans); fill: var(--muted); }
+
+/* edges */
+.g .e path { fill: none; }
+.g .e-next path { stroke: var(--fg); stroke-width: 1.4; }
+.g .e-next .e-head { fill: var(--fg); }
+.g .e-route path { stroke: var(--accent); stroke-width: 1.6; stroke-dasharray: 6 4; }
+.g .e-route .e-head { fill: var(--accent); }
+.g .e.on path { stroke-width: 2.8; stroke-dasharray: none; }
+.g .e-lab rect { fill: var(--surface); stroke: var(--accent); stroke-width: 1.4; }
+.g .e-lab-t { font: 600 10.5px var(--mono); fill: var(--accent); }
+.g .e-lab.on rect { fill: var(--accent); }
+.g .e-lab.on .e-lab-t { fill: var(--surface); }
+.g .g-endstub rect { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.2; }
+.g .g-endstub-t { font: 600 10px var(--mono); fill: var(--accent); }
+.g.tracing .g-edges, .g.tracing .g-labels { opacity: .35; }
+
+/* nodes */
+.g .g-node { cursor: pointer; outline: none; }
+.g .g-card { fill: var(--surface); stroke: var(--line-strong); stroke-width: 1.2; }
+.g .g-agent .g-card { fill: var(--llm-soft); stroke: var(--llm); stroke-width: 1.6; }
+.g .g-terminal .g-card { fill: var(--accent-soft); stroke: var(--accent); }
+.g .g-node:hover .g-card { stroke: var(--accent); }
+.g .g-node:focus-visible .g-card { stroke: var(--accent); stroke-width: 3; }
+.g .g-node.sel .g-card { stroke: var(--accent); stroke-width: 2.6; }
+.g .g-changed { font: 600 10.5px var(--mono); fill: var(--accent); }
+.g.tracing .g-changed { display: none; }
+.g .g-trace-tag { font: 600 10.5px var(--mono); fill: var(--fg); }
+.g .g-node.dim { opacity: .28; }
+.g .g-node.hit .g-card, .g .g-node.tr-w .g-card { stroke: var(--ok); stroke-width: 2.6; }
+.g .g-node.tr-r .g-card { stroke: var(--accent); stroke-width: 2.6; stroke-dasharray: 5 3; }
+
+/* tool badges: SVG and HTML share the family colours */
+.g .g-badge rect { stroke-width: 1; }
+.g .g-badge-t { font: 600 9.5px var(--sans); }
+.g .fam-llm rect { fill: var(--llm-soft); stroke: var(--llm); } .g .fam-llm .g-badge-t { fill: var(--llm); }
+.g .fam-pbi rect { fill: var(--pbi-soft); stroke: var(--pbi); } .g .fam-pbi .g-badge-t { fill: var(--pbi); }
+.g .fam-tableau rect { fill: var(--tab-soft); stroke: var(--tab); } .g .fam-tableau .g-badge-t { fill: var(--tab); }
+.g .fam-local rect { fill: var(--loc-soft); stroke: var(--loc); } .g .fam-local .g-badge-t { fill: var(--loc); }
+.tool-badge { font: 600 11px var(--sans); border-radius: 4px; padding: 0 6px; border: 1px solid; line-height: 18px; white-space: nowrap; }
+.tool-badge.fam-llm { color: var(--llm); background: var(--llm-soft); border-color: var(--llm); }
+.tool-badge.fam-pbi { color: var(--pbi); background: var(--pbi-soft); border-color: var(--pbi); }
+.tool-badge.fam-tableau { color: var(--tab); background: var(--tab-soft); border-color: var(--tab); }
+.tool-badge.fam-local { color: var(--loc); background: var(--loc-soft); border-color: var(--loc); }
+.tool-badge[aria-pressed="true"] { outline: 2px solid var(--ok); outline-offset: 1px; }
+
+/* the details panel */
+.details h3.dt-name { font: 600 18px var(--mono); margin: 2px 0 6px; }
+.details h4 { font: 600 11px var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+.details p { margin: 0; }
+.dt-io { display: grid; gap: 12px; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.chip-btn { font: 12px var(--mono); color: var(--fg); background: var(--sunk); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; }
+.chip-btn:hover, .node-btn:hover { border-color: var(--accent); }
+.chip-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.ctx-chip { font: 12px var(--mono); color: var(--muted); border: 1px dashed var(--line-strong); border-radius: 4px; padding: 1px 6px; white-space: nowrap; }
+.node-btn { font: 600 12px var(--mono); color: var(--accent); background: none; border: 1px solid transparent; border-radius: 4px; padding: 0 3px; }
+.dt-tools, .dt-routes, .dt-from { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.dt-tools li { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; }
+.dt-routes li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.dt-routes .when { width: 100%; color: var(--muted); font-size: 13px; padding-left: 2px; }
+.next-mark { font: 600 11px var(--mono); color: var(--fg); border: 1.5px solid var(--fg); border-radius: 999px; padding: 0 7px; }
+.dt-code { display: grid; gap: 2px; font: 12px var(--mono); color: var(--muted); }
+.none { color: var(--muted); }
+.router-ref { white-space: nowrap; color: var(--muted); font-size: 13px; }
+#state .table-wrap td:nth-child(3), #state .table-wrap td:nth-child(4) { white-space: normal; }
 </style>
 </head>
 <body>
@@ -159,6 +276,7 @@ html { scroll-behavior: smooth; }
   <nav aria-label="Sections">
     <ol>
       <li><a href="#pipeline">Graph</a></li>
+      <li><a href="#state">State</a></li>
       <li><a href="#visuals">Worksheet → visual</a></li>
       <li><a href="#mapping">What becomes what</a></li>
       <li><a href="#llm">LLM calls</a></li>
@@ -168,252 +286,531 @@ html { scroll-behavior: smooth; }
   </nav>
 </header>
 
-<!-- 1. PIPELINE -->
+<!-- 1. PIPELINE: drawn from the JSON spec below; tests/test_architecture_doc.py checks it against build_graph() -->
 <section id="pipeline">
   <div class="section-head">
     <h2>The graph</h2>
-    <p>One LangGraph <code>StateGraph</code> runs every migration, from the CLI and from tests alike. Nodes read <code>MigrationState</code> and return partial updates; routers pick the next node by name. The chat model and run flags travel separately in <code>MigrationContext</code>.</p>
+    <p>One LangGraph <code>StateGraph</code> runs every migration, from the CLI and from tests alike. Each box is a node: it reads fields of <code>MigrationState</code>, may use outside tools, and returns the fields it changed. Settings and clients travel separately in <code>MigrationContext</code>. Select a box to see its inputs, outputs, tools and routes.</p>
   </div>
-  <figure>
-    <div class="frame">
-      <svg class="d" viewBox="0 0 880 1800" role="img" aria-label="The CLI builds a MigrationContext and invokes the graph. ingest, then map_model; with --use-packaged-data, unpack_extracts (a .twbx's data to CSV) runs between them. A router after map_model picks translate, no_llm or nothing_to_translate. translate_expressions calls Azure OpenAI, then validate_expressions either loops back on the repair route or continues on done to map_visuals. flag_untranslated and the nothing_to_translate route also lead to map_visuals, which may call the LLM for unmatched sheets and checks roles against the visual catalog. Then validate_model, assemble, and a router that either runs validate_tmdl and validate_pbir through Microsoft's checkers or skips to the end. With --refine and an LLM, a router after validate_pbir runs the refinement: prepare_workspace makes the project a git repository; open_desktop opens it in Power BI Desktop with data loaded, unless the run uses checks only; assess builds the work list from derived checks, the report and the visual judge; then a loop of pick_item, fix_item (the agent, calling Azure OpenAI, edits the report's PBIR JSON with every save validated) and review_item (commit if the gates pass, else revert and retry once) runs while work and budget remain; finalize_refine closes Desktop and reports.">
-        <defs>
-          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-fg"/></marker>
-          <marker id="ahm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-muted"/></marker>
-          <marker id="ahl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-llm"/></marker>
-          <marker id="aha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-acc"/></marker>
-        </defs>
 
-        <!-- CLI + context -->
-        <rect class="box" x="236" y="16" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="38">t2pbi migrate &lt;file&gt;</text>
-        <text class="t-desc" x="252" y="58">cli.py → migrate() → graph.invoke()</text>
-        <rect class="box-ext" x="620" y="16" width="244" height="80" rx="6"/>
-        <text class="t-title" x="634" y="38">MigrationContext</text>
-        <text class="t-desc" x="634" y="56">chat_model · run_output_validation</text>
-        <text class="t-desc" x="634" y="72">max_translation_attempts · refine</text>
-        <text class="t-desc" x="634" y="88">use_desktop · budgets · references</text>
-        <line class="ln" x1="524" y1="44" x2="618" y2="44" marker-end="url(#ah)"/>
-        <text class="t-lab" x="571" y="38" text-anchor="middle">builds</text>
-        <line class="ln" x1="380" y1="72" x2="380" y2="110" marker-end="url(#ah)"/>
-        <text class="t-lab" x="390" y="95">MigrationState(input_path, out_dir)</text>
+  <div class="changes" aria-label="Changed lately">
+    <span class="changes-title">Changed lately</span>
+    <ul id="changes"></ul>
+  </div>
 
-        <!-- ingest -->
-        <rect class="box" x="236" y="112" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="134">ingest</text>
-        <text class="t-desc" x="252" y="154">unzip .twbx → lxml → parse_workbook()</text>
-        <!-- unpack_extracts -->
-        <line class="ln-route" x1="524" y1="140" x2="578" y2="140" marker-end="url(#aha)"/>
-        <text class="t-route" x="551" y="133" text-anchor="middle">packaged_data</text>
-        <line class="ln-route" x1="380" y1="168" x2="380" y2="206" marker-end="url(#aha)"/>
-        <text class="t-route" x="390" y="191">source_connections</text>
-        <rect class="box" x="580" y="112" width="284" height="56" rx="6"/>
-        <text class="t-name" x="596" y="134">unpack_extracts</text>
-        <text class="t-desc" x="596" y="154">.twbx extract → data/*.csv (Hyper API)</text>
-        <path class="ln" d="M722 168 V236 H526" marker-end="url(#ah)"/>
-        <text class="t-desc" x="732" y="222">(opt-in)</text>
-        <text class="t-lab" x="732" y="204">CSV files</text>
-
-        <!-- map_model -->
-        <rect class="box" x="236" y="208" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="230">map_model</text>
-        <text class="t-desc" x="252" y="250">tables, M, joins, calc columns, BLANK() calcs</text>
-
-        <!-- router after map_model -->
-        <line class="ln-route" x1="380" y1="264" x2="380" y2="318" marker-end="url(#aha)"/>
-        <text class="t-route" x="390" y="296">translate</text>
-        <path class="ln-route" d="M236 252 H126 V318" marker-end="url(#aha)"/>
-        <text class="t-route" x="181" y="268" text-anchor="middle">no_llm</text>
-        <path class="ln-route" d="M236 228 H30 V570 H234" marker-end="url(#aha)"/>
-        <text class="t-route" x="133" y="222" text-anchor="middle">nothing_to_translate</text>
-
-        <!-- flag_untranslated -->
-        <rect class="box" x="56" y="320" width="140" height="56" rx="6"/>
-        <text class="t-name-s" x="66" y="342">flag_untranslated</text>
-        <text class="t-desc" x="66" y="362">BLANK() + warning</text>
-        <path class="ln" d="M126 376 V542 H234" marker-end="url(#ah)"/>
-
-        <!-- translate_expressions -->
-        <rect class="box-llm" x="236" y="320" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="342">translate_expressions</text>
-        <text class="t-desc" x="252" y="362">LLM drafts DAX for each pending calc</text>
-        <rect class="pill" x="478" y="330" width="34" height="16" rx="8"/>
-        <text class="t-pill" x="495" y="342" text-anchor="middle">LLM</text>
-        <line class="ln" x1="380" y1="376" x2="380" y2="414" marker-end="url(#ah)"/>
-        <text class="t-lab" x="390" y="399">dax_candidates</text>
-
-        <!-- validate_expressions + repair loop -->
-        <rect class="box" x="236" y="416" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="438">validate_expressions</text>
-        <text class="t-desc" x="252" y="458">accept valid DAX, else keep feedback</text>
-        <path class="ln-route" d="M524 444 H552 V360 H526" marker-end="url(#aha)"/>
-        <text class="t-route" transform="translate(546 402) rotate(-90)" text-anchor="middle">repair</text>
-        <line class="ln-route" x1="380" y1="472" x2="380" y2="526" marker-end="url(#aha)"/>
-        <text class="t-route" x="390" y="503">done</text>
-
-        <!-- map_visuals -->
-        <rect class="box-llm" x="236" y="528" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="550">map_visuals</text>
-        <text class="t-desc" x="252" y="570">visible sheets &amp; dashboards → pages</text>
-        <rect class="pill" x="478" y="538" width="34" height="16" rx="8"/>
-        <text class="t-pill" x="495" y="550" text-anchor="middle">LLM</text>
-        <line class="ln" x1="380" y1="584" x2="380" y2="622" marker-end="url(#ah)"/>
-        <text class="t-lab" x="390" y="607">pages</text>
-
-        <!-- validate_model -->
-        <rect class="box" x="236" y="624" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="646">validate_model</text>
-        <text class="t-desc" x="252" y="666">tables, partitions, relationship keys</text>
-        <line class="ln" x1="380" y1="680" x2="380" y2="718" marker-end="url(#ah)"/>
-        <text class="t-lab t-warn" x="390" y="703">issues only, never blocks</text>
-
-        <!-- assemble + router -->
-        <rect class="box" x="236" y="720" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="742">assemble</text>
-        <text class="t-desc" x="252" y="762">write TMDL + PBIR, UTF-8, no BOM</text>
-        <line class="ln-route" x1="380" y1="776" x2="380" y2="830" marker-end="url(#aha)"/>
-        <text class="t-route" x="390" y="807">validate</text>
-        <path class="ln-route" d="M236 760 H160 V1756 H234" marker-end="url(#aha)"/>
-        <text class="t-route" x="168" y="905">skip</text>
-
-        <!-- validate_tmdl -->
-        <rect class="box" x="236" y="832" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="854">validate_tmdl</text>
-        <text class="t-desc" x="252" y="874">Microsoft's TMDL parser (TOM) → issues</text>
-        <line class="ln" x1="380" y1="888" x2="380" y2="926" marker-end="url(#ah)"/>
-
-        <!-- validate_pbir -->
-        <rect class="box" x="236" y="928" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="950">validate_pbir</text>
-        <text class="t-desc" x="252" y="970">PBIR validator + model references</text>
-        <line class="ln-route" x1="380" y1="984" x2="380" y2="1022" marker-end="url(#aha)"/>
-        <text class="t-route" x="390" y="1007">refine</text>
-        <path class="ln-route" d="M236 972 H160"/>
-        <text class="t-route" x="198" y="966" text-anchor="middle">done</text>
-
-        <!-- refinement (--refine) -->
-        <rect class="box" x="236" y="1024" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="1046">prepare_workspace</text>
-        <text class="t-desc" x="252" y="1066">project → git repo, baseline commit</text>
-        <line class="ln-route" x1="380" y1="1080" x2="380" y2="1118" marker-end="url(#aha)"/>
-        <text class="t-route" x="390" y="1103">desktop</text>
-        <path class="ln-route" d="M236 1060 H196 V1236 H234" marker-end="url(#aha)"/>
-        <text class="t-route" transform="translate(190 1150) rotate(-90)" text-anchor="middle">checks_only</text>
-
-        <rect class="box" x="236" y="1120" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="1142">open_desktop</text>
-        <text class="t-desc" x="252" y="1162">user screenshots only; else checks only</text>
-        <line class="ln" x1="380" y1="1176" x2="380" y2="1214" marker-end="url(#ah)"/>
-
-        <rect class="box-llm" x="236" y="1216" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="1238">assess</text>
-        <text class="t-desc" x="252" y="1258">work: checks, validators, report, data, judge</text>
-        <rect class="pill" x="478" y="1226" width="34" height="16" rx="8"/>
-        <text class="t-pill" x="495" y="1238" text-anchor="middle">LLM</text>
-        <line class="ln-route" x1="380" y1="1272" x2="380" y2="1326" marker-end="url(#aha)"/>
-        <text class="t-route" x="390" y="1303">work</text>
-        <path class="ln-route" d="M236 1252 H178 V1660 H234" marker-end="url(#aha)"/>
-        <text class="t-route" transform="translate(172 1460) rotate(-90)" text-anchor="middle">done</text>
-
-        <rect class="box" x="236" y="1328" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="1350">pick_item</text>
-        <text class="t-desc" x="252" y="1370">next page, while agent runs are left</text>
-        <line class="ln" x1="380" y1="1384" x2="380" y2="1422" marker-end="url(#ah)"/>
-
-        <rect class="box-llm" x="236" y="1424" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="1446">fix_item</text>
-        <text class="t-desc" x="252" y="1466">agent: one page, edits PBIR JSON</text>
-        <rect class="pill" x="466" y="1434" width="46" height="16" rx="8"/>
-        <text class="t-pill" x="489" y="1446" text-anchor="middle">agent</text>
-        <line class="ln" x1="380" y1="1480" x2="380" y2="1518" marker-end="url(#ah)"/>
-        <text class="t-lab" x="390" y="1503">files changed on disk</text>
-
-        <rect class="box-llm" x="236" y="1520" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="1542">review_item</text>
-        <text class="t-desc" x="252" y="1562">gates pass → commit; else revert, retry once</text>
-        <rect class="pill" x="478" y="1530" width="34" height="16" rx="8"/>
-        <text class="t-pill" x="495" y="1542" text-anchor="middle">LLM</text>
-        <path class="ln-route" d="M236 1556 H214 V1364 H234" marker-end="url(#aha)"/>
-        <text class="t-route" transform="translate(208 1460) rotate(-90)" text-anchor="middle">work</text>
-        <line class="ln-route" x1="380" y1="1576" x2="380" y2="1630" marker-end="url(#aha)"/>
-        <text class="t-route" x="390" y="1607">done</text>
-
-        <rect class="box" x="236" y="1632" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="1654">finalize_refine</text>
-        <text class="t-desc" x="252" y="1674">close Desktop; summary in the report</text>
-        <line class="ln" x1="380" y1="1688" x2="380" y2="1726" marker-end="url(#ah)"/>
-
-        <!-- END -->
-        <rect class="box-out" x="236" y="1728" width="288" height="56" rx="6"/>
-        <text class="t-name" x="252" y="1750">END → MigrationResult</text>
-        <text class="t-desc" x="252" y="1770">&lt;name&gt;.pbip + issues · <tspan class="t-warn">exit code always 0</tspan></text>
-
-        <!-- Power BI Desktop (refinement) -->
-        <rect class="box-ext" x="620" y="1120" width="244" height="56" rx="6"/>
-        <text class="t-name-s" x="634" y="1142">Power BI Desktop</text>
-        <text class="t-desc" x="634" y="1162">Bridge CLI · Authoring MCP (data)</text>
-        <line class="ln-ext" x1="524" y1="1148" x2="618" y2="1148" marker-end="url(#ahm)"/>
-        <text class="t-lab" x="571" y="1142" text-anchor="middle">opens</text>
-        <path class="ln-ext" d="M524 1236 H742 V1178" marker-end="url(#ahm)"/>
-        <text class="t-lab" x="600" y="1230" text-anchor="middle">screenshots</text>
-
-        <!-- Azure OpenAI for the agent and the judge -->
-        <rect class="box-llm-ext" x="620" y="1424" width="244" height="56" rx="6"/>
-        <text class="t-title" x="634" y="1446">Azure OpenAI</text>
-        <text class="t-desc" x="634" y="1466">tool calls; images for the judge</text>
-        <line class="ln-llm" x1="524" y1="1452" x2="618" y2="1452" marker-end="url(#ahl)"/>
-        <text class="t-lab-llm" x="571" y="1446" text-anchor="middle">agent</text>
-        <path class="ln-llm" d="M524 1548 H742 V1482" marker-end="url(#ahl)"/>
-        <text class="t-lab-llm" x="600" y="1542" text-anchor="middle">judge</text>
-
-        <!-- issues note -->
-        <rect class="rail" x="16" y="616" width="128" height="80" rx="6"/>
-        <text class="t-title" x="28" y="640">state.issues</text>
-        <text class="t-desc" x="28" y="660">append reducer;</text>
-        <text class="t-desc" x="28" y="676">any node may add</text>
-
-        <!-- Azure OpenAI -->
-        <rect class="box-llm-ext" x="620" y="320" width="244" height="56" rx="6"/>
-        <text class="t-title" x="634" y="342">Azure OpenAI</text>
-        <text class="t-desc" x="634" y="362">context.chat_model; None = no LLM</text>
-        <line class="ln-llm" x1="524" y1="336" x2="618" y2="336" marker-end="url(#ahl)"/>
-        <text class="t-lab-llm" x="571" y="330" text-anchor="middle">per calc</text>
-        <path class="ln-llm" d="M524 548 H600 V368 H618" marker-end="url(#ahl)"/>
-        <text class="t-lab-llm" transform="translate(612 458) rotate(-90)" text-anchor="middle">unmatched</text>
-
-        <!-- visual catalog -->
-        <rect class="box" x="620" y="528" width="244" height="56" rx="6"/>
-        <text class="t-name-s" x="634" y="550">visual_catalog.json</text>
-        <text class="t-desc" x="634" y="570">roles, field kinds, caps</text>
-        <line class="ln" x1="524" y1="572" x2="618" y2="572" marker-end="url(#ah)"/>
-        <text class="t-lab" x="571" y="594" text-anchor="middle">checks</text>
-
-        <!-- tmdl-validate -->
-        <rect class="box-ext" x="620" y="832" width="244" height="56" rx="6"/>
-        <text class="t-name-s" x="634" y="854">tools/tmdl-validate</text>
-        <text class="t-desc" x="634" y="874">.NET + TOM; INFO issue if absent</text>
-        <line class="ln-ext" x1="524" y1="860" x2="618" y2="860" marker-end="url(#ahm)"/>
-        <text class="t-lab" x="571" y="854" text-anchor="middle">subprocess</text>
-
-        <!-- powerbi-report-author -->
-        <rect class="box-ext" x="620" y="928" width="244" height="56" rx="6"/>
-        <text class="t-name-s" x="634" y="950">powerbi-report-author</text>
-        <text class="t-desc" x="634" y="970">npm CLI; INFO issue if absent</text>
-        <line class="ln-ext" x1="524" y1="956" x2="618" y2="956" marker-end="url(#ahm)"/>
-        <text class="t-lab" x="571" y="950" text-anchor="middle">subprocess</text>
-      </svg>
+  <div class="graph-legend" aria-label="How to read the graph">
+    <div class="lg-group">
+      <span class="lg-item"><svg width="34" height="10" aria-hidden="true"><line x1="0" y1="5" x2="34" y2="5" class="lg-next"/></svg>always the next node</span>
+      <span class="lg-item"><svg width="34" height="10" aria-hidden="true"><line x1="0" y1="5" x2="34" y2="5" class="lg-route"/></svg><span class="lg-pill">route</span> a router's decision, by name</span>
+      <span class="lg-item"><span class="lg-agent"></span>the agent</span>
+      <span class="lg-item"><span class="lg-new">1 Dec</span>changed lately</span>
     </div>
-    <div class="legend" aria-hidden="true">
-      <span><i class="sw"></i>always the next node</span>
-      <span><i class="sw route"></i>router decision (named route)</span>
-      <span><i class="sw llm"></i>LLM call</span>
-      <span><i class="sw dash"></i>optional, outside the graph</span>
-      <span><i class="chip out"></i>what the user gets</span>
-      <span style="color:var(--warn)">red text = surprise</span>
+    <div class="lg-group" id="tool-filter" aria-label="Highlight the nodes that use a tool"></div>
+  </div>
+
+  <div class="graph-layout">
+    <div class="frame graph-frame">
+      <p class="trace" id="trace" hidden><span id="trace-text"></span> <button type="button" id="trace-clear">Clear</button></p>
+      <svg class="d g" id="graph" role="group" aria-label="The migration graph: nodes from ingest to finalize_refine, with the routes between them. Select a node for its details."></svg>
+      <noscript><p>The graph is drawn by a script; the tables under "What flows through it" list the same nodes and fields.</p></noscript>
     </div>
-    <figcaption>The topology is <span class="mono">build_graph()</span> in <span class="mono">graph/pipeline.py</span>; nodes and routers are in <span class="mono">graph/nodes.py</span>. With <span class="mono">--no-llm</span> or no <span class="mono">T2PBI_AZURE_OPENAI_ENDPOINT</span>, the <span class="mono">no_llm</span> route skips translation and <span class="mono">map_visuals</span> uses the deterministic router. The repair loop stops after <span class="mono">max_translation_attempts</span> (default 2); anything still rejected becomes an ERROR and stays <span class="mono">BLANK()</span>. After <span class="mono">assemble</span>, <span class="mono">validate_tmdl</span> and <span class="mono">validate_pbir</span> check the written files with Microsoft's own tools; each is skipped with an INFO issue when its tool isn't installed, and <span class="mono">--no-validate</span> skips both. With <span class="mono">--refine</span> (needs the LLM), the project becomes a git repository, <span class="mono">open_desktop</span> opens it in Power BI Desktop with its data when the user gave Tableau screenshots (<span class="mono">--reference-images</span>; otherwise, or with <span class="mono">--no-desktop</span>, a missing tool or no EULA, the run continues on checks alone), and <span class="mono">assess</span> lists what's wrong per page, from checks derived from the workbook, the report and the visual judge (only pages with a user screenshot; the workbook's thumbnails are not used). The loop then gives one page at a time to the agent; <span class="mono">review_item</span> keeps its change as a git commit only if it adds no validator error, no passing check breaks, a target check or validator error on the page now passes (or, for judge-only items, the judge's score rises) and the picture doesn't get worse; otherwise it reverts and retries the page once with the reasons. Budgets: <span class="mono">max_refine_items</span> agent runs (default 10), <span class="mono">max_agent_steps</span> model calls per run (default 15). A missing or malformed workbook raises in <span class="mono">ingest</span> and stops the run.</figcaption>
-  </figure>
+    <aside class="details" id="details" aria-live="polite"></aside>
+  </div>
 </section>
+
+<!-- 1b. STATE -->
+<section id="state">
+  <div class="section-head">
+    <h2>What flows through it</h2>
+    <p>Every field of <code>MigrationState</code>, in the order nodes produce them, with the nodes that write and read it; then the settings in <code>MigrationContext</code>. Select a field to trace it in the graph.</p>
+  </div>
+  <div class="table-wrap"><table id="state-table"><thead><tr><th>State field</th><th>Holds</th><th>Written by</th><th>Read by</th></tr></thead><tbody></tbody></table></div>
+  <div class="table-wrap"><table id="context-table"><thead><tr><th>Setting</th><th>What it does</th><th>Used by</th></tr></thead><tbody></tbody></table></div>
+</section>
+
+<script type="application/json" id="graph-spec">
+{
+  "stages": [
+    {"label": "Read", "note": "first pass", "rows": [1, 3]},
+    {"label": "Translate calculations", "note": "first pass", "rows": [4, 5]},
+    {"label": "Write the project", "note": "first pass", "rows": [6, 8]},
+    {"label": "Validate the files", "note": "first pass", "rows": [9, 10]},
+    {"label": "Refine", "note": "opt-in: --refine", "rows": [11, 17]}
+  ],
+  "tools": {
+    "llm": {"short": "LLM", "name": "Azure OpenAI", "family": "llm", "what": "The chat model in MigrationContext.chat_model. None runs the deterministic path, and every LLM step has a fallback."},
+    "bridge": {"short": "Bridge", "name": "Desktop Bridge CLI", "family": "pbi", "what": "Microsoft's @microsoft/powerbi-desktop-bridge-cli: opens, reloads, screenshots and closes Power BI Desktop. Reloads the report from disk, never the model."},
+    "mcp": {"short": "MCP", "name": "Authoring MCP server", "family": "pbi", "what": "Microsoft's @microsoft/powerbi-modeling-mcp, connected to a running Desktop's model engine: loads the data, runs and validates DAX. Needs its EULA accepted by the operator."},
+    "tom": {"short": "TOM", "name": "tmdl-validate", "family": "pbi", "what": "tools/tmdl-validate: a .NET 8 program that loads the TMDL with Microsoft's serializer (TOM) and reports errors with file and line."},
+    "author": {"short": "Author", "name": "powerbi-report-author", "family": "pbi", "what": "Microsoft's @microsoft/powerbi-report-authoring-cli: PBIR validation, and the visual catalog, formatting and literal lookups the agent uses."},
+    "hyper": {"short": "Hyper", "name": "Tableau Hyper API", "family": "tableau", "what": "tableauhyperapi (the 'extract' extra): reads the .hyper extracts packaged in a .twbx. Telemetry off."},
+    "git": {"short": "git", "name": "git", "family": "local", "what": "The output folder as a repository: a baseline commit, one commit per kept change, reset on a refused one."},
+    "catalog": {"short": "catalog", "name": "visual catalog", "family": "local", "what": "mapping/data/visual_catalog.json: each visual type's roles and field kinds, generated from powerbi-report-author by scripts/refresh_visual_catalog.py."}
+  },
+  "families": {
+    "llm": "LLM",
+    "pbi": "Microsoft Power BI tools",
+    "tableau": "Tableau",
+    "local": "local"
+  },
+  "changes": [
+    {"date": "1 Dec", "text": "The LLM is required: the no-LLM route (flag_untranslated) and --no-llm are gone; a model that can't help takes each step's failure path.", "nodes": ["__start__", "ingest", "map_model", "translate_expressions"]},
+    {"date": "1 Dec", "text": "The agent edits the model (measures, calculated columns); sync_desktop reopens Desktop after a model change, or when it stops answering; Desktop opens without screenshots too.", "nodes": ["fix_item", "sync_desktop", "review_item", "open_desktop"]},
+    {"date": "30 Nov", "text": "Pages are judged only once two screenshots agree; the judge and the review get data facts (visuals with no data); each run opens a Desktop of its own.", "nodes": ["assess", "review_item", "open_desktop"]},
+    {"date": "27 Nov", "text": "Opt-in packaged data (unpack_extracts); validator errors became work for the agent.", "nodes": ["unpack_extracts", "assess"]}
+  ],
+  "state": {
+    "input_path": "The workbook to migrate (.twb or .twbx).",
+    "out_dir": "Where the project is written.",
+    "workbook": "The Tableau IR: datasources, columns, calculations, joins, parameters, worksheets and their shelves, dashboards.",
+    "model": "The Power BI IR model: tables, columns, Power Query partitions, measures, relationships.",
+    "pending_expressions": "Calculated fields still without accepted DAX, keyed \"<table>::<measure>\".",
+    "dax_candidates": "The LLM's latest DAX per pending field (None = no usable answer).",
+    "provider_errors": "Why the model call itself failed on the last pass, per field.",
+    "dax_feedback": "Why each field's last candidate was refused; sent back to the LLM on repair.",
+    "translation_attempts": "Translate passes so far, against max_translation_attempts.",
+    "pages": "The Power BI IR report: pages, visuals, their fields and roles.",
+    "extracts": "A .twbx's packaged data, exported to CSV (datasource -> table -> file).",
+    "pbip_path": "The written <name>.pbip; from here on, the files on disk are what the graph works on.",
+    "refine_baseline": "The git commit of the first pass.",
+    "desktop_pid": "The Power BI Desktop showing the project (None = checks only).",
+    "references": "The user's Tableau screenshots per page name.",
+    "desktop_model": "Fingerprint of the model Desktop loaded; differs from the files' after a model change (None = reopen it).",
+    "model_facts": "What Desktop's engine found wrong with the model: broken measures, a refresh that failed.",
+    "work_items": "Pages still to work on, one item per page, with their problems.",
+    "failing_checks": "Every failing check, validator error and data fact, \"<page>::<check>\" -> detail; what the review compares with.",
+    "failing_at_start": "How many were failing when refinement began.",
+    "page_scores": "The judge's latest score per page.",
+    "current_item": "The page the agent is working on.",
+    "agent_summary": "The agent's one-line account; the commit message.",
+    "agent_error": "Why the agent's run ended early, if it did.",
+    "refine_picks": "Agent runs so far (retries count), against max_refine_items.",
+    "refine_log": "Every attempt: page, kept or refused, commit, reasons.",
+    "issues": "Everything any node found: the migration report. Appended to, never replaced."
+  },
+  "context": {
+    "chat_model": "The LangChain chat model (Azure OpenAI). Required: no run goes without it. Tests and offline scoring pass NoAnswerChat, a stand-in that never answers.",
+    "run_output_validation": "Run Microsoft's validators on the written files (--no-validate turns it off).",
+    "max_translation_attempts": "Translate passes per calculated field (default 2).",
+    "refine": "Run the refinement stage (--refine).",
+    "max_refine_items": "Agent runs in one refinement, retries included (default 10).",
+    "max_agent_steps": "Model calls per agent run (default 25).",
+    "use_desktop": "Open Power BI Desktop during refinement (--no-desktop turns it off).",
+    "reference_images": "Folder of the user's Tableau screenshots, one subfolder per sheet (--reference-images).",
+    "use_packaged_data": "Load a .twbx's packaged extract instead of its live connections (--use-packaged-data).",
+    "callbacks": "LangChain callback handlers watching the run (the live log); every node's events go to them."
+  },
+  "nodes": [
+    {"id": "__start__", "label": "START", "row": 0, "col": 1, "kind": "terminal", "card": "t2pbi migrate · tests → migrate()",
+     "does": "The CLI (or a test) builds a MigrationContext and invokes the graph with the two inputs. There is no other way to run a migration. The chat model is required: the CLI stops when Azure OpenAI isn't configured, and ingest refuses a context without one.",
+     "reads": [], "writes": ["input_path", "out_dir"], "context": ["callbacks"], "tools": [],
+     "code": ["cli.py", "graph/pipeline.py migrate()"]},
+    {"id": "ingest", "row": 1, "col": 1, "card": "read .twb / .twbx → Tableau IR",
+     "does": "Opens the .twb, or the .twb inside a .twbx, and parses it into the Tableau IR: datasources, columns, calculations (LOD flagged), joins, parameters, worksheets with their shelves, hidden sheets, dashboard zones.",
+     "reads": ["input_path"], "writes": ["workbook", "issues"], "context": [], "tools": [],
+     "code": ["ingest/loader.py", "parse/tableau_parser.py", "ir/tableau_ir.py"],
+     "fails": "A missing or malformed workbook, or a context without a chat model, raises here and stops the run: the only node that does."},
+    {"id": "unpack_extracts", "row": 2, "col": 2, "card": ".twbx extract → CSV (opt-in)", "changed": "27 Nov",
+     "does": "Exports every table of the .twbx's Hyper extracts to <out>/data/*.csv, so the model loads the packaged data instead of the workbook's own connections. For previews and the local corpus; a real migration keeps the live source.",
+     "reads": ["input_path", "out_dir", "workbook"], "writes": ["extracts", "issues"], "context": [],
+     "tools": [["hyper", "reads each extract table and writes it as CSV"]],
+     "code": ["ingest/extracts.py"],
+     "fails": "Without the extract extra, or an extract it can't read: a warning, and the workbook's own connections are kept."},
+    {"id": "map_model", "row": 3, "col": 1, "card": "tables, Power Query, measures",
+     "does": "Builds the Power BI model: a table per relation, typed Power Query (M) per connection or exported CSV, relationships from joins (many-to-one, single direction), a COUNTROWS measure per counted table, and each calculated field as a measure that stays BLANK() until it is translated.",
+     "reads": ["workbook", "extracts"], "writes": ["model", "pending_expressions", "issues"], "context": [], "tools": [],
+     "code": ["mapping/model_mapper.py", "mapping/powerquery.py", "ir/powerbi_ir.py"],
+     "fails": "An unsupported connection kind gets an empty-table stub with a warning."},
+    {"id": "translate_expressions", "row": 4, "col": 1, "card": "LLM drafts DAX per calculation",
+     "does": "Asks the LLM for one DAX expression per pending calculated field, given every table and column name. On a repair pass it also sends why the last answer was refused.",
+     "reads": ["workbook", "model", "pending_expressions", "dax_feedback", "translation_attempts"], "writes": ["dax_candidates", "provider_errors", "translation_attempts"],
+     "context": ["chat_model"], "tools": [["llm", "a Tableau formula → one DAX expression"]],
+     "code": ["mapping/expression_translator.py"],
+     "fails": "A provider error or an empty answer is recorded per field; validation sends it back for repair, and after the last attempt it is an ERROR and the measure stays BLANK()."},
+    {"id": "validate_expressions", "row": 5, "col": 1, "card": "accept DAX, or send it back",
+     "does": "Checks each candidate offline (balanced brackets and quotes; references against the model). Accepted DAX replaces the BLANK() measure; a refused one stays pending with the reason. When the attempts run out, what's left is an ERROR and stays BLANK().",
+     "reads": ["model", "pending_expressions", "dax_candidates", "provider_errors", "translation_attempts"], "writes": ["model", "pending_expressions", "dax_candidates", "dax_feedback", "provider_errors", "issues"],
+     "context": ["max_translation_attempts"], "tools": [],
+     "code": ["validate/dax.py"]},
+    {"id": "map_visuals", "row": 6, "col": 1, "card": "sheets & dashboards → pages",
+     "does": "Each visible worksheet and every dashboard becomes a page, each worksheet a visual chosen by shelf rules (mark, shelves, colour, map), with roles checked against the visual catalog. A hidden sheet shown on a dashboard is only a visual there; a viz-in-tooltip sheet becomes a hidden tooltip page. Sheets no rule matches go to the LLM router.",
+     "reads": ["workbook", "model"], "writes": ["pages", "issues"], "context": ["chat_model"],
+     "tools": [["llm", "picks a visual for sheets no rule matches"], ["catalog", "the roles and field kinds each visual type takes"]],
+     "code": ["mapping/visual_mapper.py", "mapping/visual_decision.py", "mapping/visual_router_llm.py", "mapping/visual_catalog.py"],
+     "fails": "When the LLM gives no usable answer, an unmatched sheet is skipped with a warning; a visual missing a required role falls back to a card or a table."},
+    {"id": "validate_model", "row": 7, "col": 1, "card": "tables, partitions, keys",
+     "does": "Structural checks of the model in memory: duplicate tables, missing partitions, relationship columns that don't exist. Reports only; never blocks.",
+     "reads": ["model"], "writes": ["issues"], "context": [], "tools": [],
+     "code": ["validate/model_validate.py"]},
+    {"id": "assemble", "row": 8, "col": 1, "card": "write TMDL + PBIR files",
+     "does": "Writes the project: <name>.pbip, the semantic model as TMDL (a file per table) and the report as PBIR (a page.json per page, a visual.json per visual), UTF-8 without BOM. From here on the graph works on files.",
+     "reads": ["model", "pages", "out_dir"], "writes": ["pbip_path"], "context": [], "tools": [],
+     "code": ["emit/pbip_assembler.py", "emit/tmdl_writer.py", "emit/pbir_writer.py"]},
+    {"id": "validate_tmdl", "row": 9, "col": 1, "card": "Microsoft's TMDL parser (TOM)",
+     "does": "Loads the written model with Microsoft's TMDL serializer; every error becomes an issue with its file and line.",
+     "reads": ["pbip_path"], "writes": ["issues"], "context": [], "tools": [["tom", "loads the TMDL folder"]],
+     "code": ["validate/tmdl_cli.py", "tools/tmdl-validate"],
+     "fails": "Tool not built: skipped with an INFO issue."},
+    {"id": "validate_pbir", "row": 10, "col": 1, "card": "PBIR schema + field references",
+     "does": "Microsoft's PBIR validator on the report, plus t2pbi's reference check: every field a visual uses exists in the model, and no visual type is unknown or retiring.",
+     "reads": ["pbip_path"], "writes": ["issues"], "context": [], "tools": [["author", "validates the report files"]],
+     "code": ["validate/pbir_cli.py", "validate/report_refs.py"],
+     "fails": "Tool not installed: skipped with an INFO issue (the reference check still runs)."},
+    {"id": "prepare_workspace", "row": 11, "col": 1, "card": "output folder → git, baseline",
+     "does": "Makes the output folder a git repository and commits the first pass as the baseline. Every kept change will be one commit on top; a refused one is reset.",
+     "reads": ["pbip_path"], "writes": ["refine_baseline", "issues"], "context": [], "tools": [["git", "init and the baseline commit"]],
+     "code": ["refine/workspace.py"]},
+    {"id": "open_desktop", "row": 12, "col": 1, "card": "own Desktop, data, engine check", "changed": "1 Dec",
+     "does": "Matches the user's Tableau screenshots to pages, opens the project in a Power BI Desktop of its own, loads the data through the model engine, records a fingerprint of the model it loaded and checks every measure with the engine. Opens even without screenshots: the engine is evidence of its own.",
+     "reads": ["pbip_path", "workbook"], "writes": ["desktop_pid", "desktop_model", "model_facts", "references", "issues"], "context": ["reference_images"],
+     "tools": [["bridge", "opens the project and finds its own Desktop"], ["mcp", "loads the data; checks every measure"]],
+     "code": ["desktop/bridge.py", "desktop/session.py", "validate/model_engine.py", "fidelity/references.py"],
+     "fails": "No Bridge, no EULA or Desktop trouble: refinement goes on with checks only."},
+    {"id": "assess", "row": 13, "col": 1, "card": "work list: what's wrong per page", "changed": "30 Nov",
+     "does": "Builds the work list, one item per page, from checks derived from the workbook, validator errors, problems in the report, the engine (visuals with no data) and, for pages with screenshots, the judge comparing Desktop's settled screenshot with Tableau's. Records every failing check: the baseline the review compares with.",
+     "reads": ["workbook", "input_path", "pbip_path", "out_dir", "issues", "desktop_pid", "references", "model_facts"], "writes": ["work_items", "failing_checks", "failing_at_start", "page_scores", "issues"],
+     "context": ["chat_model"],
+     "tools": [["mcp", "data facts: which visuals show no data"], ["bridge", "screenshots each page until two agree"], ["llm", "the judge: Power BI page vs Tableau screenshot"], ["tom", "model validator errors"], ["author", "report validator errors"]],
+     "code": ["fidelity/derived.py", "fidelity/data.py", "refine/worklist.py", "refine/pictures.py", "refine/review.py"]},
+    {"id": "pick_item", "row": 14, "col": 1, "card": "next page, while budget lasts",
+     "does": "Takes the next page off the work list (a refused page comes back first, for its one retry) and counts it against the budget.",
+     "reads": ["work_items", "refine_picks"], "writes": ["current_item", "work_items", "refine_picks", "agent_summary", "agent_error"], "context": [], "tools": [],
+     "code": ["graph/nodes.py"]},
+    {"id": "fix_item", "row": 15, "col": 1, "kind": "agent", "card": "agent edits report + model", "changed": "1 Dec",
+     "does": "One agent conversation per page, given the Tableau facts, the page as it is, its problems, the review's reasons on a retry and both pictures. It reads and writes the report's page.json and visual.json whole, and the model's measures and calculated columns one TMDL object at a time; every save is validated and the errors go back to it.",
+     "reads": ["current_item", "workbook", "pbip_path", "input_path", "out_dir", "references", "page_scores", "failing_checks", "desktop_pid"], "writes": ["agent_summary", "agent_error", "issues"],
+     "context": ["chat_model", "max_agent_steps"],
+     "tools": [["llm", "the agent: plans and makes tool calls"], ["author", "looks up roles, formatting, literals; validates each report save"], ["tom", "validates each model save"], ["mcp", "the engine checks the DAX changed since the last commit"]],
+     "code": ["refine/agent.py", "refine/report_files.py", "refine/model_files.py", "validate/model_engine.py"],
+     "fails": "A provider error or the budget ends the run; whatever it changed still goes to the review."},
+    {"id": "review_item", "row": 16, "col": 1, "card": "gate: commit, or revert + retry", "changed": "1 Dec",
+     "does": "Measures again (derived checks, validators, data facts for every page after a model change, and the judge after a reload) and compares with before. Kept when nothing that passed now fails and one of the page's failing checks passes (or, for a judge-only page, the score rises), and the picture isn't worse: a git commit. Otherwise reset, and the page goes back on the list once with the reasons.",
+     "reads": ["current_item", "agent_summary", "agent_error", "workbook", "input_path", "pbip_path", "out_dir", "desktop_pid", "references", "failing_checks", "page_scores", "model_facts", "refine_log", "work_items"],
+     "writes": ["current_item", "failing_checks", "page_scores", "refine_log", "work_items", "desktop_model", "issues"],
+     "context": ["chat_model"],
+     "tools": [["git", "commits a kept change, resets a refused one"], ["tom", "model validator errors"], ["author", "report validator errors"], ["mcp", "data facts"], ["bridge", "reloads the report, screenshots the page"], ["llm", "the judge"]],
+     "code": ["refine/review.py", "graph/nodes.py"],
+     "fails": "A reload that fails: the review decides on checks alone, and Desktop is reopened before the next page."},
+    {"id": "sync_desktop", "row": 16, "col": 2, "card": "reopen Desktop on the files", "changed": "1 Dec",
+     "does": "Desktop reloads a changed report from disk but never a changed model. So after the agent changed the model, after such a change was reverted, or when Desktop stopped answering, this closes it, opens the project again, loads the data and checks every measure.",
+     "reads": ["desktop_pid", "pbip_path", "model_facts"], "writes": ["desktop_pid", "desktop_model", "model_facts", "issues"], "context": [],
+     "tools": [["bridge", "closes and reopens Desktop"], ["mcp", "loads the data; checks every measure"]],
+     "code": ["graph/nodes.py", "desktop/session.py", "validate/model_engine.py"],
+     "fails": "A refresh that fails is a model error the review weighs; Desktop that won't open means checks only from then on."},
+    {"id": "finalize_refine", "row": 17, "col": 1, "card": "close Desktop, summary",
+     "does": "Closes Desktop and reports what refinement did: attempts kept and refused, failing checks before and after, pages left for lack of budget.",
+     "reads": ["desktop_pid", "refine_log", "failing_checks", "failing_at_start", "work_items"], "writes": ["desktop_pid", "issues"], "context": ["max_refine_items"],
+     "tools": [["bridge", "closes Desktop"]],
+     "code": ["graph/nodes.py"]},
+    {"id": "__end__", "label": "END", "row": 18, "col": 1, "kind": "terminal", "card": "MigrationResult · exit 1 on errors",
+     "does": "migrate() returns the .pbip path, the model and the report. Errors still in the project at the end (after refinement, what the validators say about the final files) make the CLI exit 1.",
+     "reads": ["pbip_path", "model", "issues", "refine_baseline", "failing_checks"], "writes": [], "context": [], "tools": [],
+     "code": ["graph/pipeline.py migrate()", "cli.py"]}
+  ],
+  "edges": [
+    {"from": "__start__", "to": "ingest", "shape": ["down"]},
+    {"from": "ingest", "to": "unpack_extracts", "route": "packaged_data", "when": "the run asks for the packaged data (--use-packaged-data)", "ctx": ["use_packaged_data"], "shape": ["hook", 35, 0]},
+    {"from": "ingest", "to": "map_model", "route": "source_connections", "when": "otherwise: the workbook's own connections", "ctx": ["use_packaged_data"], "shape": ["down"]},
+    {"from": "unpack_extracts", "to": "map_model", "shape": ["drop", 0, 22, "R"]},
+    {"from": "map_model", "to": "translate_expressions", "route": "translate", "when": "the workbook has calculated fields", "ctx": [], "shape": ["down"]},
+    {"from": "map_model", "to": "map_visuals", "route": "nothing_to_translate", "when": "no calculated fields", "ctx": [], "shape": ["chanL", 316, 35, 24, 4]},
+    {"from": "translate_expressions", "to": "validate_expressions", "shape": ["down"]},
+    {"from": "validate_expressions", "to": "translate_expressions", "route": "repair", "when": "a field is still pending (cleared once the attempts are spent)", "ctx": ["max_translation_attempts"], "shape": ["chanR", 620, 35, 35, 4]},
+    {"from": "validate_expressions", "to": "map_visuals", "route": "done", "when": "nothing pending", "ctx": [], "shape": ["down"]},
+    {"from": "map_visuals", "to": "validate_model", "shape": ["down"]},
+    {"from": "validate_model", "to": "assemble", "shape": ["down"]},
+    {"from": "assemble", "to": "validate_tmdl", "route": "validate", "when": "output validation on (the default)", "ctx": ["run_output_validation"], "shape": ["down"]},
+    {"from": "assemble", "to": "__end__", "route": "skip", "when": "--no-validate", "ctx": ["run_output_validation"], "shape": ["stub", 35]},
+    {"from": "validate_tmdl", "to": "validate_pbir", "shape": ["down"]},
+    {"from": "validate_pbir", "to": "prepare_workspace", "route": "refine", "when": "--refine", "ctx": ["refine"], "shape": ["down"]},
+    {"from": "validate_pbir", "to": "__end__", "route": "done", "when": "otherwise", "ctx": ["refine"], "shape": ["stub", 35]},
+    {"from": "prepare_workspace", "to": "open_desktop", "route": "desktop", "when": "Desktop allowed (the default)", "ctx": ["use_desktop"], "shape": ["down"]},
+    {"from": "prepare_workspace", "to": "assess", "route": "checks_only", "when": "--no-desktop", "ctx": ["use_desktop"], "shape": ["chanL", 316, 35, 22, 11]},
+    {"from": "open_desktop", "to": "assess", "shape": ["down"]},
+    {"from": "assess", "to": "pick_item", "route": "work", "when": "pages on the list, and agent runs left", "ctx": ["max_refine_items"], "shape": ["down"]},
+    {"from": "assess", "to": "finalize_refine", "route": "done", "when": "nothing to do, or no budget", "ctx": ["max_refine_items"], "shape": ["chanL", 256, 52, 35, 14]},
+    {"from": "pick_item", "to": "fix_item", "shape": ["down"]},
+    {"from": "fix_item", "to": "review_item", "route": "review", "when": "the model on disk is the one Desktop shows", "ctx": [], "shape": ["down"]},
+    {"from": "fix_item", "to": "sync_desktop", "route": "sync", "when": "Desktop is open and the agent changed the model", "ctx": [], "shape": ["hook", 35, 0]},
+    {"from": "review_item", "to": "sync_desktop", "route": "sync", "when": "a refused model change was reverted, or Desktop stopped answering", "ctx": [], "shape": ["right", 22]},
+    {"from": "review_item", "to": "pick_item", "route": "work", "when": "pages on the list, and agent runs left", "ctx": ["max_refine_items"], "shape": ["chanL", 286, 35, 35, 15]},
+    {"from": "review_item", "to": "finalize_refine", "route": "done", "when": "no pages left, or no budget", "ctx": ["max_refine_items"], "shape": ["down"]},
+    {"from": "sync_desktop", "to": "review_item", "route": "review", "when": "a change is waiting for its review", "ctx": [], "shape": ["left", 48]},
+    {"from": "sync_desktop", "to": "pick_item", "route": "work", "when": "after a revert: pages on the list, and agent runs left", "ctx": ["max_refine_items"], "shape": ["chanR", 924, 35, 35, 14]},
+    {"from": "sync_desktop", "to": "finalize_refine", "route": "done", "when": "after a revert: no pages left, or no budget", "ctx": ["max_refine_items"], "shape": ["drop", 0, 35, "R", 16]},
+    {"from": "finalize_refine", "to": "__end__", "shape": ["down"]}
+  ]
+}
+</script>
+
+<script>
+(() => {
+  const spec = JSON.parse(document.getElementById("graph-spec").textContent);
+  const NS = "http://www.w3.org/2000/svg";
+  const W = 240, H = 70, PITCH = 98, TOP = 20, VIEW_W = 960;
+  const COLX = { 1: 340, 2: 660 };
+  const rowY = (r) => TOP + r * PITCH;
+  const gapY = (r) => rowY(r) + H + (PITCH - H) / 2;
+  const nodes = new Map(spec.nodes.map((n) => [n.id, n]));
+  const box = (n) => ({ x: COLX[n.col], y: rowY(n.row), w: W, h: H, cx: COLX[n.col] + W / 2 });
+  const svg = document.getElementById("graph");
+  const lastRow = Math.max(...spec.nodes.map((n) => n.row));
+  svg.setAttribute("viewBox", `0 0 ${VIEW_W} ${rowY(lastRow) + H + TOP}`);
+
+  const el = (tag, attrs = {}, parent = svg) => {
+    const node = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    parent.appendChild(node);
+    return node;
+  };
+  const text = (parent, x, y, cls, content, anchor) => {
+    const t = el("text", { x, y, class: cls }, parent);
+    if (anchor) t.setAttribute("text-anchor", anchor);
+    t.textContent = content;
+    return t;
+  };
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const nameOf = (id) => nodes.get(id)?.label || id;
+  const slug = (id) => id.replace(/_/g, "-");
+  const fromSlug = (s) => s.replace(/-/g, "_");
+
+  // ---------- geometry of an edge: the points of an orthogonal path, and where its label sits
+  function geom(e) {
+    const a = box(nodes.get(e.from));
+    const s = e.shape;
+    if (s[0] === "stub") {
+      const ex = COLX[2], yy = a.y + s[1];
+      return { pts: [[a.x + a.w, yy], [ex, yy]], lab: [(a.x + a.w + ex) / 2, yy], end: [ex, yy] };
+    }
+    const b = box(nodes.get(e.to));
+    switch (s[0]) {
+      case "down": return { pts: [[a.cx, a.y + a.h], [a.cx, b.y]], lab: [a.cx, gapY(nodes.get(e.from).row)] };
+      case "right": return { pts: [[a.x + a.w, a.y + s[1]], [b.x, a.y + s[1]]], lab: [(a.x + a.w + b.x) / 2, a.y + s[1]] };
+      case "left": return { pts: [[a.x, a.y + s[1]], [b.x + b.w, a.y + s[1]]], lab: [(a.x + b.x + b.w) / 2, a.y + s[1]] };
+      case "chanL": return { pts: [[a.x, a.y + s[2]], [s[1], a.y + s[2]], [s[1], b.y + s[3]], [b.x, b.y + s[3]]], lab: [s[1], gapY(s[4])] };
+      case "chanR": return { pts: [[a.x + a.w, a.y + s[2]], [s[1], a.y + s[2]], [s[1], b.y + s[3]], [b.x + b.w, b.y + s[3]]], lab: [s[1], gapY(s[4])] };
+      case "drop": {
+        const x = a.cx + s[1], yy = b.y + s[2], end = s[3] === "R" ? b.x + b.w : b.x;
+        return { pts: [[x, a.y + a.h], [x, yy], [end, yy]], lab: s[4] != null ? [x, gapY(s[4])] : null };
+      }
+      case "hook": {
+        const x = b.cx + s[2], yy = a.y + s[1];
+        return { pts: [[a.x + a.w, yy], [x, yy], [x, b.y]], lab: [(a.x + a.w + x) / 2, yy] };
+      }
+    }
+    throw new Error(`unknown edge shape ${s[0]}`);
+  }
+
+  // A path through the points with rounded corners, stopping short of the arrowhead.
+  function pathD(pts, r = 7, stop = 6) {
+    const p = pts.map((q) => q.slice());
+    const n = p.length, [lx, ly] = p[n - 1], [px, py] = p[n - 2];
+    const len = Math.hypot(lx - px, ly - py);
+    p[n - 1] = [lx - ((lx - px) / len) * stop, ly - ((ly - py) / len) * stop];
+    let d = `M${p[0][0]},${p[0][1]}`;
+    for (let i = 1; i < n - 1; i++) {
+      const [ax, ay] = p[i - 1], [bx, by] = p[i], [cx, cy] = p[i + 1];
+      const l1 = Math.hypot(bx - ax, by - ay), l2 = Math.hypot(cx - bx, cy - by);
+      const k1 = Math.min(r, l1 / 2), k2 = Math.min(r, l2 / 2);
+      d += ` L${bx - ((bx - ax) / l1) * k1},${by - ((by - ay) / l1) * k1}`;
+      d += ` Q${bx},${by} ${bx + ((cx - bx) / l2) * k2},${by + ((cy - by) / l2) * k2}`;
+    }
+    return d + ` L${p[n - 1][0]},${p[n - 1][1]}`;
+  }
+  function arrow(pts, parent) {
+    const n = pts.length, [x, y] = pts[n - 1], [px, py] = pts[n - 2];
+    const len = Math.hypot(x - px, y - py), dx = (x - px) / len, dy = (y - py) / len;
+    const pt = (a, b) => `${x - dx * a + -dy * b},${y - dy * a + dx * b}`;
+    el("polygon", { points: `${x},${y} ${pt(8, 4.5)} ${pt(8, -4.5)}`, class: "e-head" }, parent);
+  }
+
+  // ---------- stage bands
+  for (const st of spec.stages) {
+    const y0 = rowY(st.rows[0]) - 10, y1 = rowY(st.rows[1]) + H + 10;
+    const g = el("g", { class: "g-band" });
+    el("rect", { x: 6, y: y0, width: VIEW_W - 12, height: y1 - y0, rx: 10 }, g);
+    text(g, 20, y0 + 20, "g-stage", st.label.toUpperCase());
+    text(g, 20, y0 + 36, "g-stage-note", st.note);
+  }
+
+  // ---------- edges, then their labels on top
+  const edgeEls = [];
+  const edgeLayer = el("g", { class: "g-edges" });
+  const labelLayer = el("g", { class: "g-labels" });
+  spec.edges.forEach((e) => {
+    const g = geom(e);
+    const grp = el("g", { class: `e ${e.route ? "e-route" : "e-next"}` }, edgeLayer);
+    el("path", { d: pathD(g.pts) }, grp);
+    arrow(g.pts, grp);
+    let lab = null;
+    if (e.route && g.lab) {
+      lab = el("g", { class: `e-lab ${e.route ? "e-route" : ""}` }, labelLayer);
+      const w = e.route.length * 6.4 + 12;
+      el("rect", { x: g.lab[0] - w / 2, y: g.lab[1] - 8, width: w, height: 16, rx: 8 }, lab);
+      text(lab, g.lab[0], g.lab[1] + 3.6, "e-lab-t", e.route, "middle");
+    }
+    if (g.end) {
+      const endg = el("g", { class: "g-endstub" }, labelLayer);
+      el("rect", { x: g.end[0], y: g.end[1] - 11, width: 52, height: 22, rx: 11 }, endg);
+      text(endg, g.end[0] + 26, g.end[1] + 4, "g-endstub-t", "END", "middle");
+    }
+    edgeEls.push({ e, grp, lab });
+  });
+
+  // ---------- nodes
+  const nodeEls = new Map();
+  for (const n of spec.nodes) {
+    const b = box(n);
+    const kind = n.kind || "step";
+    const g = el("g", { class: `g-node g-${kind}`, tabindex: "0", role: "button", "data-id": n.id,
+                        "aria-label": `${nameOf(n.id)}: ${n.card}` });
+    el("rect", { class: "g-card", x: b.x, y: b.y, width: b.w, height: b.h, rx: 8 }, g);
+    text(g, b.x + 12, b.y + 22, "t-name", nameOf(n.id));
+    text(g, b.x + 12, b.y + 40, "t-desc", n.card);
+    let bx = b.x + 12;
+    for (const [tool] of n.tools || []) {
+      const t = spec.tools[tool];
+      const w = t.short.length * 5.2 + 10;
+      const badge = el("g", { class: `g-badge fam-${t.family}` }, g);
+      el("rect", { x: bx, y: b.y + 49, width: w, height: 14, rx: 3 }, badge);
+      text(badge, bx + w / 2, b.y + 59.2, "g-badge-t", t.short, "middle");
+      bx += w + 4;
+    }
+    if (n.changed) text(g, b.x + b.w - 10, b.y + 20, "g-changed", n.changed, "end");
+    const tag = text(g, b.x + b.w - 10, b.y - 5, "g-trace-tag", "", "end");
+    nodeEls.set(n.id, { g, tag });
+    g.addEventListener("click", () => select(n.id));
+    g.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); select(n.id); }
+    });
+  }
+
+  // ---------- the details panel
+  const details = document.getElementById("details");
+  const writers = (f) => spec.nodes.filter((n) => n.writes.includes(f)).map((n) => n.id);
+  const readers = (f) => spec.nodes.filter((n) => n.reads.includes(f)).map((n) => n.id);
+  const fieldChips = (fields) => fields.length
+    ? fields.map((f) => `<button type="button" class="chip-btn" data-field="${esc(f)}" title="${esc(spec.state[f] || "")}">${esc(f)}</button>`).join("")
+    : '<span class="none">nothing</span>';
+  const nodeBtn = (id) => `<button type="button" class="node-btn" data-node="${esc(id)}">${esc(nameOf(id))}</button>`;
+  const toolBadge = (id) => {
+    const t = spec.tools[id];
+    return `<button type="button" class="tool-badge fam-${t.family}" data-tool="${id}">${esc(t.short)}</button>`;
+  };
+
+  function renderDetails(id) {
+    const n = nodes.get(id);
+    const stage = spec.stages.find((s) => n.row >= s.rows[0] && n.row <= s.rows[1]);
+    const out = spec.edges.filter((e) => e.from === id);
+    const inn = spec.edges.filter((e) => e.to === id);
+    const routes = out.map((e) => `<li>${e.route ? `<span class="route-pill">${esc(e.route)}</span>` : '<span class="next-mark">next</span>'} → ${nodeBtn(e.to)}${e.when ? `<span class="when">${esc(e.when)}</span>` : ""}</li>`).join("");
+    const from = inn.map((e) => `<li>${nodeBtn(e.from)}${e.route ? ` <span class="route-pill">${esc(e.route)}</span>` : ""}</li>`).join("");
+    const tools = (n.tools || []).map(([t, why]) => `<li>${toolBadge(t)}<span><strong>${esc(spec.tools[t].name)}</strong>: ${esc(why)}</span></li>`).join("");
+    details.innerHTML = `
+      <div class="dt-head">
+        <span class="eyebrow">${esc(stage ? stage.label : n.kind === "terminal" ? "Entry and exit" : "")}${n.changed ? ` · <span class="dt-new">changed ${esc(n.changed)}</span>` : ""}</span>
+        <h3 class="dt-name">${esc(nameOf(id))}</h3>
+        <p>${esc(n.does)}</p>
+      </div>
+      <div class="dt-io">
+        <div><h4>Reads</h4><div class="chips">${fieldChips(n.reads)}</div></div>
+        <div><h4>Writes</h4><div class="chips">${fieldChips(n.writes)}</div></div>
+      </div>
+      ${n.context.length ? `<div><h4>Settings</h4><div class="chips">${n.context.map((c) => `<span class="ctx-chip" title="${esc(spec.context[c])}">${esc(c)}</span>`).join("")}</div></div>` : ""}
+      <div><h4>Uses</h4>${tools ? `<ul class="dt-tools">${tools}</ul>` : '<p class="none">Python only, no outside tool.</p>'}</div>
+      ${out.length ? `<div><h4>Goes to</h4><ul class="dt-routes">${routes}</ul></div>` : ""}
+      ${inn.length ? `<div><h4>Comes from</h4><ul class="dt-from">${from}</ul></div>` : ""}
+      ${n.fails ? `<div><h4>When it can't</h4><p>${esc(n.fails)}</p></div>` : ""}
+      <div><h4>Code</h4><p class="dt-code">${n.code.map((c) => `<span>src/t2pbi/${esc(c)}</span>`.replace("src/t2pbi/tools/", "tools/")).join("")}</p></div>`;
+  }
+
+  let selected = null;
+  function select(id, fromHash = false) {
+    if (!nodes.has(id)) return;
+    selected = id;
+    for (const [nid, { g }] of nodeEls) g.classList.toggle("sel", nid === id);
+    for (const { e, grp, lab } of edgeEls) {
+      const on = e.from === id || e.to === id;
+      grp.classList.toggle("on", on);
+      lab?.classList.toggle("on", on);
+    }
+    renderDetails(id);
+    if (!fromHash) history.replaceState(null, "", `#node-${slug(id)}`);
+  }
+
+  // ---------- highlighting: a tool's nodes, or a field's writers and readers
+  const trace = document.getElementById("trace"), traceText = document.getElementById("trace-text");
+  let activeTool = null;
+  function clearTrace() {
+    activeTool = null;
+    svg.classList.remove("tracing");
+    for (const { g, tag } of nodeEls.values()) { g.classList.remove("dim", "hit", "tr-w", "tr-r"); tag.textContent = ""; }
+    for (const b of document.querySelectorAll("[data-tool],[data-field]")) b.setAttribute("aria-pressed", "false");
+    trace.hidden = true;
+  }
+  function showTool(tool) {
+    if (activeTool === tool) return clearTrace();
+    clearTrace();
+    activeTool = tool;
+    svg.classList.add("tracing");
+    for (const [id, { g }] of nodeEls) {
+      const uses = (nodes.get(id).tools || []).some(([t]) => t === tool);
+      g.classList.add(uses ? "hit" : "dim");
+    }
+    for (const b of document.querySelectorAll(`[data-tool="${tool}"]`)) b.setAttribute("aria-pressed", "true");
+    traceText.textContent = `Nodes that use ${spec.tools[tool].name}.`;
+    trace.hidden = false;
+  }
+  function traceField(field) {
+    clearTrace();
+    svg.classList.add("tracing");
+    const w = writers(field), r = readers(field);
+    for (const [id, { g, tag }] of nodeEls) {
+      const isW = w.includes(id), isR = r.includes(id);
+      if (!isW && !isR) { g.classList.add("dim"); continue; }
+      if (isW) g.classList.add("tr-w");
+      if (isR && !isW) g.classList.add("tr-r");
+      tag.textContent = isW && isR ? "reads + writes" : isW ? "writes" : "reads";
+    }
+    for (const b of document.querySelectorAll(`[data-field="${field}"]`)) b.setAttribute("aria-pressed", "true");
+    traceText.textContent = `state.${field}: written by ${w.length}, read by ${r.length} node(s).`;
+    trace.hidden = false;
+  }
+  document.getElementById("trace-clear").addEventListener("click", clearTrace);
+  document.addEventListener("click", (ev) => {
+    const t = ev.target.closest("[data-tool],[data-field],[data-node]");
+    if (!t) return;
+    if (t.dataset.tool) showTool(t.dataset.tool);
+    else if (t.dataset.field) {
+      traceField(t.dataset.field);
+      document.getElementById("pipeline").scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (t.dataset.node) select(t.dataset.node);
+  });
+
+  // ---------- legend, recent changes, tables
+  const filter = document.getElementById("tool-filter");
+  filter.innerHTML = '<span class="lg-label">Tools, by family. Select one to find where it is used:</span>' +
+    Object.keys(spec.tools).map((id) => `<span class="lg-tool">${toolBadge(id).replace("<button", '<button aria-pressed="false"')}<span class="lg-tool-name">${esc(spec.tools[id].name)}</span></span>`).join("");
+  document.getElementById("changes").innerHTML = spec.changes.map((c) =>
+    `<li><span class="dt-new">${esc(c.date)}</span> ${esc(c.text)} <span class="changes-nodes">${c.nodes.map(nodeBtn).join("")}</span></li>`).join("");
+  document.querySelector("#state-table tbody").innerHTML = Object.entries(spec.state).map(([f, holds]) =>
+    `<tr><td><button type="button" class="chip-btn" data-field="${esc(f)}" aria-pressed="false">${esc(f)}</button></td><td>${esc(holds)}</td><td>${writers(f).map(nodeBtn).join(" ") || "—"}</td><td>${readers(f).map(nodeBtn).join(" ") || "—"}</td></tr>`).join("");
+  document.querySelector("#context-table tbody").innerHTML = Object.entries(spec.context).map(([c, what]) => {
+    const users = spec.nodes.filter((n) => n.context.includes(c)).map((n) => nodeBtn(n.id));
+    const routes = [...new Set(spec.edges.filter((e) => (e.ctx || []).includes(c)).map((e) => e.from))]
+      .map((id) => `<span class="router-ref">router after ${nodeBtn(id)}</span>`);
+    return `<tr><td><span class="ctx-chip">${esc(c)}</span></td><td>${esc(what)}</td><td>${[...users, ...routes].join(" ") || "—"}</td></tr>`;
+  }).join("");
+
+  // ---------- start on the node in the address, else the agent
+  const fromAddress = () => {
+    const h = location.hash.replace(/^#/, "");
+    return h.startsWith("node-") ? fromSlug(h.slice(5)) : null;
+  };
+  select(nodes.has(fromAddress()) ? fromAddress() : "fix_item", true);
+  window.addEventListener("hashchange", () => { const id = fromAddress(); if (id && nodes.has(id)) select(id, true); });
+})();
+</script>
 
 <!-- 2. VISUALS -->
 <section id="visuals">
@@ -492,11 +889,11 @@ html { scroll-behavior: smooth; }
 <section id="llm">
   <div class="section-head">
     <h2>Where the LLM is called</h2>
-    <p>Two places in the first pass, two more in refinement (<code>--refine</code>), all reading the chat model from <code>runtime.context</code>. Every answer is re-checked in code, and every path falls back to the deterministic result, so a missing or misbehaving LLM never produces a broken file.</p>
+    <p>Two places in the first pass, two more in refinement (<code>--refine</code>), all reading the chat model from <code>runtime.context</code>. The LLM is required: the CLI won't run without Azure OpenAI. Every answer is re-checked in code, and an unusable one takes a failure path that is reported, so a misbehaving LLM never produces a broken file. Tests and offline scoring use <code>NoAnswerChat</code>, a stand-in that never answers, which takes exactly those paths.</p>
   </div>
   <div class="table-wrap">
     <table>
-      <thead><tr><th>Call</th><th>Asked</th><th>Answer checked by</th><th>Without an LLM</th></tr></thead>
+      <thead><tr><th>Call</th><th>Asked</th><th>Answer checked by</th><th>When the answer is unusable</th></tr></thead>
       <tbody>
         <tr>
           <td class="llm">translate_expressions ⇄ validate_expressions</td>
@@ -508,13 +905,13 @@ html { scroll-behavior: smooth; }
           <td class="llm">LLMVisualRouter</td>
           <td>For worksheets no rule matched: pick a visual type and assign fields to roles, as JSON.</td>
           <td>Rebuilt from field names it was given, run through <code>enforce_wells</code>, rejected if the type is unknown or a required role is empty.</td>
-          <td><code>DefaultRouter</code>: the worksheet is skipped with a warning.</td>
+          <td>The rules' own decision (<code>DefaultRouter</code>, the router's fallback): the worksheet is skipped with a warning.</td>
         </tr>
         <tr>
           <td class="llm">fix_item (refinement agent)</td>
-          <td>Fix one page: given the Tableau facts, the page as it is, the problems, the review's reasons on a retry and, with Desktop, both pictures. Reads and writes the report's <code>page.json</code> / <code>visual.json</code> files whole (<code>refine/report_files.py</code>, page and visual files only), looking up roles, formatting and literals with Microsoft's <code>powerbi-report-author</code>; at most <code>max_agent_steps</code> model calls (default 25).</td>
-          <td>Every save is validated (PBIR validator + model references) and the errors go back to the agent to repair. Writes outside the page files, invalid JSON or a renamed file are refused. Then <code>review_item</code>: no new validator error, no passing check broken, a target fixed (a check or a validator error), picture not worse — else <code>git</code> revert.</td>
-          <td><code>route_refine</code> → <code>done</code>: no refinement; the first-pass project is the result.</td>
+          <td>Fix one page: given the Tableau facts, the page as it is, the problems, the review's reasons on a retry and, with Desktop, both pictures. Reads and writes the report's <code>page.json</code> / <code>visual.json</code> files whole (<code>refine/report_files.py</code>, page and visual files only), looking up roles, formatting and literals with Microsoft's <code>powerbi-report-author</code>; adds, replaces or deletes the model's measures and calculated columns one TMDL object at a time (<code>refine/model_files.py</code>); at most <code>max_agent_steps</code> model calls (default 25).</td>
+          <td>Every save is validated (PBIR validator + model references; a model save also by the TMDL validator and, with Desktop open, by the model engine on what changed since the last commit) and the errors go back to the agent to repair. Writes outside the page files, invalid JSON, a renamed file, a data column or a partition are refused. Then <code>review_item</code>: no new validator error, no passing check broken, a target fixed (a check or a validator error), picture not worse — else <code>git</code> revert.</td>
+          <td>The run ends early (provider error or budget); whatever it changed still goes to the review.</td>
         </tr>
         <tr>
           <td class="llm">visual judge (assess, review_item)</td>
@@ -535,10 +932,10 @@ html { scroll-behavior: smooth; }
     <p>Behaviour that the code does but nothing else tells you. Red items are not in <code>BACKLOG.md</code> yet; grey ones are.</p>
   </div>
   <ul class="gotchas">
-    <li>
-      <h3>Validation never stops anything<span class="tag bl">backlog</span></h3>
-      <p>Validation errors are only written to the report. The files are still written and the CLI exits 0, so a script can't tell a clean run from a broken one.</p>
-      <span class="where">graph/nodes.py validate_model · cli.py _run_migrate · now a one-edge change: a router after validate_model</span>
+    <li class="known">
+      <h3>Validation errors never stop the run<span class="tag bl">by design</span></h3>
+      <p>The project is always written: a partial migration that opens beats none. Instead the CLI exits 1 when errors remain at the end (after refinement, what the validators say about the final files).</p>
+      <span class="where">graph/pipeline.py _remaining_errors · cli.py</span>
     </li>
     <li>
       <h3>Circular dependencies only Desktop sees<span class="tag bl">backlog</span></h3>
@@ -583,9 +980,9 @@ html { scroll-behavior: smooth; }
     <table>
       <thead><tr><th>src/t2pbi/…</th><th>Job</th></tr></thead>
       <tbody>
-        <tr><td>cli.py</td><td>Flags <code>--out</code>, <code>--no-llm</code>, <code>--no-validate</code>, <code>--report</code> → a <code>MigrationContext</code>; prints counts.</td></tr>
+        <tr><td>cli.py</td><td>Flags <code>--out</code>, <code>--no-validate</code>, <code>--report</code>, <code>--refine</code>, <code>--reference-images</code>, <code>--no-desktop</code>, <code>--use-packaged-data</code>, <code>--quiet</code> → a <code>MigrationContext</code>; prints counts and the live log; exits 1 when errors remain.</td></tr>
         <tr><td>graph/pipeline.py</td><td><code>build_graph()</code>: the topology, the only runner. <code>migrate()</code> invokes it. Start here.</td></tr>
-        <tr><td>graph/nodes.py</td><td>The nine nodes (thin, return partial updates) and the three routers.</td></tr>
+        <tr><td>graph/nodes.py</td><td>Every node (thin: delegates, returns a partial update) and every router. The graph above lists them with what each reads and writes.</td></tr>
         <tr><td>graph/state.py</td><td><code>MigrationState</code> (data, serializable) and <code>MigrationContext</code> (chat model, flags, budgets).</td></tr>
         <tr><td>ingest/loader.py</td><td>Reads <code>.twb</code>, or the shallowest <code>.twb</code> inside a <code>.twbx</code> zip.</td></tr>
         <tr><td>ingest/extracts.py</td><td>A <code>.twbx</code>'s data: its Hyper extracts, exported table by table to <code>&lt;out&gt;/data/*.csv</code> with Tableau's Hyper API (the <code>extract</code> extra; telemetry off). Opt-in (<code>--use-packaged-data</code>): by default the model keeps the workbook's own connections, the live source a migrated report must refresh from; the snapshot is for previews and testing. A <code>.twb</code> is never touched.</td></tr>
@@ -605,12 +1002,12 @@ html { scroll-behavior: smooth; }
         <tr><td>mapping/visual_router_llm.py</td><td><code>LLMVisualRouter</code>.</td></tr>
         <tr><td>mapping/visual_catalog.py</td><td>Loads <code>data/visual_catalog.json</code>; <code>enforce_wells</code>.</td></tr>
         <tr><td>mapping/report.py</td><td><code>MigrationReport</code>: severity, stage, object, message.</td></tr>
-        <tr><td>validate/</td><td><code>model_validate</code> (tables, partitions, relationship columns), <code>dax</code> (brackets, references), <code>tmdl_cli</code> (TOM, via <code>tools/tmdl-validate</code>), <code>pbir_cli</code> (powerbi-report-author), <code>report_refs</code> (every field the report uses exists in the model; unknown and retiring visual types).</td></tr>
+        <tr><td>validate/</td><td><code>model_validate</code> (tables, partitions, relationship columns), <code>dax</code> (brackets, references), <code>tmdl_cli</code> (TOM, via <code>tools/tmdl-validate</code>), <code>pbir_cli</code> (powerbi-report-author), <code>report_refs</code> (every field the report uses exists in the model; unknown and retiring visual types), <code>model_engine</code> (DAX checked by a running Desktop's engine: the agent's new measures and columns, defined in the query itself, and every measure of the model).</td></tr>
         <tr><td>emit/</td><td><code>tmdl_writer</code>, <code>pbir_writer</code>, <code>pbip_assembler</code> (folder layout, base theme).</td></tr>
         <tr><td>llm/client.py</td><td>Builds <code>AzureChatOpenAI</code>, or returns None.</td></tr>
         <tr><td>toolchain.py</td><td>Finds Microsoft's pinned tools (<code>tools/package.json</code>) before anything on PATH.</td></tr>
         <tr><td>fidelity/</td><td>Scores the emitted project against <code>samples/&lt;workbook&gt;/expected.toml</code>: <code>structural</code> (pages, visual types, field bindings, read from the files), <code>numeric</code> (values queried in Desktop vs Tableau's numbers), <code>data</code> (which visuals have no data at all, asked of the model engine: a blank measure, no rows) and <code>visual</code> (LLM judge: Desktop screenshot vs the user's Tableau screenshot; <code>references</code> matches the screenshot folders, one per sheet, to sheets by name); known gaps listed per check. <code>derived</code> builds coverage checks from any workbook, with no oracle: the refinement agent's work list.</td></tr>
-        <tr><td>refine/</td><td><code>worklist</code> (what's wrong per page: derived checks, validator errors, report, data facts, judge), <code>workspace</code> (the output folder as a git repo: baseline, commit, revert), <code>report_files</code> (the page and visual files the agent may read and write), <code>agent</code> (brief, tools, one <code>create_agent</code> run per page), <code>review</code> (the gate), <code>pictures</code> (Power BI screenshots, judge).</td></tr>
+        <tr><td>refine/</td><td><code>worklist</code> (what's wrong per page: derived checks, validator errors, report, data facts, judge), <code>workspace</code> (the output folder as a git repo: baseline, commit, revert), <code>report_files</code> (the page and visual files the agent may read and write), <code>model_files</code> (the model's measures and calculated columns, one TMDL object at a time; the model's fingerprint), <code>agent</code> (brief, tools, one <code>create_agent</code> run per page), <code>review</code> (the gate), <code>pictures</code> (Power BI screenshots, judge).</td></tr>
         <tr><td>observe/</td><td>Watching a run: <code>live</code> (a LangChain callback handler printing each graph step and the agent's model and tool calls; passed through <code>MigrationContext.callbacks</code>), <code>phoenix</code> (opt-in OpenTelemetry traces to a local Arize Phoenix, <code>T2PBI_PHOENIX=true</code>).</td></tr>
         <tr><td>desktop/</td><td>Drives a running Power BI Desktop: <code>bridge</code> (open, screenshot, close via the Desktop Bridge CLI), <code>capture</code> (a page's picture only once two captures in a row agree; a page that never settles is "unsettled" and isn't judged), <code>modeling</code> (refresh, DAX via the Authoring MCP server), <code>session</code> (both, always closing Desktop). Several runs can each have a Desktop of their own: a run's Desktop is the new one with its project file open, and its engine is the one that Desktop started, never "the first Desktop found" or a window title. Windows only; not in CI.</td></tr>
       </tbody>
@@ -637,8 +1034,8 @@ html { scroll-behavior: smooth; }
     </div>
     <div>
       <div class="card-title">Commands</div>
-<pre># run, no LLM
-t2pbi migrate samples\Book1\Book1.twb --out out --no-llm
+<pre># run (needs Azure OpenAI in .env)
+t2pbi migrate samples\Book1\Book1.twb --out out
 
 # with a JSON issue report
 t2pbi migrate x.twb --out out --report out\report.json
@@ -676,7 +1073,7 @@ python scripts\snapshot_outputs.py compare a.json b.json</pre>
 </section>
 
 <footer>
-  Checked against <span class="mono">firstpass/loop</span> at <span class="mono">aa28c54</span> (the first-pass corpus loop, merged to <span class="mono">main</span>), 3 Dec 2026. If the code has moved since, trust the code, and update this map.
+  Checked against <span class="mono">refine/agent</span> after step 4.5 (the agent's model tools, <span class="mono">sync_desktop</span>), 1 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
 </footer>
 
 </div>

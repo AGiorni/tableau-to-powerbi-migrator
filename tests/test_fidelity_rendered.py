@@ -17,6 +17,7 @@ from t2pbi.fidelity.expectations import Reference, _parse_sheet
 from t2pbi.fidelity.numeric import dax_for, score_numeric
 from t2pbi.fidelity.visual import VisualVerdict, judge_sheet, parse_verdict
 from t2pbi.graph import MigrationContext, migrate
+from t2pbi.llm import NoAnswerChat
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,7 +59,7 @@ def test_parse_csv_rows_strips_bracketed_headers():
 
 def test_numeric_scoring_on_book1_with_a_fake_engine(tmp_path):
     expected = load_expectations(_ROOT / "samples" / "Book1" / "expected.toml")
-    migrate(_ROOT / "samples" / "Book1" / "Book1.twb", tmp_path, MigrationContext(run_output_validation=False))
+    migrate(_ROOT / "samples" / "Book1" / "Book1.twb", tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     project = read_project(tmp_path)
     seen = []
 

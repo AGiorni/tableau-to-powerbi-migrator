@@ -250,6 +250,170 @@ in values and visual-level filters.
 - Scores: 2353 → 2694/2981 deterministic; Book1 57 → 63/64.
 
 
+## 2026-12-01 — The LLM is required: no more no-LLM mode
+
+**Decision (the user's).** t2pbi is an agentic accelerator; a user of the finished product must
+not run it without an LLM. This reverses the rule, held since the graph refactor, that every
+LLM path falls back to a deterministic result and the graph completes with `chat_model=None`.
+- *Gone:* the `no_llm` route and the `flag_untranslated` node, the CLI's `--no-llm`, and the
+  routers' `chat_model is None` checks (`route_refine` now asks only whether the run wants
+  refinement). `map_visuals` always uses the LLM router.
+- *Required:* `MigrationContext.chat_model` has no default; `ingest`, the graph's entry, refuses
+  a context without one, and the CLI stops with a message when Azure OpenAI isn't configured.
+- *Kept, also the user's call:* an unusable answer degrades and is reported, as before (a
+  calculation stays `BLANK()` with an ERROR after its attempts, an unmatched sheet is skipped with
+  a warning, the agent's run ends and the review decides). The refine option stays.
+
+**Tests and offline scoring keep running without an LLM** (the user: what matters is the end
+user). They pass `t2pbi.llm.NoAnswerChat`, a chat model that answers every call with nothing,
+so each LLM step takes the failure path above. That keeps them offline and repeatable without a
+mode in the graph: the snapshot's `nollm` run, `scripts/fidelity.py` without `--llm` (the
+first-pass loop's deterministic ratchet) and CI all use it.
+
+**Verified.** 270 tests pass; ruff clean. Snapshot against the previous commit: every emitted
+file identical in all 12 runs; the runs with a fake answering LLM unchanged; in the stand-in run,
+each untranslated calculation's WARNING ("no LLM configured") became the ERROR a failed
+translation already reported ("could not produce valid DAX"). The architecture diagram's test
+caught the stale `flag_untranslated` node before anything else did.
+
+**For the merge of `firstpass/loop`.** That branch still has `--no-llm` paths in
+`scripts/fidelity.py` and builds `MigrationContext()` without a model in new tests; after the
+merge they need `NoAnswerChat`, as here.
+
+---
+
+## 2026-12-01 — The architecture diagram is drawn from a spec, and tested against the code
+
+**Why (the user's).** The diagram in `docs/architecture.html` is how the owner follows where the
+architecture is going and gives feedback on design choices. The hand-drawn SVG had stopped doing
+that job: four kinds of dashed line in similar colours (routes, LLM calls, external tools,
+optional steps) couldn't be told apart, and it showed neither what a node reads and writes nor
+which tools it uses.
+
+**Decision.**
+- *Two kinds of line only:* solid for "always the next node", dashed blue with a named pill for a
+  router's decision. Tools are no longer lines but labelled badges on the nodes, coloured by
+  family (LLM, Microsoft's Power BI tools, Tableau, local).
+- *Each node opens a panel:* what it does, the state fields it reads and writes, the settings it
+  uses, each tool and what for, where it goes next and when, what happens when it can't, its
+  code. A state field traces its writers and readers through the graph; a tool lights up the
+  nodes that use it. A table lists every state field and every setting with their users.
+- *The graph is drawn by a script from a JSON spec in the page*, and
+  `tests/test_architecture_doc.py` holds the spec to the code: the nodes and named routes equal
+  `build_graph()`'s, every `MigrationState` field and `MigrationContext` setting is described,
+  each node's reads equal what its function (and the helpers it calls) reads from `state`, its
+  writes cover every key it returns, and every file it names exists. The first run of the reads
+  check passed with exact equality, so the panels are as accurate as the code at this commit.
+
+**Verified** by rendering with headless Edge (no Playwright browser here): light, dark, a node
+selected, and phone width (the diagram scrolls in its frame; the page doesn't).
+
+---
+
+## 2026-12-01 — Step 4.5: the agent edits the model; Desktop is reopened when it changes
+
+**Why.** After 4.4b, most of what the agent reported it couldn't fix needed the model: a column
+for a dimension calculation the first pass made a measure (Book1's `Order Profitable?`, so the
+colour split was dropped), a date level (`Order Date:month`), calculations left untranslated.
+
+**What the spikes found (Desktop 2.160, Book1; throwaway scripts).**
+- *`powerbi-desktop reload` re-reads the report, never the model.* A measure and a calculated
+  column added to `Orders.tmdl` on disk, then a reload: the data stayed loaded, and the engine
+  answered "Column 'Spike Year' … cannot be found". The Bridge has no other command for it
+  (status, manifest, open, reload, screenshot; no save).
+- *The Authoring MCP server can't push a TMDL folder into a running Desktop either.*
+  `ImportFromTmdlFolder` makes an offline copy; live edits go object by object (`measure_operations`
+  / `column_operations`), which would make Desktop's model a second copy to keep in step.
+- *Reopening shows the model on disk:* 39 s to open plus 16 s to refresh Book1. A hand-written
+  measure and calculated column loaded, the column computed.
+- *A DAX query can define measures and columns (`DEFINE MEASURE` / `DEFINE COLUMN`) and the
+  engine checks them,* together, a column even when it uses another new column. Two traps: the
+  engine skips a defined **column** the query doesn't use (an unused broken measure is still
+  caught), and a column can't be defined under a name the model already has ("Column name …
+  was already used"). Book1's dimension calculation as a column,
+  `CALCULATE(SUM(Profit), ALLEXCEPT(Orders, Orders[Order ID])) > 0`, gave 7,942 True and 2,252
+  False rows.
+
+**Decision.** The TMDL files stay the only source of truth, as the PBIR files are since 4.4b; the
+agent edits them, validators answer, git commits or reverts. Rejected: live edits through the MCP
+server mirrored to disk, because a revert would have to be replayed against Desktop object by
+object, and evidence from a Desktop that drifted from the files would be wrong without anyone
+knowing.
+- *One object at a time* (`refine/model_files.py`): `write_model_object(table, tmdl)` takes one
+  measure or calculated column and replaces the object of that name in place, or adds it before
+  the partition; a measure may become a column and back (how a dimension calculation is fixed).
+  Data columns, partitions, relationships and tables are refused. Tables are found by the name
+  their file declares. Writes are textual, so a kept change diffs only its own lines: the first
+  model edit no longer needs the baseline normalised through Microsoft's serializer (step 0's
+  worry). Unlike the report, whose files are written whole, a table file also holds its source
+  query, which the agent has no reason to touch.
+- *Every model save is checked*: the TMDL validator, the reference check, and with Desktop open
+  the engine on what changed since the last commit (`validate/model_engine.check_definitions`:
+  every new object defined *and referenced* in one query; a changed column, or a measure becoming
+  a column, under a stand-in name; one query per object only when the joint one fails, to say
+  which is wrong).
+- *`sync_desktop`, a node*: the state records a fingerprint of the model Desktop loaded. When the
+  files differ (the agent changed the model, before its review; a refused model change was
+  reverted, after it) the routes `[sync]` reopen Desktop on the files and refresh. A failed
+  refresh is not a crash but a finding (`(model)::validator: engine: data refresh`) that the
+  existing "nothing that passed may fail" rule refuses. Reports-only changes still just reload.
+- *The engine is a validator of the whole model*: on every open, each measure is checked
+  (`model_health`), so a change that breaks a measure another page uses is refused like any new
+  validator error. After a model change the review re-asks every page's data facts, not just
+  the edited one.
+- *Desktop opens without screenshots too (the user's call):* the engine check, data facts and
+  the refresh test are evidence of their own; screenshots only decide which pages get a picture.
+- `fidelity/project.py` reads calculated columns and declared table names: the loop branch
+  (`firstpass/loop`) had made the same change for its group columns; the file was copied from
+  there byte for byte, so the merge has nothing to reconcile.
+
+**Verified.** 263 tests pass, ruff clean; first-pass output IDENTICAL (snapshot, 12 runs). A
+scripted graph test (`test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desktop`)
+pins the path: the column replacing the measure and bound as `Series` is kept after a reopen; a
+column that breaks the refresh is refused, and Desktop is reopened on the reverted model.
+**Real Book1 run** (Azure model, Desktop, the user's screenshots; the second attempt, after the
+hang below):
+
+| | First pass | Refined |
+|---|---|---|
+| Oracle (`samples/Book1/expected.toml`) | 57/64 (89%) | 59/64 (92%) |
+| Derived checks | 44/50 | 46/50 |
+| Failing checks and validator errors (the run's own count) | 6 | 4 |
+| Agent attempts kept | | 3 of 6 |
+
+Nothing that passed broke. Fixed: the profitable/unprofitable split on both area charts; the
+agent replaced the `Order Profitable?` measure with a calculated column and bound it as `Series`,
+the review was held on a Desktop reopened on the new model (`sync_desktop`, 48 s), and the second
+page reused the committed column with no reopen. Refused twice: the map (filled-map layer; the
+known gap). Kept on its retry: a colour gradient on the tooltip sheet's bars.
+
+**Not fixed, and why: the checks can't see a date level made as a column.** The agent added
+`DATE(YEAR('Orders'[Order Date]), MONTH('Orders'[Order Date]), 1)` as a calculated column and
+bound it, as the new prompt suggests, so the charts are monthly. But a derived or oracle check
+recognises `Order Date:month` only as Power BI's date hierarchy (a `HierarchyLevel` reference),
+and the agent named its column "Order Date:month", copying the check's own spelling, which the
+check rightly doesn't take for a date level. Open question in BACKLOG: which form should a date
+level take, and should the checks accept the other one.
+
+**Found on the way: a stuck Desktop could hang a run forever.** In the first real run, the
+review's `reload` (right after `sync_desktop` had reopened Desktop on the agent's model change)
+left Desktop on "loading project"; every Bridge call then answered "Host is not ready to accept
+operations", and the run waited half an hour past the call's 300 s timeout. Two faults:
+- *Our timeout didn't work on Windows.* An npm shim runs as `cmd /c` → `node`;
+  `subprocess.run(timeout=...)` killed only `cmd` and then waited for output pipes `node` still
+  held. `toolchain.run_tool` now ends the whole process tree (`taskkill /T`) and returns; the
+  Bridge and `powerbi-report-author` both go through it.
+- *Nothing recovered from a stuck Desktop.* A failed reload now makes the review forget which
+  model Desktop shows, so the existing `[sync]` route reopens it on the files before the next
+  page. The review also no longer reloads right after `sync_desktop`, which has just opened
+  Desktop on the files.
+The hang itself didn't reproduce: the same project, opened, refreshed, queried and reloaded in
+the same order, reloaded in 5 s. The first-pass loop was rendering with its own Desktop at the
+time; whether that matters is open (BACKLOG).
+
+---
+
+## 2026-11-30 — What a screenshot can be trusted for: settled pictures, and data facts
 
 **Why.** Screenshots are going to be the fidelity feedback for an unsupervised first-pass loop
 and for the refiner's review, so a picture must not say something false. Book1's map page came

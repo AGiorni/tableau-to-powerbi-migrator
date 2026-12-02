@@ -10,6 +10,7 @@ import pytest
 
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.ingest import load_workbook
+from t2pbi.llm import NoAnswerChat
 from t2pbi.parse import parse_workbook
 from t2pbi.refine import agent
 from t2pbi.refine.agent import build_brief, make_tools, run_agent, tableau_facts
@@ -24,7 +25,7 @@ DASHBOARD = "Executive Overview"
 @pytest.fixture(scope="module")
 def book1_project(tmp_path_factory):
     out = tmp_path_factory.mktemp("book1")
-    migrate(BOOK1, out, MigrationContext(run_output_validation=False))
+    migrate(BOOK1, out, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     return out
 
 
@@ -108,7 +109,7 @@ def test_a_save_reports_the_validators_errors(files):
     tools = _tools(files, errors=["REFERENCE page 'P', visual 'V': 'Orders'[Proffit] isn't a column of Orders"])
     original = tools["read_visual"].invoke({"visual": TOOLTIP})
     result = tools["write_visual"].invoke({"visual": TOOLTIP, "content": original})
-    assert "the report now has 1 error(s); fix them" in result and "Proffit" in result
+    assert "the project now has 1 error(s); fix them" in result and "Proffit" in result
 
 
 def test_other_pages_can_be_read_and_written_by_name(files):

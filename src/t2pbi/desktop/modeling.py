@@ -78,8 +78,11 @@ class ModelingServer:
             resource = getattr(block, "resource", None)
             texts.append(getattr(resource, "text", None) if resource else getattr(block, "text", None))
         text = "\n".join(t for t in texts if t)
-        # mcp 2.x renamed isError to is_error; both majors are supported.
-        if getattr(result, "is_error", None) or getattr(result, "isError", False):
+        # mcp 2.x renamed isError to is_error (reading the old name there warns); both majors are supported.
+        failed = getattr(result, "is_error", None)
+        if failed is None:
+            failed = getattr(result, "isError", False)
+        if failed:
             raise ModelingError(f"{tool} {request.get('operation')}: {text[:500]}")
         try:
             payload = json.loads(text) if text else {}

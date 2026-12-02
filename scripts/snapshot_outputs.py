@@ -4,7 +4,7 @@
     python scripts/snapshot_outputs.py snap after.json       # on the new revision
     python scripts/snapshot_outputs.py compare before.json after.json
 
-Every sample workbook (``samples/<name>/<name>.twb``) is migrated three ways: with no LLM; with a fake LLM whose first
+Every sample workbook (``samples/<name>/<name>.twb``) is migrated three ways: with a stand-in model that never answers (NoAnswerChat); with a fake LLM whose first
 DAX answer per formula is broken (forcing the repair loop) and whose visual-router answers are
 valid; and with a fake LLM whose router answers are garbage (forcing the fallback). Every emitted
 file and every report issue is recorded. Random ids (page/visual folder names, GUIDs) are masked
@@ -25,6 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from t2pbi.graph import MigrationContext, migrate
+from t2pbi.llm import NoAnswerChat
 
 _SAMPLES = Path(__file__).resolve().parents[1] / "samples"
 _IDS = re.compile(
@@ -69,7 +70,7 @@ def _normalize(out_dir: Path, issues) -> dict:
 
 
 def snapshot() -> dict:
-    runs = {"nollm": lambda: None, "llm": lambda: _FakeChat(True), "badrouter": lambda: _FakeChat(False)}
+    runs = {"nollm": NoAnswerChat, "llm": lambda: _FakeChat(True), "badrouter": lambda: _FakeChat(False)}
     snap = {}
     for workbook in sorted(_SAMPLES.glob("*/*.twb")):
         for label, make_chat in runs.items():

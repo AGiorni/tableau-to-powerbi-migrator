@@ -68,6 +68,11 @@ class MigrationState(BaseModel):
     # user's Tableau screenshots per page name (pages without any aren't judged).
     desktop_pid: int | None = None
     references: dict[str, list[str]] = Field(default_factory=dict)
+    # open_desktop / sync_desktop: the fingerprint of the model Desktop loaded (Desktop reloads the
+    # report from disk, never the model, so a model change means reopening it), and what its engine
+    # found wrong with that model ("(model)::validator: engine: ..." -> detail).
+    desktop_model: str | None = None
+    model_facts: dict[str, str] = Field(default_factory=dict)
     # assess, then kept current by review_item: pages still to work on (one item per page), the
     # failing derived checks and validator errors ("<page>::<check>" -> detail; a validator
     # error's check starts "validator: ") and the judge's score per page.
@@ -91,25 +96,27 @@ class MigrationState(BaseModel):
 class MigrationContext:
     """Per-run dependencies and settings, injected as ``runtime.context``."""
 
-    # LangChain chat model; None runs the deterministic path (no translation, no LLM router).
-    chat_model: Any | None = None
+    # The LangChain chat model (Azure OpenAI). Required: t2pbi is an agentic accelerator and every
+    # run uses the LLM. Its failures degrade (a calculation stays BLANK(), a sheet is skipped) and
+    # are reported. Tests and offline scoring pass t2pbi.llm.NoAnswerChat, which never answers.
+    chat_model: Any
     # Run the external validators over the written project: TMDL (TOM) and PBIR
     # (powerbi-report-author). Each is skipped on its own when its tool isn't installed.
     run_output_validation: bool = True
     # Translate passes per calculated field: the first attempt plus repairs.
     max_translation_attempts: int = 2
     # After validation, let the refinement agent fix what the first pass got wrong (needs
-    # chat_model and validation on; Power BI Desktop for the review). Off by default.
+    # validation on; Power BI Desktop for the review). Off by default.
     refine: bool = False
     # Agent runs in one refinement (a retry of a refused page counts), and model calls per run.
     max_refine_items: int = 10
     max_agent_steps: int = 25
-    # Open Power BI Desktop during refinement to screenshot pages and have the judge compare them
-    # with the user's Tableau screenshots. Off (or Desktop missing), the review uses the checks alone.
+    # Open Power BI Desktop during refinement: its model engine checks the agent's DAX and finds
+    # visuals with no data, and pages with Tableau screenshots are compared with them. Off (or
+    # Desktop missing), the review uses the checks alone.
     use_desktop: bool = True
     # The user's Tableau screenshots: one subfolder per sheet, named after it, with one or more
-    # images (t2pbi.fidelity.references). Only pages with some are compared with a picture;
-    # without any, Desktop isn't opened.
+    # images (t2pbi.fidelity.references). Only pages with some are compared with a picture.
     reference_images: str | None = None
     # Load a packaged workbook's (.twbx) data from its extract, unpacked to CSV in the output
     # folder, instead of the workbook's own connections. Off by default: a migration keeps the

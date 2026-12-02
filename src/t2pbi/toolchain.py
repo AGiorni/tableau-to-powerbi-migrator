@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 # src/t2pbi/toolchain.py -> repository root (valid for the editable install used in development).
@@ -62,6 +63,36 @@ def dotnet_env() -> dict[str, str]:
         "DOTNET_NOLOGO": "1",
         "DOTNET_SKIP_FIRST_TIME_EXPERIENCE": "1",
     }
+
+
+def run_tool(argv: list[str], timeout: float, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run a tool and capture its UTF-8 output; raise ``subprocess.TimeoutExpired`` after
+    ``timeout`` seconds, with the tool's whole process tree ended.
+
+    ``subprocess.run(timeout=...)`` isn't enough on Windows: an npm shim runs as ``cmd /c`` →
+    ``node``, the timeout kills only ``cmd``, and Python then waits for output pipes the ``node``
+    grandchild still holds, forever (seen 2026-12-01: a Bridge ``reload`` against a Desktop stuck
+    on "loading project" hung a run for half an hour past its 300 s timeout).
+    """
+
+    # UTF-8: the tools print JSON naming the user's own files and pages, which the Windows code
+    # page can't always decode.
+    proc = subprocess.Popen(
+        argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _end_tree(proc)
+        proc.communicate()  # the pipes close once every process holding them has ended
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
+def _end_tree(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, check=False)
+    proc.kill()
 
 
 def command(exe: str, *args: str) -> list[str]:

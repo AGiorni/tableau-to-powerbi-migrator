@@ -63,9 +63,21 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
      validated, the errors going back to it. New `validate/report_refs.py`: every field the
      report uses must exist in the model, and unknown or retiring visual types are errors (the
      PBIR validator checks neither); it runs in `validate_pbir` too. The typed edits are gone.
-   - [ ] *4.5 Model-side tools*: measures and columns through the MCP server — the date level
-     (`Order Date:month`), row counts (`Orders:rowcount`) and the dimension calc on the colour
-     shelf (`Order Profitable?`) are now most of what the agent reports it can't fix.
+   - [x] *4.5 Model-side tools* *(done 2026-12-01, branch `refine/agent`)*: the agent adds,
+     replaces and deletes measures and calculated columns one TMDL object at a time
+     (`refine/model_files.py`); each save is checked by the TMDL validator, the reference check
+     and, with Desktop open, the model engine (`validate/model_engine.py`). Desktop never reloads
+     a model, so `sync_desktop` reopens it after a model change and after its revert. Desktop now
+     opens without screenshots too (DEVLOG 2026-12-01).
+     Left from 4.5:
+     - Model errors (TMDL, broken measures) are gated but not on the work list: a work item is a
+       page, and they belong to none. A `(model)` item, or attaching each to the pages that use
+       the object, would let the agent fix the first pass's broken measures.
+     - The engine checks a changed calculated column under a stand-in name, so another change in
+       the same turn that uses it sees its old version (the refresh in `sync_desktop` still
+       catches a broken result).
+     - Data columns, relationships, tables (a date table) and partitions stay out of the agent's
+       reach; widen only when a real gap needs one.
 
    Original description: A tool-using agent inside the graph that works through
    report issues and fidelity gaps on the baseline `.pbip`. Tools: edit PBIR/TMDL files, the
@@ -88,6 +100,9 @@ doesn't diff every file.
   Desktop instance are available, `dax_query_operations Validate` catches unknown columns and
   real syntax errors that `validate/dax.py`'s bracket check misses; feed its message back to the
   LLM on the `repair` route, keeping the bracket check as the offline fallback.
+  *(2026-12-01)* `validate/model_engine.check_definitions` now does this for the refinement agent
+  (measures and columns defined in the query itself, so the model needn't contain them); the
+  first pass would need a Desktop opened before `assemble`, which it doesn't have.
 - [ ] **A page screenshot can fail right after a reload.** *(seen 2026-11-26)* Once, on
   "profit ratio by geography" after the agent made it a filled map: `BRIDGE_ERROR: Report canvas
   capture metadata is not ready` (clip height 0), even with the CLI's own 120 s retry budget. The
@@ -100,6 +115,11 @@ doesn't diff every file.
   now captured until two shots agree (`desktop.capture`), and the judge and the review are told
   which visuals have no data (`fidelity.data`).
 
+- [ ] **Desktop can hang on "loading project" during a reload.** *(seen once, 2026-12-01)* Right
+  after `sync_desktop` reopened it, with another session's Desktop rendering at the same time.
+  Not reproduced on the same project alone. Runs now survive it (the call times out and Desktop
+  is reopened, DEVLOG 2026-12-01); if it recurs, note what else was running, and whether two
+  Desktops loading at once is the trigger.
 - [ ] **Pages with a map are never judged.** *(seen 2026-11-30)* With data, an Azure Map never
   settles: 5 captures on Book1, 28 % of the map page's pixels still changing, and 3 % of the
   Executive Overview dashboard's (the same map on it). Both are reviewed on checks and data facts
@@ -343,6 +363,12 @@ looks different.
 
 ## Decisions needed
 
+- [x] **Which form should a date level take?** *(verified 2026-12-03)* The first pass writes
+  calculated level columns and the scorer accepts them (`mapping/date_levels.py`,
+  `fidelity/structural.py`; DEVLOG 2026-12-03).
+- [ ] **Name agent-created date columns plainly.** The step 4.5 agent named its column
+  "Order Date:month", the check's own spelling. The prompt should ask for a plain name
+  ("Order Month") instead.
 - [ ] **Scorer: generated measures and columns the derived checks don't know.** *(2026-12-03)*
   `fidelity/derived.py` matches bindings by exact name, so these first-pass changes read as lost
   checks although the pictures match Tableau. Each needs the owner's decision, since the scorer is

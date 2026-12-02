@@ -11,7 +11,7 @@ import pytest
 
 from t2pbi.config import load_azure_openai_config
 from t2pbi.graph import MigrationContext, migrate
-from t2pbi.llm import build_chat_model
+from t2pbi.llm import NoAnswerChat, build_chat_model
 from t2pbi.mapping.expression_translator import (
     BLANK_RESPONSE_FEEDBACK,
     EMPTY_RESPONSE_FEEDBACK,
@@ -62,15 +62,15 @@ def test_translate_updates_measures(superstore_twb, tmp_path, fake_chat):
     assert any(i.severity is IssueSeverity.INFO for i in _expression_issues(result))
 
 
-def test_no_model_leaves_placeholders_and_warns(superstore_twb, tmp_path, mapped):
-    result = _migrate(superstore_twb, tmp_path, None)
+def test_a_model_that_never_answers_leaves_placeholders_and_errors(superstore_twb, tmp_path, mapped):
+    result = _migrate(superstore_twb, tmp_path, NoAnswerChat())
 
     for measure in _calculations(result):
         assert measure.expression == UNTRANSLATED_DAX
-    # Without an LLM, every pending field is a warning (awaiting translation), not an error.
+    # The LLM is required, so an untranslated field is a failure to report, not a mode.
     issues = _expression_issues(result)
     assert len(issues) == len(mapped(superstore_twb).pending_expressions)
-    assert all(i.severity is IssueSeverity.WARNING for i in issues)
+    assert all(i.severity is IssueSeverity.ERROR for i in issues)
 
 
 def test_blank_response_flags_error(superstore_twb, tmp_path, mapped, fake_chat):

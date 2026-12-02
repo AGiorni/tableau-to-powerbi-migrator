@@ -14,6 +14,7 @@ from t2pbi.fidelity.expectations import FieldSpec
 from t2pbi.fidelity.project import Page
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.ingest import load_workbook
+from t2pbi.llm import NoAnswerChat
 from t2pbi.mapping.model_mapper import map_model
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_mapper import map_visuals
@@ -33,7 +34,7 @@ def test_the_hidden_flag_is_read_from_the_sheets_window(book1_hidden_twb, book1_
 
 
 def test_hidden_sheets_on_a_dashboard_get_no_page_of_their_own(book1_hidden_twb, tmp_path):
-    result = migrate(book1_hidden_twb, tmp_path, MigrationContext(run_output_validation=False))
+    result = migrate(book1_hidden_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
 
     project = read_project(tmp_path)
     assert {p.display_name for p in project.pages} == {"Executive Overview", TOOLTIP}
@@ -46,7 +47,7 @@ def test_hidden_sheets_on_a_dashboard_get_no_page_of_their_own(book1_hidden_twb,
 
 
 def test_visible_sheets_on_a_dashboard_get_no_page_of_their_own_either(book1_twb, tmp_path):
-    migrate(book1_twb, tmp_path, MigrationContext(run_output_validation=False))
+    migrate(book1_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     assert {p.display_name for p in read_project(tmp_path).pages} == {"Executive Overview", TOOLTIP}
 
 
@@ -78,7 +79,7 @@ def _expectations_with_a_gap(workbook):
 
 
 def test_derived_checks_look_for_hidden_sheets_on_their_dashboard(book1_hidden_twb, tmp_path):
-    migrate(book1_hidden_twb, tmp_path, MigrationContext(run_output_validation=False))
+    migrate(book1_hidden_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     workbook = parse_workbook(load_workbook(book1_hidden_twb))
     results = score_structural(_expectations_with_a_gap(workbook), read_project(tmp_path))
 
@@ -98,7 +99,7 @@ def test_derived_checks_look_for_hidden_sheets_on_their_dashboard(book1_hidden_t
 def test_no_own_page_fails_when_a_dashboard_sheet_gets_a_page(book1_hidden_twb, tmp_path):
     # A page of its own beside the dashboard (as the mapper wrote for visible sheets before):
     # judged with the dashboard, those pages are extra.
-    migrate(book1_hidden_twb, tmp_path, MigrationContext(run_output_validation=False))
+    migrate(book1_hidden_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     project = read_project(tmp_path)
     project.pages += [Page(name=f"p{i}", display_name=sheet, page_type=None, visibility=None)
                       for i, sheet in enumerate(sorted(DASHBOARD_SHEETS))]
@@ -109,7 +110,7 @@ def test_no_own_page_fails_when_a_dashboard_sheet_gets_a_page(book1_hidden_twb, 
 
 
 def test_a_hidden_sheets_problems_go_to_the_dashboard_page(book1_hidden_twb, tmp_path):
-    result = migrate(book1_hidden_twb, tmp_path, MigrationContext(run_output_validation=False))
+    result = migrate(book1_hidden_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     workbook = parse_workbook(load_workbook(book1_hidden_twb))
     project = read_project(tmp_path)
     results = score_structural(_expectations_with_a_gap(workbook), project)

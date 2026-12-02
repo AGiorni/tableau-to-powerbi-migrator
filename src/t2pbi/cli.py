@@ -26,11 +26,6 @@ def main(argv: list[str] | None = None) -> int:
     migrate_cmd.add_argument("input", help="Path to a .twb or .twbx file.")
     migrate_cmd.add_argument("--out", default="out", help="Output directory (default: ./out).")
     migrate_cmd.add_argument(
-        "--no-llm",
-        action="store_true",
-        help="Skip LLM expression translation (deterministic path only).",
-    )
-    migrate_cmd.add_argument(
         "--no-validate",
         action="store_true",
         help="Skip validating the written project (TMDL with TOM, PBIR with powerbi-report-author).",
@@ -50,7 +45,8 @@ def main(argv: list[str] | None = None) -> int:
         metavar="DIR",
         help="With --refine: your Tableau screenshots for the visual judge, one subfolder per "
         "sheet named after it, holding one or more images. Only pages with screenshots are "
-        "compared with a picture; without this option, none is (and Power BI Desktop isn't opened).",
+        "compared with a picture; without this option, none is (Power BI Desktop still checks the "
+        "model and the data).",
     )
     migrate_cmd.add_argument(
         "--no-desktop",
@@ -75,15 +71,18 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_migrate(args: argparse.Namespace) -> int:
-    if args.refine and (args.no_llm or args.no_validate):
-        print("--refine needs the LLM and validation: drop --no-llm / --no-validate.", file=sys.stderr)
+    if args.refine and args.no_validate:
+        print("--refine needs validation: drop --no-validate.", file=sys.stderr)
         return 2
-    chat_model = None if args.no_llm else build_chat_model()
-    if args.refine and chat_model is None:
-        print("--refine needs Azure OpenAI (T2PBI_AZURE_OPENAI_* in .env).", file=sys.stderr)
+    chat_model = build_chat_model()
+    if chat_model is None:
+        print(
+            "t2pbi needs an LLM: configure Azure OpenAI (T2PBI_AZURE_OPENAI_ENDPOINT and "
+            "T2PBI_AZURE_OPENAI_DEPLOYMENT in .env; see .env.example).",
+            file=sys.stderr,
+        )
         return 2
     enable_phoenix()  # traces to a local Phoenix, if T2PBI_PHOENIX=true
-    defaults = MigrationContext()
     context = MigrationContext(
         chat_model=chat_model,
         run_output_validation=not args.no_validate,
@@ -91,7 +90,7 @@ def _run_migrate(args: argparse.Namespace) -> int:
         use_desktop=not args.no_desktop,
         reference_images=args.reference_images,
         use_packaged_data=args.use_packaged_data,
-        callbacks=() if args.quiet else (LiveLog(max_agent_steps=defaults.max_agent_steps),),
+        callbacks=() if args.quiet else (LiveLog(max_agent_steps=MigrationContext.max_agent_steps),),
     )
     result = migrate(args.input, args.out, context)
 

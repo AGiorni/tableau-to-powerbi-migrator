@@ -14,6 +14,7 @@ from t2pbi.fidelity import corpus, read_project, score_structural
 from t2pbi.fidelity.derived import derive_expectations
 from t2pbi.graph import MigrationResult, migrate
 from t2pbi.ingest import load_workbook
+from t2pbi.llm import NoAnswerChat
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.parse import parse_workbook
 
@@ -21,7 +22,7 @@ _BOOK1 = Path(__file__).resolve().parents[1] / "samples" / "Book1"
 
 
 def test_corpus_context_is_first_pass_only():
-    context = corpus.first_pass_context(None)
+    context = corpus.first_pass_context(NoAnswerChat())
     assert context.refine is False
     assert context.run_output_validation is True
     assert context.use_packaged_data is True
@@ -38,7 +39,7 @@ def test_a_refined_result_is_refused(tmp_path):
 def test_evidence_folder_layout(tmp_path):
     book = _BOOK1 / "Book1.twb"
     evidence = tmp_path / "Book1"
-    result = migrate(book, evidence / "project", corpus.first_pass_context(None))
+    result = migrate(book, evidence / "project", corpus.first_pass_context(NoAnswerChat()))
     corpus.assert_first_pass_only(result)
     expected = derive_expectations(parse_workbook(load_workbook(book)), book.name)
     derived = score_structural(expected, read_project(evidence / "project"))
