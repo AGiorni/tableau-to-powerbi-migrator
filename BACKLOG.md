@@ -142,9 +142,10 @@ doesn't diff every file.
   synthetic. More data-backed workbooks are what turn the fidelity harness from a smoke test into
   a measure. *(2026-11-27: started.)* Five Tableau Public workbooks in `samples/local/`
   (gitignored), scored with `scripts/fidelity.py --local` on the derived checks: 741/903 (82%),
-  no validator errors (DEVLOG). Still to do: more workbooks that cover what these don't (line
-  and dual-axis charts, filled maps, parameters, LOD expressions, dashboard actions), and
-  screenshots for the ones the visual judge should see.
+  no validator errors (DEVLOG). *(2026-12-03: 14 workbooks, each with Tableau screenshots;
+  `fidelity.py --local --render` renders them in Desktop; 2895/3249 deterministic. DEVLOG
+  2026-12-03.)* Still to do: workbooks covering dashboard actions, stories, filled maps and live
+  (non-extract) sources.
 
 - [x ] **Unpack a `.twbx` extract so the migrated report has data.** *(raised 2026-11-27)* Tableau
   Public workbooks carry their data only as a `.hyper` extract inside the package; the source
@@ -156,9 +157,9 @@ doesn't diff every file.
   default): `unpack_extracts` exports every extract table to `<out>/data/*.csv` and the model
   loads those files. Verified in Power BI Desktop on all five corpus workbooks: each
   table's row count after refresh equals the extract's (773,955 rows for Australian Skills).
-  Not covered yet: an extract that stores a multi-table source flattened into one table (a
-  warning, and the workbook's own connection is kept); the CSV path is absolute, so moving the
-  project folder means repointing it.
+  Still open: the CSV path is absolute, so moving the project folder means repointing it.
+  *(2026-11-30, 33e2d79)* A multi-table source flattened into one extract table now loads: every
+  joined table reads the flattened CSV, lookup tables keep their columns with `Distinct`.
 
 - [ ] **Workbooks whose only source is a published data source or an extract.** *(raised
   2026-11-27)* Some client workbooks connect to a Tableau Server published data source
@@ -167,15 +168,15 @@ doesn't diff every file.
   connection; today the model gets an empty stub, or the packaged extract with
   `--use-packaged-data`.
 
-- [ ] **Groups, sets and bins become nothing.** *(seen 2026-11-27, corpus)* Most of the corpus's
-  fields "not in the model at all": Tableau groups ("Age group"), sets (`io:State Set`
-  instances) and bins have no model column. Groups and bins map to calculated columns (a
-  `SWITCH` or a bin size); sets to a calculated column or a Power BI group. Related to 4.5.
+- [x] **Groups, sets and bins become nothing.** *(seen 2026-11-27, corpus; resolved 2026-12-01,
+  ee292e0 and 42f2704, DEVLOG)* Groups are `SWITCH(TRUE(), col IN {…}, "label", …)` calculated
+  columns, sets TRUE/FALSE calculated columns. Numeric bins (a bin size) weren't in the corpus and
+  aren't checked.
 
-- [ ] **Quick table calculations aren't migrated.** *(seen 2026-11-27, corpus)* The parser now
-  reads them (`TableauFieldRef.table_calc`: `pcto` percent of total, `pcdf` percent difference,
-  running totals, rank), but the visual shows the plain aggregation. Percent of total maps to
-  Power BI's "Show value as"; the others to DAX measures (window functions).
+- [x] **Quick table calculations aren't migrated.** *(seen 2026-11-27; resolved 2026-12-02,
+  8223216, DEVLOG 2026-12-03)* `pcto`, `pcdf`, `diff` and `cum` on a shelf are deterministic DAX
+  measures along the sheet's addressing, bound in place of the plain aggregate. The scorer doesn't
+  know them yet (below, "Scorer").
 
 - [ ] **Shape marks used as icons or toggles.** *(seen 2026-11-27, corpus)* HR Attrition draws
   buttons and toggle switches with Shape marks and a constant calculation. No visual fits; they
@@ -198,7 +199,8 @@ doesn't diff every file.
   Hidden sheets aren't affected: their only visual is the dashboard's. Options: check the
   dashboard copies like the page visuals, or apply an accepted fix to every copy.
 
-- [ ] **Date parts on shelves are ignored, so time axes plot by day.** *(verified 2026-11-25)*
+- [x] **Date parts on shelves are ignored, so time axes plot by day.** *(verified 2026-11-25;
+  resolved 2026-12-01, 42f2704: calculated level columns per level used, DEVLOG)*
   Tableau's `tmn:` (truncated month), `yr:`, `qr:` and similar prefixes reach `_resolve_field` in
   [visual_mapper.py](src/t2pbi/mapping/visual_mapper.py) as an aggregation code that
   `_AGG_FUNCTION` doesn't know, so the date becomes a plain column. Book1's "Sales by Category" is
@@ -211,6 +213,7 @@ doesn't diff every file.
   table should read "Executive Overview - Profitability …" and the tooltip sheet "Profit Ratio by
   City". Static text maps to the title; dynamic inserts need a measure-driven title.
   *(resolved 2026-11-27, first pass; DEVLOG)* The visual is titled with the static part of the custom title; dynamic inserts are still left out.
+  *(2026-12-02, 8c986f8)* A parameter insert shows the parameter's saved value; field inserts are still dropped.
 
 - [x] **Viz-in-tooltip sheets become ordinary pages.** *(verified 2026-11-25)* A sheet embedded
   in another sheet's tooltip (`<Sheet name=…>` in the tooltip text, e.g. Book1's "Tooltip: Profit
@@ -249,16 +252,19 @@ doesn't diff every file.
   `areaChart` / clustered bars, but the XML form of that setting isn't documented. As with
   hidden sheets: save a Book1 variant with Stack Marks Off and diff it.
 
-- [ ] **Dimension-role calculated fields become measures, so colour splits are dropped.**
-  *(verified 2026-11-25)* Every calc maps to a measure in
+- [x] **Dimension-role calculated fields become measures, so colour splits are dropped.**
+  *(verified 2026-11-25; resolved 2026-12-01, 42f2704: row-level calcs are calculated columns,
+  Book1's "Order Profitable?" split passes, DEVLOG)* Every calc maps to a measure in
   [model_mapper.py](src/t2pbi/mapping/model_mapper.py); Book1's "Order Profitable?" (a dimension,
   on the colour shelf) can't go in a `Series` role, so `enforce_wells` drops it and the chart loses
   its two-colour split.
 
-- [ ] **Parameters are parsed but never migrated.** *(verified 2026-11-24)*
-  [tableau_parser.py](src/t2pbi/parse/tableau_parser.py) fills `TableauWorkbook.parameters` —
-  including `current_value` and `allowable_values` — and nothing consumes it. They should become
-  Power BI what-if parameters or M parameters. Dead data until then.
+- [ ] **Parameters are fixed at their saved value.** *(verified 2026-11-24; partly resolved
+  2026-11-30, 29dc4e5)* Each parameter is a measure returning its saved value (display folder
+  "Parameters"), which formulas and texts read. Still open: the interactive part, a what-if
+  parameter or field parameter with a slicer over `allowable_values`. Keep the measure's name, so
+  formulas don't change. Parameter-driven toggles (hr_attrition, web_traffic "Performance
+  Scope") show only the saved state until then.
 
 - [x] **Sort direction is never derived from the source.** *(verified 2026-11-24)*
   `sort_descending` defaults to `True` in [visual_decision.py](src/t2pbi/mapping/visual_decision.py)
@@ -278,11 +284,9 @@ doesn't diff every file.
   unused.** *(verified 2026-11-24)* Harmless provenance today. Either use them for
   multi-datasource disambiguation or drop them from [tableau_ir.py](src/t2pbi/ir/tableau_ir.py).
 
-- [ ] **Number formats are not migrated.** *(verified 2026-11-25)* `PBIColumn.format_string` and
-  `PBIMeasure.format_string` are emitted by [tmdl_writer.py](src/t2pbi/emit/tmdl_writer.py) but
-  the mapper never sets them, so currency and percentages lose their formatting. Tableau keeps
-  the format on the `<column>` element (`default-format`); it needs reading and translating to
-  a .NET format string.
+- [x] **Number formats are not migrated.** *(verified 2026-11-25; resolved 2026-12-02, eca371c)*
+  `mapping/number_formats.py` translates Tableau's `default-format` on columns, measures and
+  row-level calc columns. Date formats (33 in the corpus) are still skipped.
 
 - [ ] **Table-name duplicates are checked case-sensitively.** *(verified 2026-11-25)*
   `_check_duplicate_tables` in [model_validate.py](src/t2pbi/validate/model_validate.py)
@@ -290,7 +294,70 @@ doesn't diff every file.
   are Windows file names: `Orders` and `orders` pass the check, then overwrite each other's
   `tables/<name>.tmdl` without any warning.
 
+## First-pass gaps from the corpus loop
+
+Seen in the 2026-11-30 to 2026-12-03 loop's renders (DEVLOG 2026-12-03); the evidence is in its
+progress log. S-tiers as in the loop: S1 missing or empty, S2 wrong meaning, S3 wrong slice, S4
+looks different.
+
+- [ ] **The code can still generate circular dependencies.** *(owner, 2026-12-03)* Our check
+  follows explicit references only. Desktop also counts context transition (a calculated column
+  with CALCULATE or a measure reference depends on every column of its table) and `sortByColumn`.
+  Write a model-level check that knows both and run it on the assembled model; until then a cycle
+  surfaces only when Desktop refuses the project (DEVLOG 2026-12-03).
+- [ ] **Manual sort order (S3), on branch `firstpass/manual-sort`, unmerged.** *(2026-12-03)*
+  Tableau's Sort > Manual (about 40 sorts in 8 workbooks: pipeline stages, age bands, product
+  groups) becomes a hidden order column and `sortByColumn`. The branch's account_management model
+  was refused by Desktop with a circular dependency. Bisect its order columns on a copy, then
+  merge with the check above. For a column that can't be ordered safely (bins over a FIXED LOD:
+  sales_pipeline "Opp Sizes"), sort the visual by an order *measure* instead.
+- [ ] **"Latest period vs previous" KPIs (S1).** hr_attrition "Trend - % Difference" shows an
+  error tile. It's a LOOKUP % difference along a date on Detail, filtered `LAST()=0`. Tableau
+  filters after computing; a Power BI visual filter applies before, so a Top 1 would lose the
+  previous period. Faithful: keep the date in the visual, plus a visual-level filter on a LAST()
+  measure.
+- [ ] **Trellised donuts and pivoted highlight tables (S2).** hr_attrition: a donut per Gender /
+  Department member (ours: one donut); the Survey Score tables lose their pivot (score across).
+- [ ] **Filled maps (S2).** superstore_business Sales by State is a filled map in Tableau, a bubble
+  map here; Azure Maps' filled layer is a formatting object still to be checked in Desktop (see
+  "Map colour measures" above).
+- [ ] **Value vs reference overlays (S4).** web_traffic "<KPI> Value vs Ref_Bar": the current
+  period's bar drawn darker over its own month (a synchronized dual axis). Ours shows two series
+  side by side.
+- [ ] **Colours not yet migrated (S4).** Cell colours in tables, continuous (interpolated) colour
+  scales, and the series of multi-measure charts whose legend `enforce_wells` drops.
+- [ ] **Axes (S4).** Tableau's value axes start at zero; Power BI line and area charts don't
+  (hospitality's check-in trend starts at 9,000). Explicit fixed ranges are rare on real value
+  axes (3 in the corpus).
+- [ ] **Filters not yet migrated (S3).** Relative-date filters without an anchor (they move with
+  today's date: a Power BI relative-date filter), and a range inside a union with members
+  (sales_forecast Upside).
+- [ ] **Field inserts in titles (S4).** `<[ds].[field]>` in a sheet title (the current filter
+  value) is dropped; parameter inserts already show their saved value.
+- [ ] **A position within a partition (S1).** sales_summary "Accumulated Sales by Week of the
+  Quarter": INDEX() on Columns, a line per quarter. Power BI needs a column on the axis, so it
+  falls back to a table with a blank INDEX.
+- [ ] **Desktop session calls have no timeout.** *(seen 2026-11-30)* When a Desktop stops
+  answering, the render waits forever (ev2: 75 min). A per-call timeout recording the page as
+  failed would keep a corpus run going (`desktop/session.py`, `desktop/modeling.py`).
+
 ## Decisions needed
+
+- [ ] **Scorer: generated measures and columns the derived checks don't know.** *(2026-12-03)*
+  `fidelity/derived.py` matches bindings by exact name, so these first-pass changes read as lost
+  checks although the pictures match Tableau. Each needs the owner's decision, since the scorer is
+  the loop's yardstick:
+  - quick-calc measures ("… (% of Total along X)"): 38 checks in 11 workbooks;
+  - KPI cards' "<sheet> (callout)" / "(reference)": 17 `fields:no-extras`;
+  - constant axis spacers (MIN(0)) expected as table columns: 6 checks, and they block dropping
+    the spacer from Text-mark tables;
+  - member aliases: visuals would bind `<name> (alias)` columns (Tableau's member aliases, 13/14
+    workbooks), -85 checks and 3 Book1 oracle checks. That code waits in `stash@{0}`.
+- [ ] **Reject a qualified reference to a column that doesn't exist.** *(2026-12-02)*
+  `validate/dax.py` only warns on unknown references, because a Tableau formula can name source
+  columns that aren't workbook fields. With packaged data, a qualified `'T'[x]` on a table we
+  generated that matches nothing is certain to fail in the engine (sales_forecast "Near Term -
+  Symbol": "Fix this"). Proposed: a repairable error for that case, warnings for bare `[x]`.
 
 - [x] **Should validation errors stop the run?** *(decided 2026-11-27)* No: the project is always
   written, because a partial migration that opens beats none. Instead the CLI exits 1 when errors
