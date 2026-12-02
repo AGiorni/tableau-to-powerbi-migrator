@@ -268,10 +268,21 @@ def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCh
         )
     if day_before_month_start(dax):
         rejections.append(
-            "DATE(YEAR(d), MONTH(d), DAY(d) - n) fails when the day falls before the 1st (Power BI: \"An "
-            "argument of function 'DATE' has the wrong data type or the result is too large or too small\"; "
-            "a day must be 1-31), and the whole column errors. Subtract from the date itself: a week start "
-            "is 'T'[d] - WEEKDAY('T'[d], 1) + 1."
+            "DATE(YEAR(d), MONTH(d), DAY(d) - n) and DATE(y, m, 0) fail when the day falls before the 1st "
+            "(Power BI: \"An argument of function 'DATE' has the wrong data type or the result is too large "
+            "or too small\"; a day must be 1-31), and the whole column errors. Subtract from the date itself: "
+            "a week start is 'T'[d] - WEEKDAY('T'[d], 1) + 1; the last day of a month is "
+            "DATE(y, m + 1, 1) - 1 or EOMONTH(d, 0)."
+        )
+    unrelated = related_without_relationship(own, dax, model) if own else []
+    if unrelated:
+        table = own.partition("::")[0]
+        names = ", ".join(f"'{t}'" for t in unrelated)
+        rejections.append(
+            f"RELATED reads {names}, but no relationship leads there from '{table}': the column would hold "
+            f"no data. Use a column of '{table}' itself (the field list maps each Tableau name to its "
+            "table's own field), or, for a value the other table holds once, an aggregate of it: "
+            "MAX('Other'[Column])."
         )
     in_predicate = measures_in_filter_predicates(dax, model)
     if in_predicate:
@@ -375,20 +386,52 @@ _DAY_CALL = re.compile(r"\bDAY\s*\(", re.IGNORECASE)
 
 
 def day_before_month_start(dax: str) -> bool:
-    """Whether ``dax`` builds a date with DATE(..., ..., DAY(x) - ...): a day computed by
-    subtracting from a day of the month.
+    """Whether ``dax`` builds a date with DATE(..., ..., 0), or DATE(..., ..., DAY(x) - ...): a
+    day computed by subtracting from a day of the month.
 
     DAX's DATE takes a day of 1-31 (MS Learn: "Negative integers are not supported"); the engine
     fails at least on 0, and every row of a calculated column with it errors, taking down each
     column and visual built on it (medical_device_sales: the week start DATE(YEAR(d), MONTH(d),
     DAY(d) - WEEKDAY(d, 1) + 1) is 0 when the week begins on the last day of the previous month;
-    both inventory charts failed). Date arithmetic (d - WEEKDAY(d, 1) + 1) has no such limit."""
+    both inventory charts failed. sales_summary: Excel's last day of a quarter, DATE(y, 3 * q + 1,
+    0)). Date arithmetic (d - WEEKDAY(d, 1) + 1, DATE(y, m + 1, 1) - 1) has no such limit."""
 
     for call in _DATE_CALL.finditer(dax):
         args, tops = _arguments(dax, call.end() - 1)
-        if len(args) == 3 and _DAY_CALL.search(args[2]) and "-" in tops[2]:
+        if len(args) == 3 and (re.fullmatch(r"\s*0+\s*", args[2]) or _DAY_CALL.search(args[2]) and "-" in tops[2]):
             return True
     return False
+
+
+_RELATED_CALL = re.compile(r"\bRELATED\s*\(\s*(?:'((?:[^']|'')+)'|([A-Za-z_]\w*))\s*\[", re.IGNORECASE)
+
+
+def related_without_relationship(own: str, dax: str, model: PBIModel) -> list[str]:
+    """The tables a calculated column ``own`` ("Table::Name") reads with RELATED although no
+    relationship leads there from its table.
+
+    RELATED follows many-to-one relationships from the row's table; without one the column's
+    expression fails, it holds no data, and every visual on it shows "Something's wrong"
+    (sales_summary: RELATED('Salesforce'[Today]) in Quota, two tables Tableau blends but the model
+    doesn't relate)."""
+
+    table_name, _, name = own.partition("::")
+    table = next((t for t in model.tables if t.name == table_name), None)
+    if table is None or not any(c.name == name for c in table.columns):
+        return []  # a measure: RELATED there runs in an iterator's row context, of any table
+    reachable, frontier = {table_name}, [table_name]
+    while frontier:
+        current = frontier.pop()
+        for rel in model.relationships:
+            if rel.is_active and rel.from_table == current and rel.to_table not in reachable:
+                reachable.add(rel.to_table)
+                frontier.append(rel.to_table)
+    missing: list[str] = []
+    for call in _RELATED_CALL.finditer(dax):
+        other = call.group(1).replace("''", "'") if call.group(1) is not None else call.group(2)
+        if other not in reachable and other not in missing:
+            missing.append(other)
+    return missing
 
 
 def bare_columns_in_measure(own: str, dax: str, model: PBIModel) -> list[str]:
@@ -513,12 +556,20 @@ def dependency_cycle(own: str, dax: str, model: PBIModel) -> list[str] | None:
     return None
 
 
-def schema_context(model: PBIModel, display_names: dict[str, str] | None = None) -> str:
+def schema_context(
+    model: PBIModel,
+    display_names: dict[str, str] | None = None,
+    ambiguous: dict[str, dict[str, str]] | None = None,
+) -> str:
     """Render a compact 'Table: [col1], [col2] ...' listing for prompt grounding.
 
     Tableau formulas reference fields by internal name (``[job_ads]``, ``[Calculation_1862…]``)
     while the model's columns and measures carry the names Tableau shows, so the names that
-    differ are listed too (``TableauWorkbook.display_names``)."""
+    differ are listed too (``TableauWorkbook.display_names``). ``ambiguous``: internal names
+    each datasource shows differently (``TableauWorkbook.ambiguous_names``), listed per table, as
+    a formula means its own datasource's field. With one name for all, sales_summary's Quota
+    calculation read [Today] as Salesforce's and wrote RELATED('Salesforce'[Today]) with no
+    relationship: the column held no data and its visual failed."""
 
     lines: list[str] = []
     for table in model.tables:
@@ -539,9 +590,20 @@ def schema_context(model: PBIModel, display_names: dict[str, str] | None = None)
             "parameter's value; reference them as [Name], never as a column: "
             + ", ".join(f"[{p}]" for p in parameters)
         )
-    if display_names:
+    tables_of: dict[str, list[str]] = {}
+    for table in model.tables:
+        if table.source_datasource:
+            tables_of.setdefault(table.source_datasource, []).append(table.name)
+    per_table: dict[str, str] = {}
+    for internal, by_ds in (ambiguous or {}).items():
+        placed = [f"[{shown}] in a formula of '{table}'" for ds, shown in by_ds.items() for table in tables_of.get(ds, [])]
+        if len(placed) > 1:
+            per_table[internal] = ", ".join(placed)
+    if display_names or per_table:
         lines.append("Field names in the Tableau formulas -> their names in this model:")
-        lines += [f"[{internal}] -> [{shown}]" for internal, shown in display_names.items()]
+        lines += [f"[{internal}] -> [{shown}]" for internal, shown in (display_names or {}).items()
+                  if internal not in per_table]
+        lines += [f"[{internal}] -> {placed}" for internal, placed in per_table.items()]
     return "\n".join(lines)
 
 

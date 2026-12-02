@@ -355,6 +355,18 @@ class TableauWorkbook(BaseModel):
                 names.setdefault(internal, field.display_name)
         return names
 
+    def ambiguous_names(self) -> dict[str, dict[str, str]]:
+        """Internal names two datasources show differently: internal name -> {datasource name:
+        shown name}. Each datasource names its own fields, so one internal name can be two fields
+        (sales_summary: a "Today" calculation in Salesforce and in Quota, Quota's shown as
+        "Today (Quota)"); :meth:`display_names` keeps only the first."""
+
+        shown: dict[str, dict[str, str]] = {}
+        for ds in self.datasources:
+            for field in [*ds.columns, *ds.calculated_fields, *ds.sets]:
+                shown.setdefault(strip_brackets(field.name), {})[ds.name] = field.display_name
+        return {internal: by_ds for internal, by_ds in shown.items() if len(set(by_ds.values())) > 1}
+
 
 # Tableau's per-table row count ("Orders (Count)" in the data pane) is a column of datatype 'table'
 # named "<logical table>_<32 hex digits>", placed on a shelf with a count aggregation.

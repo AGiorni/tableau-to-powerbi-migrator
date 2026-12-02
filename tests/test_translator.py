@@ -271,6 +271,10 @@ def test_bare_columns_in_a_measure_are_rejected(own, dax, found):
         ("DATE(YEAR('T'[d]), MONTH('T'[d]), DAY('T'[d]) - WEEKDAY('T'[d], 1) + 1)", True),
         ("VAR d = 'T'[d] RETURN IF(ISBLANK(d), BLANK(), DATE(YEAR(d), MONTH(d), DAY(d) - 6))", True),
         ("'T'[d] - WEEKDAY('T'[d], 1) + 1", False),
+        # sales_summary: Excel's last day of the quarter, day 0 of the next month.
+        ("DATE(YEAR('T'[d]), 3 * QUARTER('T'[d]) + 1, 0)", True),
+        ("DATE(YEAR('T'[d]), 3 * QUARTER('T'[d]) + 1, 1) - 1", False),
+        ("DATE(2020, 1, 10)", False),
         ("DATE(YEAR('T'[d]), MONTH('T'[d]), DAY('T'[d]))", False),
         ("DATE(YEAR('T'[d]), MONTH('T'[d]) - 1, 1)", False),  # month 0 is December before
         ("DATEDIFF('T'[d], 'T'[e], DAY) - 1", False),
@@ -281,6 +285,39 @@ def test_a_date_whose_day_falls_before_the_first_is_rejected(dax, rejected):
 
     assert day_before_month_start(dax) is rejected
     assert check_dax(dax, _model_for_cycles()).accepted is not rejected
+
+
+def _blended_model(related: bool):
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBIRelationship, PBITable
+
+    def table(name: str, datasource: str, *columns: str) -> PBITable:
+        return PBITable(name=name, source_datasource=datasource, columns=[
+            PBIColumn(name=c, data_type=PBIDataType.DATE_TIME, source_column=c) for c in columns])
+
+    relationships = [PBIRelationship(name="r", from_table="Quota", from_column="Close Date",
+                                     to_table="Salesforce", to_column="Close Date")] if related else []
+    return PBIModel(name="M", tables=[table("Salesforce", "sf", "Close Date", "Today"),
+                                      table("Quota", "q", "Close Date", "Today (Quota)", "Quota Quarter")],
+                    relationships=relationships)
+
+
+def test_related_needs_a_relationship_from_the_columns_table():
+    # sales_summary: Quota and Salesforce are blended in Tableau, unrelated in the model.
+    dax = "QUARTER('Quota'[Close Date]) = QUARTER(RELATED('Salesforce'[Today]))"
+    assert not check_dax(dax, _blended_model(related=False), own="Quota::Quota Quarter").accepted
+    assert check_dax(dax, _blended_model(related=True), own="Quota::Quota Quarter").accepted
+    own = "QUARTER('Quota'[Close Date]) = QUARTER('Quota'[Today (Quota)])"
+    assert check_dax(own, _blended_model(related=False), own="Quota::Quota Quarter").accepted
+
+
+def test_a_name_two_datasources_show_differently_is_listed_per_table():
+    from t2pbi.mapping.expression_translator import schema_context
+
+    ambiguous = {"Calculation_25": {"sf": "Today", "q": "Today (Quota)"}}
+    lines = schema_context(_blended_model(related=False), {"Calculation_25": "Today"}, ambiguous).splitlines()
+    assert "[Calculation_25] -> [Today]" not in lines
+    assert ("[Calculation_25] -> [Today] in a formula of 'Salesforce', "
+            "[Today (Quota)] in a formula of 'Quota'") in lines
 
 
 def test_a_text_column_switching_to_blank_is_typed():

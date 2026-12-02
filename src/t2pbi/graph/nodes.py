@@ -122,7 +122,9 @@ def translate_expressions(state: MigrationState, runtime: Runtime[MigrationConte
 
     assert state.model is not None and state.workbook is not None
     chat = runtime.context.chat_model
-    schema = expression_translator.schema_context(state.model, state.workbook.display_names())
+    schema = expression_translator.schema_context(
+        state.model, state.workbook.display_names(), state.workbook.ambiguous_names()
+    )
     views = expression_translator.view_contexts(state.workbook, state.model)
     translations = {
         key: expression_translator.translate_calc(
