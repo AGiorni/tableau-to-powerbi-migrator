@@ -287,6 +287,42 @@ def test_a_date_whose_day_falls_before_the_first_is_rejected(dax, rejected):
     assert check_dax(dax, _model_for_cycles()).accepted is not rejected
 
 
+@pytest.mark.parametrize(
+    ("dax", "found"),
+    [
+        # spend_analytics: Desktop failed the measure ("Failed to resolve name 'SYNTAXERROR'").
+        ("VAR Value = [Total] RETURN IF(Value < 1000, Value, Value / 1000)", ["Value"]),
+        ("VAR date = MAX('T'[Amount]) VAR Text = \"x\" RETURN date", ["date", "Text"]),
+        ("VAR T = [Total] RETURN T * 2", ["T"]),  # a table's name
+        # Desktop accepts these function names as variables.
+        ("VAR Year = 2020 VAR Index = 1 VAR Format = \"0\" RETURN Year + Index", []),
+        ("VAR _value = [Total] VAR LifetimeValue = _value RETURN LifetimeValue", []),
+        ("IF([Total] > 0, \"VAR Value = 1\", BLANK())", []),  # inside a string
+    ],
+)
+def test_a_variable_named_as_a_dax_keyword_is_rejected(dax, found):
+    from t2pbi.mapping.expression_translator import reserved_variable_names
+
+    model = _model_for_cycles()
+    assert reserved_variable_names(dax, model) == found
+    assert check_dax(dax, model).accepted is not found
+
+
+def test_tableaus_row_count_written_as_a_column_is_rejected():
+    # call_center: COUNT([__tableau_internal_object_id__].[Call Center.csv_F115...]) translated as a
+    # count of a column that doesn't exist; the measure and its line chart failed.
+    from t2pbi.mapping.expression_translator import row_counts_as_columns
+
+    model = _model_for_cycles()
+    guid = "T_F1154899F47C48EEBF1470CAE84948C6"
+    dax = f"VAR c = COUNT('T'[{guid}]) RETURN IF(c = MAXX(ALLSELECTED('T'[Amount]), CALCULATE(COUNT(T[{guid}]))), c)"
+    assert row_counts_as_columns(dax, model) == [("T", guid)]
+    check = check_dax(dax, model)
+    assert not check.accepted and "COUNTROWS('T')" in check.rejections[0]
+    assert check_dax("VAR c = COUNTROWS('T') RETURN c", model).accepted
+    assert row_counts_as_columns("COUNT('T'[Amount])", model) == []
+
+
 def _blended_model(related: bool):
     from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBIRelationship, PBITable
 

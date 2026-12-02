@@ -274,6 +274,21 @@ def check_dax(dax: str | None, model: PBIModel, own: str | None = None) -> DaxCh
             "a week start is 'T'[d] - WEEKDAY('T'[d], 1) + 1; the last day of a month is "
             "DATE(y, m + 1, 1) - 1 or EOMONTH(d, 0)."
         )
+    reserved = reserved_variable_names(dax, model)
+    if reserved:
+        names = ", ".join(reserved)
+        rejections.append(
+            f"VAR {names}: Power BI refuses {'this variable name' if len(reserved) == 1 else 'these variable names'} "
+            "(a DAX keyword or function name, or a table's name), and the whole expression fails to parse. "
+            "Rename each variable to a word that is no keyword, function or table, used the same way "
+            "everywhere it appears: VAR Value -> VAR LifetimeValue, VAR Date -> VAR OrderDay."
+        )
+    for table, name in row_counts_as_columns(dax, model):
+        rejections.append(
+            f"'{table}'[{name}] is no column: it is Tableau's count of the rows of a table "
+            f"(COUNT([__tableau_internal_object_id__].[{name}])). Count the rows instead: "
+            f"COUNTROWS('{table}'), or CALCULATE(COUNTROWS('{table}')) inside an iterator."
+        )
     unrelated = related_without_relationship(own, dax, model) if own else []
     if unrelated:
         table = own.partition("::")[0]
@@ -403,6 +418,68 @@ def day_before_month_start(dax: str) -> bool:
     return False
 
 
+# The names Power BI refuses as a VAR name: "Reserved keywords aren't allowed. Names of existing
+# tables aren't allowed" (MS Learn, VAR). Microsoft publishes no DAX keyword list, so this one is
+# Desktop's own answer (December 2026): each of INFO.FUNCTIONS(), plus the query keywords and type
+# names, tried as EVALUATE VAR <name> = 2 RETURN ROW("x", <name> + 1). These 142 fail with a syntax
+# error; the other 272 functions (FORMAT, INDEX, YEAR, MONTH, COALESCE, ...) are accepted.
+_RESERVED_VAR_TEXT = """
+ADDCOLUMNS ALL ALLEXCEPT ALLNOBLANKROW ALLSELECTED AND ASC AT AVERAGE AVERAGEA AVERAGEX AXIS BINARY
+BLANK BOOLEAN BY CALCULATE CALCULATETABLE CALCULATION CLOSINGBALANCEMONTH CLOSINGBALANCEQUARTER
+CLOSINGBALANCEYEAR COLUMN COLUMNS CONTAINS COUNT COUNTA COUNTAX COUNTBLANK COUNTROWS COUNTX
+CROSSJOIN CUSTOMDATA DATATABLE DATE DATESBETWEEN DATESINPERIOD DATESMTD DATESQTD DATESYTD DEFINE
+DENSE DENSIFY DESC DISTINCT DISTINCTCOUNT DIVIDE DOUBLE EARLIER EARLIEST ENDOFMONTH ENDOFQUARTER
+ENDOFYEAR ERROR EVALUATE EXCEPT FALSE FILTER FIRSTDATE FIRSTNONBLANK GENERATE GENERATEALL GROUP
+HASONEFILTER HASONEVALUE IF IN INTERSECT ISEMPTY ISFILTERED ISSUBTOTAL ITEM KEEPFILTERS LASTDATE
+LASTNONBLANK LOG LOOKUPVALUE MAX MAXA MAXX MEASURE MEDIAN MIN MINA MINX MPARAMETER NEXTDAY NEXTMONTH
+NEXTQUARTER NEXTYEAR NOT NULL OPENINGBALANCEMONTH OPENINGBALANCEQUARTER OPENINGBALANCEYEAR OR ORDER
+PARALLELPERIOD PATH PATHCONTAINS PATHITEM PATHITEMREVERSE PATHLENGTH PREVIOUSDAY PREVIOUSMONTH
+PREVIOUSQUARTER PREVIOUSYEAR RANK RANKX RELATED RELATEDTABLE RETURN ROLLUP ROLLUPGROUP ROW ROWS
+SAMEPERIODLASTYEAR SHAPE SKIP START STARTOFMONTH STARTOFQUARTER STARTOFYEAR SUM SUMMARIZE SUMX
+SWITCH TABLE TEXT TOPN TOTALMTD TOTALQTD TOTALYTD TRUE UNION USERELATIONSHIP USERNAME VALUE VALUES
+VAR VISUAL WITH
+"""
+_RESERVED_VAR_NAMES = frozenset(_RESERVED_VAR_TEXT.split())
+# A string literal, a 'quoted name' or a [bracketed name]: text in which VAR is not the keyword.
+_QUOTED = re.compile(r'"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\'|\[(?:[^\]]|\]\])*\]')
+_VAR_NAME = re.compile(r"\bVAR\s+([A-Za-z_]\w*)\s*=", re.IGNORECASE)
+
+
+def reserved_variable_names(dax: str, model: PBIModel) -> list[str]:
+    """The VAR names in ``dax`` that Power BI refuses: a reserved word, or a table's name.
+
+    The whole expression then fails to parse, and every visual on it shows "Something's wrong with
+    one or more fields" (spend_analytics: VAR Value = [Lifetime Sales (for Selected Vendor)] in a
+    display measure; Desktop: "Failed to resolve name 'SYNTAXERROR'")."""
+
+    tables = {t.name.upper() for t in model.tables}
+    found: list[str] = []
+    for match in _VAR_NAME.finditer(_QUOTED.sub(" ", dax)):
+        name = match.group(1)
+        if (name.upper() in _RESERVED_VAR_NAMES or name.upper() in tables) and name not in found:
+            found.append(name)
+    return found
+
+
+def row_counts_as_columns(dax: str, model: PBIModel) -> list[tuple[str, str]]:
+    """The ('Table', name) references in ``dax`` to Tableau's row count of a table, written as if
+    it were a column of it.
+
+    Tableau counts a table's rows as COUNT([__tableau_internal_object_id__].[<table>_<32 hex>]); no
+    such column exists in the model, so the measure fails and so does every visual on it
+    (call_center: COUNT('Call Center.csv'[Call Center.csv_F1154899...]) in "max calls received")."""
+
+    columns = {(t.name, c.name) for t in model.tables for c in t.columns}
+    found: list[tuple[str, str]] = []
+    for quoted, name, bare_table, bare_name in _QUALIFIED_REF.findall(dax):
+        table = quoted.replace("''", "'") if quoted else bare_table
+        name = (name or bare_name).replace("]]", "]")
+        if _ROW_COUNT_NAME.match(name) and (table, name) not in columns and (table, name) not in found:
+            found.append((table, name))
+    return found
+
+
+_ROW_COUNT_NAME = re.compile(r"^.+_[0-9A-Fa-f]{32}$")
 _RELATED_CALL = re.compile(r"\bRELATED\s*\(\s*(?:'((?:[^']|'')+)'|([A-Za-z_]\w*))\s*\[", re.IGNORECASE)
 
 
