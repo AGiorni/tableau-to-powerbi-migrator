@@ -147,6 +147,26 @@ def test_a_constant_track_behind_a_dual_axis_is_dropped(tmp_path, track, kept):
     assert _bound(visual)["Y"] == kept and "Tooltips" not in _bound(visual)
 
 
+def test_a_discrete_measure_labels_the_rows_and_is_not_charted(tmp_path):
+    # spend_analytics' top vendors: Rank / Vendor on Rows (Rank a discrete measure), spend on Columns.
+    _, visual = _sheet(tmp_path, "([d].[usr:Calculation_1:ok] / [d].[none:Rep:nk])", "[d].[sum:Amount:qk]", mark="Bar")
+
+    assert visual.visual_type == "clusteredBarChart"
+    assert _bound(visual) == {"Category": ["Rep"], "Y": ["Amount"], "Tooltips": ["Deal Count"]}
+
+
+def test_measures_side_by_side_on_one_axis_are_not_stacked(tmp_path):
+    # Split by a colour, one measure stacks; two measures take no legend and stay side by side.
+    colour = "<color column='[d].[none:Stage:nk]' />"
+    _, one = _sheet(tmp_path, "[d].[none:Rep:nk]", "[d].[sum:Amount:qk]", mark="Bar", encodings=colour)
+    cols = "([d].[sum:Amount:qk] + [d].[sum:Profit:qk])"
+    _, two = _sheet(tmp_path, "[d].[none:Rep:nk]", cols, mark="Bar", style=_FOLD.format(field="sum:Profit:qk"),
+                    encodings=colour)
+
+    assert one.visual_type == "barChart"
+    assert two.visual_type == "clusteredBarChart" and _bound(two)["Y"] == ["Amount", "Profit"]
+
+
 def test_discrete_fields_only_make_a_text_table(tmp_path):
     # superstore_analysis: MONTH(Order Date) / SUM(Sales) as discrete headers, Profit in the cells.
     _, visual = _sheet(tmp_path, "([d].[none:Rep:nk] / [d].[sum:Amount:ok])", "",

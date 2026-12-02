@@ -579,6 +579,16 @@ def _map_worksheet(
     if row_measures and col_measures and not (row_dims or col_dims) and ws.mark_class in _SCATTER_MARKS:
         return _scatter(ws, col_measures, row_measures, color_dims, tooltip_measures, resolve_all)
 
+    # A discrete measure on Rows or Columns (a rank, Index(), a formatted label: a measure pill
+    # Tableau draws as headers) labels the rows; it is no axis. Charted, it took the values' place
+    # (spend_analytics' top vendors: Y = Rank and a "$2.7M" label, the spend itself a tooltip).
+    # It stays in the tooltips, like any measure the chart doesn't plot.
+    labels = [f for f in resolve_all(r for r in [*ws.rows, *ws.cols] if r.role is TableauRole.DIMENSION)
+              if f.kind is not FieldKind.COLUMN]
+    if labels and [m for m in [*row_measures, *col_measures] if m not in labels]:
+        row_measures = [m for m in row_measures if m not in labels]
+        col_measures = [m for m in col_measures if m not in labels]
+
     # Several measures side by side on Columns, dimensions on Rows: Tableau draws a column of bars
     # per measure, each on its own axis, a row per member. That is a table of those measures: one
     # chart would put amounts, counts and percentages on a single axis. A dimension crossed with
@@ -624,8 +634,11 @@ def _map_worksheet(
     else:
         axis, values, trellis = col_dims, (row_measures or col_measures), row_dims
         visual_type = _VERTICAL_TYPE.get(mark, "clusteredColumnChart")
-    if color_dims:
-        visual_type = _STACKED_TYPE.get(visual_type, visual_type)  # Tableau stacks split bars
+    if color_dims and len(values) == 1:
+        # Tableau stacks split bars. With several measures the chart takes no legend (see
+        # enforce_wells): stacked, it would pile the measures up instead (spend_analytics: the
+        # current spend on top of the reference period's).
+        visual_type = _STACKED_TYPE.get(visual_type, visual_type)
 
     # Trellis dims (a dimension sharing the measure's shelf) default to small multiples ("Rows");
     # a colour-encoding dimension becomes an overlaid legend series ("Series").
