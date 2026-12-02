@@ -568,8 +568,12 @@ def _map_worksheet(
     if ws.mark_class == "Pie":
         angle = [f for e in ws.encodings if e.kind == "wedge-size" for f in resolve_all([e.field])]
         if color_dims and angle:
+            # Tableau's donut: the pie on a dual axis of two constants (MIN(0) twice), the second
+            # pane a smaller blank circle over its centre. Power BI has the donut itself.
+            axes = [r for r in [*ws.rows, *ws.cols] if r.role is TableauRole.MEASURE]
+            donut = bool(ws.dual_axes) and len(axes) >= 2 and all(_placeholder(r, formulas or {}) for r in axes)
             return MappingDecision(
-                visual_type="pieChart",
+                visual_type="donutChart" if donut else "pieChart",
                 wells={"Category": color_dims[:1], "Y": angle[:1],
                        "Tooltips": [f for f in tooltip_measures if f not in angle[:1]]},
                 rationale="Pie mark: Colour -> slices (Category), Angle -> Y.",

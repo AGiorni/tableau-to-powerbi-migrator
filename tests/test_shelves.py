@@ -77,6 +77,20 @@ def test_measures_side_by_side_become_a_table(tmp_path):
     assert visual.data_bars  # Automatic over discrete rows draws bars
 
 
+@pytest.mark.parametrize(("cols", "style", "visual_type"), [
+    # Tableau's donut: the pie twice on a dual axis of MIN(1), the second a blank circle on top.
+    ("([d].[min:Calculation_2:qk] + [d].[min:Calculation_2:qk])", _FOLD.format(field="min:Calculation_2:qk"),
+     "donutChart"),
+    ("", "", "pieChart"),  # a plain pie
+])
+def test_a_pie_on_a_dual_axis_of_constants_is_a_donut(tmp_path, cols, style, visual_type):
+    _, visual = _sheet(tmp_path, "", cols, "Pie", style,
+                       encodings="<color column='[d].[none:Stage:nk]' /><wedge-size column='[d].[sum:Amount:qk]' />")
+
+    assert visual.visual_type == visual_type
+    assert _bound(visual) == {"Category": ["Stage"], "Y": ["Amount"]}
+
+
 @pytest.mark.parametrize("mark", ["Circle", "Shape"])
 def test_a_list_laid_out_on_constant_axes_is_a_table(tmp_path, mark):
     # call_center's call log: a row per Id, MIN(1) repeated across Columns to space the panes out,
