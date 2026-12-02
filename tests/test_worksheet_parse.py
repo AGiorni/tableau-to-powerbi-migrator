@@ -296,6 +296,46 @@ def test_a_dashboards_text_objects_become_textboxes(tmp_path):
     assert boxes[1]["objects"]["general"][0]["properties"]["paragraphs"][0]["horizontalTextAlignment"] == "center"
 
 
+def test_a_parameter_in_a_text_or_title_shows_its_value(tmp_path):
+    # sales_growth "2. Select <[Parameters].[Parameter 2]> below", medical "Weekly data for <start>
+    # to <end>": Tableau shows the parameter's current value (its alias for a listed one).
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources>"
+        "<datasource hasconnection='false' inline='true' name='Parameters' version='18.1'>"
+        "<column caption='Slice By' datatype='string' name='[Parameter 2]' param-domain-type='list' "
+        "role='measure' type='nominal' value='&quot;Salesperson Account&quot;' />"
+        "<column caption='Start' datatype='date' name='[Parameter 3]' role='measure' type='quantitative' "
+        "value='#2023-12-07#' />"
+        "<column caption='Category' datatype='string' name='[Parameter 4]' param-domain-type='list' "
+        "role='measure' type='nominal' value='&quot;Dairy&quot;'><aliases>"
+        "<alias key='&quot;Dairy&quot;' value='Raw Material' /></aliases></column>"
+        "<column caption='Opp Amount' datatype='real' name='[Parameter 5]' role='measure' type='quantitative' "
+        "value='2000000.0' />"
+        "</datasource></datasources>"
+        "<worksheets><worksheet name='S'><layout-options><title><formatted-text>"
+        "<run>Results by &lt;[Parameters].[Parameter 2]&gt; in &lt;[Parameters].[Parameter 4]&gt;</run>"
+        "</formatted-text></title></layout-options><table><view><datasources /></view><panes><pane>"
+        "<mark class='Automatic' /></pane></panes><rows /><cols /></table></worksheet></worksheets>"
+        "<dashboards><dashboard name='D'><zones>"
+        "<zone id='2' type-v2='text' x='0' y='0' w='50000' h='10000'><formatted-text>"
+        "<run>Select &lt;[Parameters].[Parameter 2]&gt; from &lt;[Parameters].[Parameter 3]&gt;</run>"
+        "<run>&lt;[Parameters].[Parameter 9]&gt;</run>"
+        # sales_forecast, spend_analytics: the insert as three runs of its own.
+        "<run>Æ\n</run><run>Deals above $&lt;</run><run bold='true'>[Parameters].[Parameter 5]</run><run>&gt;</run>"
+        "</formatted-text></zone></zones></dashboard></dashboards></workbook>",
+        encoding="utf-8",
+    )
+
+    workbook = parse_workbook(load_workbook(twb))
+
+    assert workbook.worksheets[0].title == "Results by Salesperson Account in Raw Material"
+    text = workbook.dashboards[0].zones[0].paragraphs
+    # An unknown parameter stays as written: nothing to show for it.
+    assert [r.text for r in text[0]] == ["Select Salesperson Account from 7 Dec 2023", "<[Parameters].[Parameter 9]>"]
+    assert [(r.text, r.bold) for r in text[1]] == [("Deals above $", False), ("2,000,000", True)]
+
+
 def test_a_zone_collapsed_by_a_sheet_swap_is_a_hidden_visual(tmp_path):
     # hr_attrition: the monthly trend fills the container; the weekly one, swapped out, is 1px wide.
     twb = tmp_path / "x.twb"

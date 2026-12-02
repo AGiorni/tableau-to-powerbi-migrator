@@ -64,10 +64,11 @@ def parse_workbook(loaded: LoadedWorkbook) -> TableauWorkbook:
     _classify_row_level(datasources)
 
     hidden = _hidden_sheets(root)
-    worksheets = [_parse_worksheet(ws) for ws in root.findall("./worksheets/worksheet")]
+    shown = _parameter_texts(root)
+    worksheets = [_parse_worksheet(ws, shown) for ws in root.findall("./worksheets/worksheet")]
     for ws in worksheets:
         ws.hidden = ws.name in hidden
-    dashboards = [_parse_dashboard(db) for db in root.findall("./dashboards/dashboard")]
+    dashboards = [_parse_dashboard(db, shown) for db in root.findall("./dashboards/dashboard")]
 
     return TableauWorkbook(
         source_name=loaded.source_name,
@@ -640,7 +641,64 @@ def _parse_parameters(ds_el: etree._Element) -> list[TableauParameter]:
     return params
 
 
-def _parse_worksheet(ws_el: etree._Element) -> TableauWorksheet:
+_DATE_LITERAL = re.compile(r"#(\d{4})-(\d{2})-(\d{2})(?:[ T][\d:.]+)?#")
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _parameter_texts(root: etree._Element) -> dict[str, str]:
+    """What a title or text object shows for each parameter it inserts: ``<[Parameters].[X]>`` ->
+    the parameter's current value as Tableau displays it (its alias, a string without quotes).
+    Tableau writes a date in the viewer's format; a migrated text can't follow the viewer, so a
+    date is written unambiguously ("17 Dec 2023")."""
+
+    shown: dict[str, str] = {}
+    for ds_el in root.findall("./datasources/datasource"):
+        if not _is_parameters_datasource(ds_el):
+            continue
+        for col_el in ds_el.findall("./column"):
+            value = col_el.get("value")
+            name = (col_el.get("name") or "").removeprefix(f"[{_PARAMETERS_DATASOURCE}].")
+            if value is None or not name:
+                continue
+            aliases = {a.get("key"): a.get("value") for a in col_el.iterfind("./aliases/alias")}
+            aliases |= {m.get("value"): m.get("alias") for m in col_el.iterfind("./members/member") if m.get("alias")}
+            if aliases.get(value):
+                text = aliases[value]
+            elif date := _DATE_LITERAL.fullmatch(value):
+                year, month, day = date.groups()
+                text = f"{int(day)} {_MONTHS[int(month) - 1]} {year}"
+            elif len(value) >= 2 and value[0] == value[-1] == '"':
+                text = value[1:-1].replace('""', '"')
+            elif col_el.get("datatype") in ("real", "integer") and _NUMBER.fullmatch(value):
+                number = float(value)
+                text = f"{number:,.0f}" if number.is_integer() else f"{number:,}"
+            else:
+                text = value.capitalize() if value in ("true", "false") else value
+            shown[f"<[{_PARAMETERS_DATASOURCE}].{name}>"] = text
+    return shown
+
+
+def _show_parameters(text: str, shown: dict[str, str]) -> str:
+    return _PARAMETER_INSERT.sub(lambda m: shown.get(m.group(0), m.group(0)), text) if shown else text
+
+
+def _run_texts(runs: list[etree._Element], shown: dict[str, str]) -> list[str]:
+    """Each run's text with the parameters it inserts shown. Tableau often writes an insert as
+    three runs, ``<``, ``[Parameters].[X]`` and ``>``: the middle run takes the value."""
+
+    texts = [run.text or "" for run in runs]
+    for i in range(1, len(texts) - 1):
+        key = f"<{texts[i]}>"
+        if key in shown and texts[i - 1].endswith("<") and texts[i + 1].startswith(">"):
+            texts[i - 1], texts[i], texts[i + 1] = texts[i - 1][:-1], shown[key], texts[i + 1][1:]
+    return [_show_parameters(text, shown) for text in texts]
+
+
+_PARAMETER_INSERT = re.compile(rf"<\[{_PARAMETERS_DATASOURCE}\]\.\[[^<>]*\]>")
+
+
+def _parse_worksheet(ws_el: etree._Element, shown: dict[str, str] | None = None) -> TableauWorksheet:
     ds_names = [
         ds.get("name")
         for ds in ws_el.findall("./table/view/datasources/datasource")
@@ -661,7 +719,7 @@ def _parse_worksheet(ws_el: etree._Element) -> TableauWorksheet:
     ]
 
     name = ws_el.get("name") or ""
-    title, title_fields = _parse_title(ws_el, name)
+    title, title_fields = _parse_title(ws_el, name, shown or {})
     return TableauWorksheet(
         name=name,
         datasource_names=[n for n in ds_names if n is not None],
@@ -800,12 +858,14 @@ _PARAGRAPH_MARK = re.compile("Æ(?=\\s|$)")
 _TOOLTIP_SHEET = re.compile(r'<Sheet name="([^"]+)"')
 
 
-def _parse_title(ws_el: etree._Element, sheet_name: str) -> tuple[str | None, list[str]]:
+def _parse_title(ws_el: etree._Element, sheet_name: str,
+                 shown: dict[str, str] | None = None) -> tuple[str | None, list[str]]:
     """A custom title's static text and the fields inserted into it.
 
-    Tableau stores the title as text runs with placeholders: ``<Sheet Name>`` (filled in here)
-    and field inserts such as ``<[ds].[State/Province]>``, which show the field's current filter
-    values and are dropped from the static text.
+    Tableau stores the title as text runs with placeholders: ``<Sheet Name>`` and parameters
+    (``shown``: see :func:`_parameter_texts`) are filled in here; field inserts such as
+    ``<[ds].[State/Province]>``, which show the field's current filter values, are dropped from
+    the static text.
     """
 
     runs = ws_el.findall("./layout-options/title/formatted-text/run")
@@ -814,7 +874,7 @@ def _parse_title(ws_el: etree._Element, sheet_name: str) -> tuple[str | None, li
     text = _PARAGRAPH_MARK.sub("", "".join(r.text or "" for r in runs))
     # "[ds].[State/Province]" -> "State/Province": the last bracketed segment.
     fields = [m.rsplit("[", 1)[-1].rstrip("]") for m in _TITLE_FIELD_INSERT.findall(text)]
-    text = text.replace("<Sheet Name>", sheet_name)
+    text = _show_parameters(text.replace("<Sheet Name>", sheet_name), shown or {})
     text = _TITLE_PLACEHOLDER.sub(" ", text)
     return " ".join(text.split()) or None, fields
 
@@ -966,7 +1026,7 @@ _TABLE_CALCS = {
 _FORECAST = re.compile(r"^f[A-Z][A-Za-z]*$")
 
 
-def _parse_dashboard(db_el: etree._Element) -> TableauDashboard:
+def _parse_dashboard(db_el: etree._Element, shown: dict[str, str] | None = None) -> TableauDashboard:
     zones: list[TableauDashboardZone] = []
     legends: list[str] = []
     # Only the primary layout (skip device/phone layouts under ./devicelayouts).
@@ -1001,7 +1061,7 @@ def _parse_dashboard(db_el: etree._Element) -> TableauDashboard:
                     kind="worksheet", worksheet=name, hidden=hidden, show_title=z.get("show-title") != "false",
                     **geom,
                 ))
-            elif type_v2 == "text" and (paragraphs := _parse_text(z)):
+            elif type_v2 == "text" and (paragraphs := _parse_text(z, shown or {})):
                 zones.append(TableauDashboardZone(
                     kind="text", paragraphs=paragraphs, background=_zone_background(z), hidden=hidden, **geom,
                 ))
@@ -1024,14 +1084,16 @@ def _parse_dashboard(db_el: etree._Element) -> TableauDashboard:
 _TEXT_ALIGN = {"0": "left", "1": "center", "2": "right"}
 
 
-def _parse_text(zone_el: etree._Element) -> list[list[TableauTextRun]]:
+def _parse_text(zone_el: etree._Element, shown: dict[str, str] | None = None) -> list[list[TableauTextRun]]:
     """A text zone's lines of styled runs; [] when it holds no text.
 
     Tableau writes a line break as its own run, ``Æ`` and a newline (``<run>Æ&#10;</run>``). Its
-    own fonts (Tableau Bold, Tableau Book, ...) exist only in Tableau: only their weight is kept."""
+    own fonts (Tableau Bold, Tableau Book, ...) exist only in Tableau: only their weight is kept.
+    A parameter inserted in the text shows its value (``shown``: see :func:`_parameter_texts`)."""
 
     lines: list[list[TableauTextRun]] = [[]]
-    for run in zone_el.iterfind("./formatted-text/run"):
+    runs = zone_el.findall("./formatted-text/run")
+    for run, text in zip(runs, _run_texts(runs, shown or {}), strict=True):
         font = run.get("fontname")
         size = run.get("fontsize")
         style = {
@@ -1043,7 +1105,7 @@ def _parse_text(zone_el: etree._Element) -> list[list[TableauTextRun]]:
             "font": None if font is None or font.startswith("Tableau") else font,
             "align": _TEXT_ALIGN.get(run.get("fontalignment") or ""),
         }
-        for i, piece in enumerate((run.text or "").replace("Æ", "").split("\n")):
+        for i, piece in enumerate(text.replace("Æ", "").split("\n")):
             if i:
                 lines.append([])
             if piece:
