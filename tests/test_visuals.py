@@ -6,7 +6,7 @@ import pytest
 
 from t2pbi.emit.pbir_writer import build_visual_json
 from t2pbi.ingest import load_workbook
-from t2pbi.ir.powerbi_ir import FieldKind, PBIFieldRef, PBIVisual
+from t2pbi.ir.powerbi_ir import FieldKind, PBIFieldRef, PBIReportPage, PBIVisual
 from t2pbi.ir.tableau_ir import TableauFieldRef, TableauRole, TableauWorksheet
 from t2pbi.mapping.model_mapper import map_model
 from t2pbi.mapping.report import MigrationReport
@@ -16,12 +16,19 @@ from t2pbi.parse import parse_workbook
 
 @pytest.fixture
 def book1(book1_twb):
-    """Book1 parsed, with its report pages keyed by display name."""
+    """Book1 parsed, with its report pages keyed by display name, and each sheet on the dashboard
+    (no page of its own) keyed by its name to a page holding just its visual there."""
 
     workbook = parse_workbook(load_workbook(book1_twb))
     model = map_model(workbook, MigrationReport()).model
     pages = map_visuals(workbook, model, MigrationReport())
-    return workbook, {p.display_name: p for p in pages}
+    by_name = {p.display_name: p for p in pages}
+    for page in pages:
+        for visual in page.visuals:
+            if visual.source_sheet and visual.source_sheet not in by_name:
+                by_name[visual.source_sheet] = PBIReportPage(name=page.name, display_name=visual.source_sheet,
+                                                             visuals=[visual])
+    return workbook, by_name
 
 
 def test_visual_json_shapes_match_reference():
@@ -45,6 +52,33 @@ def test_visual_json_shapes_match_reference():
     assert y["field"]["Aggregation"]["Function"] == 0
     assert y["queryRef"] == "Sum(Orders.Sales)"
     assert y["nativeQueryRef"] == "Sum of Sales"
+
+
+@pytest.mark.parametrize(("visual_type", "active"), [("columnChart", [True, True]), ("azureMap", [True, None])])
+def test_nested_category_fields_are_expanded_except_on_maps(visual_type, active):
+    # web_traffic: with only the outer field active, a constant header over the months drew one bar.
+    visual = PBIVisual(name="v1", visual_type=visual_type, wells={
+        "Category": [PBIFieldRef(entity="T", property="Header"), PBIFieldRef(entity="T", property="Month")]})
+    projections = build_visual_json(visual)["visual"]["query"]["queryState"]["Category"]["projections"]
+
+    assert [p.get("active") for p in projections] == active
+
+
+def test_a_bar_table_formats_each_measure_with_data_bars():
+    # sales_pipeline Stages and Size: a column of bars per measure, beside the stage names.
+    from t2pbi.ir.powerbi_ir import FieldKind
+
+    visual = PBIVisual(name="v1", visual_type="tableEx", data_bars=True, wells={"Values": [
+        PBIFieldRef(entity="T", property="Stage"),
+        PBIFieldRef(entity="T", property="Amount", kind=FieldKind.AGGREGATION, function=0),
+        PBIFieldRef(entity="T", property="Deals", kind=FieldKind.MEASURE),
+    ]})
+    body = build_visual_json(visual)["visual"]
+
+    entries = body["objects"]["columnFormatting"]
+    assert [e["selector"]["metadata"] for e in entries] == ["Sum(T.Amount)", "T.Deals"]
+    assert set(entries[0]["properties"]["dataBars"]) >= {"positiveColor", "negativeColor", "hideText"}
+    assert "objects" not in build_visual_json(visual.model_copy(update={"data_bars": False}))["visual"]
 
 
 def test_visual_title_emitted_from_name():
@@ -77,8 +111,9 @@ def test_map_visuals_book1(book1):
 
     sales_cat = by_name["Sales by Category"].visuals[0]
     assert sales_cat.visual_type == "stackedAreaChart"  # Tableau stacks area marks by default
-    # cols=Order Date -> X axis (Category well); rows Sales -> Y; Category dim -> Rows (small multiples).
-    assert {f.property for f in sales_cat.wells.get("Category", [])} == {"Order Date"}
+    # cols=MONTH(Order Date), continuous -> its month-start column on the X axis (Category well);
+    # rows Sales -> Y; Category dim -> Rows (small multiples).
+    assert {f.property for f in sales_cat.wells.get("Category", [])} == {"Order Date Month Start"}
     assert any(
         f.property == "Sales" and f.kind is FieldKind.AGGREGATION
         for f in sales_cat.wells.get("Y", [])
@@ -177,6 +212,72 @@ def _roles(visual) -> dict[str, list[str]]:
     return {role: [f.property for f in fields] for role, fields in visual.wells.items()}
 
 
+def test_tableaus_waterfall_recipe_maps_to_a_waterfall_of_the_step():
+    # Tableau has no waterfall mark: Gantt bars at RUNNING_SUM([X]), sized by -[X] (spend_analytics).
+    from t2pbi.ir.powerbi_ir import PBIMeasure
+    from t2pbi.ir.tableau_ir import (
+        TableauCalculatedField,
+        TableauDatasource,
+        TableauEncoding,
+        TableauWorkbook,
+    )
+
+    calcs = [TableauCalculatedField(name="[Calc_run]", caption="Running", formula="RUNNING_SUM(SUM([Sales]))"),
+             TableauCalculatedField(name="[Calc_neg]", caption="Neg", formula="-[Sales]")]
+    sheet = _sheet(name="wf", mark_class="GanttBar", cols=[_ref("none:Region:nk")], rows=[_ref("usr:Calc_run:qk")],
+                   encodings=[TableauEncoding(kind="size", field=_ref("usr:Calc_neg:qk"))])
+    gantt = sheet.model_copy(update={"name": "gantt", "encodings": []})  # no -[X] size: not a waterfall
+    workbook = TableauWorkbook(source_name="W", worksheets=[sheet, gantt],
+                               datasources=[TableauDatasource(name="ds", calculated_fields=calcs)])
+    model = _orders_model()
+    model.tables[0].measures = [PBIMeasure(name="Running", expression="1"), PBIMeasure(name="Neg", expression="1")]
+
+    pages = {p.display_name: p for p in map_visuals(workbook, model, MigrationReport())}
+
+    waterfall = pages["wf"].visuals[0]
+    assert waterfall.visual_type == "waterfallChart"
+    assert _roles(waterfall) == {"Category": ["Region"], "Y": ["Sales"]}
+    assert waterfall.wells["Y"][0].function == 0  # SUM of the step
+    assert "gantt" not in pages  # unmatched without a router, as before
+
+
+def test_a_measure_the_chart_cannot_place_stays_in_its_tooltips():
+    # sales_summary: a line of Sales on Rows along a measure on Columns (Index()): the Columns
+    # measure was dropped without a trace.
+    line = _sheet(name="line", mark_class="Line", cols=[_ref("none:Region:nk"), _ref("sum:Profit:qk")],
+                  rows=[_ref("sum:Sales:qk")])
+    pages, _ = _map(line)
+    assert _roles(pages["line"].visuals[0]) == {"Category": ["Region"], "Y": ["Sales"], "Tooltips": ["Profit"]}
+
+
+def test_a_text_table_shows_its_text_and_colour_fields():
+    # A Text mark puts its numbers on the Text encoding: the table lost them (account_management,
+    # hr_attrition, web_traffic...), and the colour field too.
+    from t2pbi.ir.tableau_ir import TableauEncoding
+
+    table = _sheet(name="t", mark_class="Text", rows=[_ref("none:Region:nk")],
+                   encodings=[TableauEncoding(kind="text", field=_ref("sum:Sales:qk")),
+                              TableauEncoding(kind="text", field=_ref("none:Order Date:nk")),
+                              TableauEncoding(kind="color", field=_ref("none:Segment:nk"))])
+    pages, _ = _map(table)
+    assert pages["t"].visuals[0].visual_type == "tableEx"
+    assert _roles(pages["t"].visuals[0])["Values"] == ["Region", "Sales", "Order Date", "Segment"]
+
+
+def test_an_automatic_mark_along_a_continuous_date_is_a_line():
+    # australian_skills "The Crossover": Automatic mark, continuous month on Columns -> Tableau draws lines.
+    from t2pbi.ir.tableau_ir import TableauEncoding
+
+    over_time = _sheet(name="time", cols=[_ref("tmn:Order Date:qk")], rows=[_ref("sum:Sales:qk")],
+                       encodings=[TableauEncoding(kind="color", field=_ref("none:Segment:nk"))])
+    by_year = _sheet(name="years", cols=[_ref("yr:Order Date:ok")], rows=[_ref("sum:Sales:qk")])  # discrete
+    by_region = _sheet(name="regions", cols=[_ref("none:Region:nk")], rows=[_ref("sum:Sales:qk")])
+    pages, _ = _map(over_time, by_year, by_region)
+    assert pages["time"].visuals[0].visual_type == "lineChart"  # split by colour: lines, not stacked
+    assert pages["years"].visuals[0].visual_type == "clusteredColumnChart"
+    assert pages["regions"].visuals[0].visual_type == "clusteredColumnChart"
+
+
 def test_bars_split_by_a_colour_dimension_stack_as_tableau_does():
     from t2pbi.ir.tableau_ir import TableauEncoding
 
@@ -226,8 +327,11 @@ def test_a_viz_in_tooltip_sheet_is_a_tooltip_page_linked_from_every_copy_of_its_
     page = pages["tip"]
     assert (page.tooltip, page.width, page.height) == (True, 320, 240)
     assert (page.visuals[0].x, page.visuals[0].width) == (0.0, 320.0)
-    assert pages["host"].visuals[0].tooltip_page == page.name
-    assert pages["dash"].visuals[0].tooltip_page == page.name  # the dashboard's copy hovers too
+    assert "host" not in pages  # on the dashboard: a visual there, no page of its own
+    assert pages["dash"].visuals[0].tooltip_page == page.name  # the dashboard's copy hovers
+
+    alone, _ = _map(host, tip)  # on no dashboard: its own page hovers
+    assert alone["host"].visuals[0].tooltip_page == alone["tip"].name
 
 
 def test_a_tableau_row_count_becomes_a_countrows_measure(book1_twb):
@@ -236,8 +340,9 @@ def test_a_tableau_row_count_becomes_a_countrows_measure(book1_twb):
     measures = {m.name: (t.name, m.expression) for t in model.tables for m in t.measures}
     assert measures["Orders (Count)"] == ("Orders", "COUNTROWS('Orders')")
     assert measures["Returns (Count)"] == ("Returns", "COUNTROWS('Returns')")
-    kpi = {p.display_name: p for p in map_visuals(workbook, model, MigrationReport())}["Key Performance Indicators"]
-    assert {"Orders (Count)", "Returns (Count)"} <= {f.property for f in kpi.visuals[0].wells["Values"]}
+    kpi = next(v for p in map_visuals(workbook, model, MigrationReport()) for v in p.visuals
+               if v.source_sheet == "Key Performance Indicators")
+    assert {"Orders (Count)", "Returns (Count)"} <= {f.property for f in kpi.wells["Values"]}
 
 
 def test_a_row_count_of_a_single_table_source_finds_its_table():
@@ -250,6 +355,31 @@ def test_a_row_count_of_a_single_table_source_finds_its_table():
     sheet = _sheet(measure_names=[_ref("cnt:Orders_" + "A" * 32 + ":qk")])
     _add_row_count_measures(TableauWorkbook(source_name="W", worksheets=[sheet]), model, MigrationReport())
     assert [(m.name, m.expression) for m in model.tables[0].measures] == [("Orders (Count)", "COUNTROWS('Sample - Superstore')")]
+
+
+def test_a_row_count_finds_its_single_table_source_among_several():
+    # Regression (hospitality, Tableau Public): two datasources, each one table named after the
+    # datasource ("Hospitality"), not its logical table ("Hospitality.csv"): the count was dropped.
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIModel, PBITable
+    from t2pbi.ir.tableau_ir import (
+        TableauDatasource,
+        TableauEncoding,
+        TableauRelation,
+        TableauWorkbook,
+    )
+    from t2pbi.mapping.model_mapper import _add_row_count_measures
+
+    def table(name):
+        return PBITable(name=name, columns=[PBIColumn(name="x", data_type="string", source_column="x")])
+
+    model = PBIModel(name="M", tables=[table("Property"), table("Hospitality")])
+    sources = [TableauDatasource(name="a", caption="Property", relations=[TableauRelation(name="Sheet1")]),
+               TableauDatasource(name="b", caption="Hospitality", relations=[TableauRelation(name="Hospitality.csv")])]
+    sheet = _sheet(encodings=[TableauEncoding(kind="text", field=_ref("cnt:Hospitality.csv_" + "E" * 32 + ":qk"))])
+    _add_row_count_measures(TableauWorkbook(source_name="W", worksheets=[sheet], datasources=sources), model, MigrationReport())
+    assert [(m.name, m.expression) for m in model.tables[1].measures] == [
+        ("Hospitality.csv (Count)", "COUNTROWS('Hospitality')")]
+    assert not model.tables[0].measures
 
 
 # ------------------------------------------------------------------------------------------------

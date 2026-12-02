@@ -138,7 +138,7 @@ def test_repair_loop_fixes_unbalanced_dax(superstore_twb, tmp_path, fake_chat):
         "translate_expressions",
         "validate_expressions",
     ]
-    assert all(m.expression == _VALID for m in state.model.tables[0].measures)
+    assert all(m.expression == _VALID for m in state.model.tables[0].measures if m.display_folder != "Parameters")
     assert not [i for i in state.issues if i.severity is IssueSeverity.ERROR]
 
     # Only the rejected field is retried, and its prompt carries the rejection reason.
@@ -157,8 +157,9 @@ def test_attempt_budget_ends_loop_with_errors(superstore_twb, tmp_path, fake_cha
     assert visited.count("translate_expressions") == 3
     assert visited.count("validate_expressions") == 3
     for measure in state.model.tables[0].measures:
-        assert measure.expression == UNTRANSLATED_DAX
-    errors = [i for i in state.issues if i.severity is IssueSeverity.ERROR]
+        if measure.display_folder != "Parameters":
+            assert measure.expression == UNTRANSLATED_DAX
+    errors =[i for i in state.issues if i.severity is IssueSeverity.ERROR]
     assert len(errors) == 2
     assert all("Could not produce valid DAX" in i.message for i in errors)
 
@@ -229,8 +230,9 @@ def test_refine_builds_a_workspace_and_a_work_list(book1_twb, tmp_path, monkeypa
     assert visited[-3:] == ["prepare_workspace", "assess", "finalize_refine"]
     assert (tmp_path / ".git").is_dir() and state.refine_baseline
     pages = {item.page: item for item in state.work_items}
-    # From the workbook alone (no oracle): the known Book1 gaps show up as work.
-    assert "fields[Order Date:month]" in {p.check for p in pages["Sales by Category"].problems}
+    # From the workbook alone (no oracle). The first pass now binds every field Book1's sheets
+    # show (date levels included), so their pages carry no field problems.
+    assert not any(p.check.startswith("fields[") for item in state.work_items for p in item.problems)
     # The first pass already makes the viz-in-tooltip sheet a tooltip page, linked from the map.
     assert not {"tooltip-page", "hidden"} & {p.check for p in pages["Tooltip: Profit Ratio by City"].problems}
     # Untranslated calcs are problems on the pages that show them.
@@ -256,7 +258,7 @@ def test_route_desktop_and_route_work():
     assert nodes.route_work(state.model_copy(update={"work_items": []}), budget) == "done"
 
 
-def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_twb, tmp_path, monkeypatch):
+def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_sheets_twb, tmp_path, monkeypatch):
     """No thumbnail fallback: only pages with a user screenshot get a picture to be judged
     against. Desktop opens without any too: its model engine is evidence of its own."""
 
@@ -273,10 +275,10 @@ def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_twb, tmp_
     monkeypatch.setattr(nodes.bridge, "open_report", lambda pbip: opened.append(pbip) or 4242)
     monkeypatch.setattr(nodes, "load_data", no_data)
     monkeypatch.setattr(nodes, "broken_measures", one_broken)
-    project = migrate(book1_twb, tmp_path / "project", MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
+    project = migrate(book1_sheets_twb, tmp_path / "project", MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     state = MigrationState(
-        input_path=str(book1_twb), out_dir=str(tmp_path), pbip_path=str(project.pbip_path),
-        workbook=parse_workbook(load_workbook(book1_twb)),
+        input_path=str(book1_sheets_twb), out_dir=str(tmp_path), pbip_path=str(project.pbip_path),
+        workbook=parse_workbook(load_workbook(book1_sheets_twb)),
     )
 
     def open_with(folder):
@@ -346,7 +348,7 @@ def test_open_desktop_judges_pages_only(book1_hidden_twb, tmp_path, monkeypatch)
     assert any("1 of 2 page(s)" in m for m in messages)
 
 
-def test_refine_loop_keeps_good_changes_and_reverts_bad_ones(book1_twb, tmp_path, monkeypatch, scripted_agent_chat,
+def test_refine_loop_keeps_good_changes_and_reverts_bad_ones(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat,
                                                               first_pass_without):
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
@@ -376,7 +378,7 @@ def test_refine_loop_keeps_good_changes_and_reverts_bad_ones(book1_twb, tmp_path
         chat_model=chat, refine=True, use_desktop=False, max_refine_items=3, max_translation_attempts=1
     )
 
-    visited, state = _run(book1_twb, tmp_path, context)
+    visited, state = _run(book1_sheets_twb, tmp_path, context)
 
     assert visited[visited.index("assess"):] == [
         "assess", *["pick_item", "fix_item", "review_item"] * 3, "finalize_refine",
@@ -412,7 +414,7 @@ def test_refine_loop_keeps_good_changes_and_reverts_bad_ones(book1_twb, tmp_path
     assert any(i.object_name == "budget" for i in state.issues)  # pages left for lack of agent runs
 
 
-def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_twb, tmp_path, monkeypatch,
+def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_sheets_twb, tmp_path, monkeypatch,
                                                                         scripted_agent_chat, first_pass_without):
     """Desktop faked: the model engine says the map's measure is blank and that a visual which
     stops cross-filtering has no rows. A change that empties a visual is refused; the judge is told
@@ -474,7 +476,7 @@ def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_t
     context = MigrationContext(chat_model=chat, refine=True, use_desktop=True, reference_images=str(refs),
                                max_refine_items=2, max_translation_attempts=1)
 
-    _visited, state = _run(book1_twb, out, context)
+    _visited, state = _run(book1_sheets_twb, out, context)
 
     assert [(o.page, o.outcome) for o in state.refine_log] == [(kpi, "rejected"), (kpi, "accepted")]
     assert any("now failing" in r and "data: visual" in r for r in state.refine_log[0].reasons)
@@ -641,7 +643,7 @@ def _misspell_a_kpi_field(monkeypatch) -> dict:
     return misspelt
 
 
-def test_a_validator_error_left_by_the_first_pass_is_work_for_the_agent(book1_twb, tmp_path, monkeypatch,
+def test_a_validator_error_left_by_the_first_pass_is_work_for_the_agent(book1_sheets_twb, tmp_path, monkeypatch,
                                                                         scripted_agent_chat):
     misspelt = _misspell_a_kpi_field(monkeypatch)
     kpi = "Key Performance Indicators"
@@ -655,7 +657,7 @@ def test_a_validator_error_left_by_the_first_pass_is_work_for_the_agent(book1_tw
     context = MigrationContext(chat_model=chat, refine=True, use_desktop=False, max_refine_items=1,
                                max_translation_attempts=1)
 
-    result = migrate(book1_twb, tmp_path, context)
+    result = migrate(book1_sheets_twb, tmp_path, context)
 
     # The first pass reported it, and the agent's brief listed it as a problem on its page.
     typo = f"[{misspelt['name']}x]"
@@ -668,13 +670,13 @@ def test_a_validator_error_left_by_the_first_pass_is_work_for_the_agent(book1_tw
     assert not [e for e in result.errors if "validator:" in e or e.startswith("pbir")]
 
 
-def test_errors_the_agent_leaves_are_reported_at_the_end(book1_twb, tmp_path, monkeypatch, scripted_agent_chat):
+def test_errors_the_agent_leaves_are_reported_at_the_end(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat):
     _misspell_a_kpi_field(monkeypatch)
     chat = scripted_agent_chat(scripts=[["NO CHANGE: can't tell what the field should be"]])
     context = MigrationContext(chat_model=chat, refine=True, use_desktop=False, max_refine_items=1,
                                max_translation_attempts=1)
 
-    result = migrate(book1_twb, tmp_path, context)
+    result = migrate(book1_sheets_twb, tmp_path, context)
 
     remaining = [e for e in result.errors if "validator:" in e]
     assert remaining and remaining[0].startswith("Key Performance Indicators::validator: visual 'Executive Overview")

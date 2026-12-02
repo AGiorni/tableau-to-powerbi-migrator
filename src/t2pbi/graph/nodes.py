@@ -28,6 +28,7 @@ from t2pbi.fidelity.project import Project
 from t2pbi.fidelity.references import match_screenshots
 from t2pbi.graph.state import MigrationContext, MigrationState
 from t2pbi.ingest import extracts, load_workbook
+from t2pbi.ir.tableau_ir import strip_brackets
 from t2pbi.mapping import expression_translator, model_mapper, visual_mapper
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_router_llm import LLMVisualRouter
@@ -135,7 +136,10 @@ def translate_expressions(state: MigrationState, runtime: Runtime[MigrationConte
 
     assert state.model is not None and state.workbook is not None
     chat = runtime.context.chat_model
-    schema = expression_translator.schema_context(state.model, state.workbook.display_names())
+    schema = expression_translator.schema_context(
+        state.model, state.workbook.display_names(), state.workbook.ambiguous_names()
+    )
+    views = expression_translator.view_contexts(state.workbook, state.model)
     translations = {
         key: expression_translator.translate_calc(
             calc,
@@ -143,6 +147,7 @@ def translate_expressions(state: MigrationState, runtime: Runtime[MigrationConte
             schema_context=schema,
             chat_model=chat,
             feedback=state.dax_feedback.get(key),
+            view_context=views.get(strip_brackets(calc.name)),
         )
         for key, calc in state.pending_expressions.items()
     }
@@ -162,10 +167,11 @@ def validate_expressions(state: MigrationState, runtime: Runtime[MigrationContex
 
     assert state.model is not None
     model = state.model.model_copy(deep=True)
+    # Calculations become measures, or calculated columns when they are row-level.
     measures = {
-        f"{table.name}::{measure.name}": measure
+        f"{table.name}::{target.name}": target
         for table in model.tables
-        for measure in table.measures
+        for target in [*table.measures, *(c for c in table.columns if c.expression is not None)]
     }
     report = MigrationReport()
     pending, feedback = {}, {}
@@ -174,8 +180,8 @@ def validate_expressions(state: MigrationState, runtime: Runtime[MigrationContex
         measure = measures.get(key)
         if measure is None:
             continue
-        dax = state.dax_candidates.get(key)
-        check = expression_translator.check_dax(dax, model)
+        dax = expression_translator.fix_measure_references(state.dax_candidates.get(key), model)
+        check = expression_translator.check_dax(dax, model, own=key)
         if not check.accepted:
             # A failed model call is the real reason, not "empty answer": say so in the report.
             error = state.provider_errors.get(key)
@@ -183,7 +189,7 @@ def validate_expressions(state: MigrationState, runtime: Runtime[MigrationContex
             pending[key], feedback[key] = calc, reasons
             continue
 
-        measure.expression = dax or ""
+        measure.expression = expression_translator.typed_column_dax(dax or "", measure)
         measure.description = None
         report.add(
             IssueSeverity.INFO,

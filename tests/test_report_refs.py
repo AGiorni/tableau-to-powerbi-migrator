@@ -26,15 +26,17 @@ def book1(book1_twb, tmp_path):
     return tmp_path
 
 
-def _change(project: Path, page: str, change) -> None:
-    for page_json in project.glob("*.Report/definition/pages/*/page.json"):
-        if json.loads(page_json.read_text(encoding="utf-8"))["displayName"] == page:
-            visual_json = next(page_json.parent.glob("visuals/*/visual.json"))
-            data = json.loads(visual_json.read_text(encoding="utf-8"))
+def _change(project: Path, sheet: str, change) -> str:
+    """Apply ``change`` to the visual made from Tableau sheet ``sheet``; returns its page's name."""
+
+    for visual_json in project.glob("*.Report/definition/pages/*/visuals/*/visual.json"):
+        data = json.loads(visual_json.read_text(encoding="utf-8"))
+        if {"name": "t2pbi.sheet", "value": sheet} in data.get("annotations", []):
             change(data["visual"])
             visual_json.write_text(json.dumps(data), encoding="utf-8")
-            return
-    raise AssertionError(page)
+            page_json = visual_json.parents[2] / "page.json"
+            return json.loads(page_json.read_text(encoding="utf-8"))["displayName"]
+    raise AssertionError(sheet)
 
 
 def _first_field(visual: dict) -> dict:
@@ -42,7 +44,7 @@ def _first_field(visual: dict) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("page", "change", "message"),
+    ("sheet", "change", "message"),
     [
         ("Sales by Category", lambda v: v.update(visualType="stackedAreaChrt"),
          "unknown visual type 'stackedAreaChrt'; did you mean 'stackedAreaChart'"),
@@ -59,8 +61,8 @@ def _first_field(visual: dict) -> dict:
          "'Orders'[Sales] is a column of Orders, not a measure"),
     ],
 )
-def test_reference_problems_say_where_and_what_exists(book1, page, change, message):
-    _change(book1, page, change)
+def test_reference_problems_say_where_and_what_exists(book1, sheet, change, message):
+    page = _change(book1, sheet, change)
     problems = check_report_references(book1)
     assert any(message in str(p) and str(p).startswith(f"page '{page}', visual ") for p in problems), [str(p) for p in problems]
 

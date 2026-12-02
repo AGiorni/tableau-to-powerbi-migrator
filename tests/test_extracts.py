@@ -132,3 +132,62 @@ def test_a_datasource_that_is_an_extract_keeps_its_table(tmp_path):
     ds = parse_workbook(load_workbook(twb)).datasources[0]
     assert [r.name for r in ds.relations] == ["Extract"]
     assert (ds.extract.path, ds.extract.tables) == ("Data/Extracts/hyper_0.hyper", ["Extract"])
+
+
+def test_a_flattened_extract_loads_every_joined_table():
+    # call_center (Tableau Public): calls joined to a shapefile, extracted as one "Extract" table
+    # with both tables' columns. The calls table kept the author's path; nothing loaded.
+    from t2pbi.ingest.extracts import ExportedTable
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType
+    from t2pbi.mapping.model_mapper import flattened_table
+    from t2pbi.mapping.powerquery import csv_file_source
+
+    one = {"Extract": ExportedTable(path="x.csv", columns=["id", "state", "NAME"], rows=3)}
+    assert flattened_table(["Call Center.csv", "states.shp"], one) is one["Extract"]
+    assert flattened_table(["Call Center.csv"], one) is None  # a single table: not flattened
+    per_table = {"Orders_" + "A" * 32: ExportedTable(path="o.csv", columns=["id"], rows=1)}
+    assert flattened_table(["Orders", "Returns"], per_table) is None  # a table per logical table
+
+    lookup = csv_file_source("x.csv", [PBIColumn(name="Name", data_type=PBIDataType.STRING, source_column="NAME")],
+                             distinct=True)
+    assert 'Selected = Table.SelectColumns(Typed, {"NAME"})' in lookup
+    assert lookup.endswith("Distinct = Table.Distinct(Selected)\nin\n    Distinct")
+
+
+def test_a_boolean_column_reads_the_extracts_t_and_f():
+    # sales_summary: Hyper writes booleans as t/f; "type logical" made every Closed value blank.
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType
+    from t2pbi.mapping.powerquery import csv_file_source
+
+    query = csv_file_source("x.csv", [PBIColumn(name="Closed", data_type=PBIDataType.BOOLEAN, source_column="Closed"),
+                                      PBIColumn(name="Amount", data_type=PBIDataType.DOUBLE, source_column="Amount")])
+    assert 'Logicals = Table.TransformColumns(Headers, {{"Closed", each ' in query
+    assert 'List.Contains({"t", "true", "1", "yes", "y"}, Text.Lower(Text.Trim(_))), type logical}' in query
+    assert 'Typed = Table.TransformColumnTypes(Logicals, {{"Amount", type number}})' in query
+    assert query.endswith("in\n    Typed")
+
+
+def test_a_padded_source_name_finds_its_extract_column():
+    # Regression (spend_analytics, Tableau Public): the workbook keeps the source name as
+    # "\nOrder Date        " while the extract's column is "Order Date"; the column was left blank,
+    # and its newline broke the TMDL file.
+    from t2pbi.ingest.extracts import ExportedTable
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBITable
+    from t2pbi.mapping.model_mapper import _extract_partition
+    from t2pbi.mapping.report import MigrationReport
+
+    table = PBITable(name="T", columns=[
+        PBIColumn(name="Order Date", data_type=PBIDataType.DATE_TIME, source_column="\nOrder Date        "),
+        PBIColumn(name="Sales", data_type=PBIDataType.DOUBLE, source_column="Sales Amount\t"),
+        PBIColumn(name="Region", data_type=PBIDataType.STRING, source_column="Region"),  # truly absent
+        PBIColumn(name="A", data_type=PBIDataType.STRING, source_column="Two  Ways"),  # two candidates: no guess
+    ])
+    exported = ExportedTable(path="x.csv", columns=["Order Date", "Sales Amount", "Two Ways", "Two\tWays"], rows=1)
+    report = MigrationReport()
+
+    partition = _extract_partition(table, exported, report)
+
+    assert [c.source_column for c in table.columns] == ["Order Date", "Sales Amount", "Region", "Two  Ways"]
+    assert "Table.AddColumn" in partition.m_source and '"Region"' in partition.m_source
+    assert "\n" not in "".join(c.source_column for c in table.columns)
+    assert "left blank: Region, A." in " ".join(i.message for i in report.issues)

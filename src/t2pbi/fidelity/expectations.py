@@ -12,7 +12,8 @@ Field specs are short strings:
 ``"Sales:sum"``        an implicit aggregation of ``Sales``: sum, avg, count, countd, min,
                        max or median
 ``"profit ratio:measure"``  the model measure ``profit ratio``
-``"Order Date:month"`` the date ``Order Date`` at month level: year, quarter, month or day
+``"Order Date:month"`` the date ``Order Date`` at month level: year, quarter, month, week, day
+                       or weekday (a date hierarchy level, or t2pbi's level column)
 ``"Orders:rowcount"``  the number of rows of table ``Orders`` (Tableau's "count of table")
 =====================  ==================================================================
 """
@@ -29,7 +30,8 @@ from t2pbi.mapping.visual_catalog import VISUAL_CATALOG
 
 # QueryAggregateFunction codes, as emitted by emit/pbir_writer.py (2 = distinct count in the UI).
 AGGREGATIONS = {"sum": 0, "avg": 1, "countd": 2, "min": 3, "max": 4, "count": 5, "median": 6}
-DATE_LEVELS = {"year": "Year", "quarter": "Quarter", "month": "Month", "day": "Day"}
+DATE_LEVELS = {"year": "Year", "quarter": "Quarter", "month": "Month", "day": "Day", "week": "Week",
+               "weekday": "Weekday"}
 _OTHER_QUALIFIERS = {"measure", "rowcount"}
 
 SheetKind = Literal["worksheet", "tooltip", "dashboard"]

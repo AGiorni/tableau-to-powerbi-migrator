@@ -106,3 +106,23 @@ def test_a_readded_key_column_loads_its_source_column():
     _ensure_relationship_columns([orders, returns], [relationship], {"Order ID (Returns)": "Order ID"})
     key = returns.columns[0]
     assert (key.name, key.source_column, key.is_hidden) == ("Order ID (Returns)", "Order ID", True)
+
+
+def test_a_key_the_table_shows_under_a_caption_is_not_added_twice():
+    # Regression (call_center, Tableau Public): the join key is Tableau's [state], shown as the
+    # column "State". Adding a hidden "state" made two columns Power BI sees as one name, and TOM
+    # refused the model ("Item 'state' already exists in the collection").
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIRelationship, PBITable
+    from t2pbi.mapping.model_mapper import _ensure_relationship_columns
+
+    calls = PBITable(name="Calls", columns=[PBIColumn(name="State", data_type=PBIDataType.STRING, source_column="state")])
+    shapes = PBITable(name="Shapes", columns=[PBIColumn(name="STATEFP", data_type=PBIDataType.STRING, source_column="STATEFP"),
+                                              PBIColumn(name="Name", data_type=PBIDataType.STRING, source_column="NAME")])
+    by_source = PBIRelationship(name="r1", from_table="Calls", from_column="state", to_table="Shapes", to_column="STATEFP")
+    by_case = PBIRelationship(name="r2", from_table="Calls", from_column="STATE", to_table="Shapes", to_column="name")
+
+    _ensure_relationship_columns([calls, shapes], [by_source, by_case])
+
+    assert [c.name for c in calls.columns] == ["State"] and len(shapes.columns) == 2
+    assert (by_source.from_column, by_source.to_column) == ("State", "STATEFP")
+    assert (by_case.from_column, by_case.to_column) == ("State", "Name")

@@ -9,6 +9,247 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-03 — The first-pass loop: 14 public workbooks, rendered and compared, 57 commits
+
+**What it was.** An unsupervised improvement loop on branch `firstpass/loop` (2026-11-30 to
+2026-12-03), standing instructions in [docs/loop-brief.md](loop-brief.md). For each workbook of the
+local corpus (14 Tableau Public workbooks in `samples/local/`, each with the owner's Tableau
+screenshots), the loop:
+1. migrated it with its packaged extract as data (`use_packaged_data=True`, first pass only:
+   `refine=False`);
+2. rendered it in Power BI Desktop (`scripts/fidelity.py --local --render`);
+3. compared each page with the Tableau screenshots, the emitted JSON and the data facts;
+4. fixed the most severe, most widespread gap in `parse/`, `mapping/`, `emit/` or `ir/`.
+
+Severity order: S0 doesn't open or validate, S1 missing or empty, S2 wrong meaning, S3 wrong
+slice (filters, sort, stacking), S4 looks different. The owner delegated the mapping decisions on
+2026-12-01: "retain the source analytic intent and the migrated visuals look similar", each
+decision grounded in Microsoft's documentation and logged.
+
+**The ratchet, for every commit:**
+- pytest and ruff on the staged tree alone (exported index);
+- the Book1 oracle doesn't drop;
+- the deterministic corpus score (`fidelity.py --local`, no LLM) loses no check in any workbook,
+  and no validator error appears;
+- every project that opened still opens in Desktop;
+- no visual gains a "no data" fact;
+- the changed workbooks' pictures don't look worse than before.
+
+A change that loses scorer checks by construction (the scorer expects the old binding) was kept
+only when the pictures showed Tableau's result, and logged for the owner (BACKLOG, "Scorer").
+
+**Results.**
+- Deterministic corpus: 2153/2981 (72%) at the first 14-workbook baseline, 2895/3249 (89%) at the
+  end. The parser now reads more, so there are more expectations.
+- Validator errors: 2 to 0. Book1 oracle: 57/64 to 71/72.
+- Last full LLM render (ev32): all 14 projects open and refresh, 2957/3249 (91%).
+- call_center and account_management had never opened in Desktop before; both do now.
+
+**Lessons on running it.**
+- Render only the workbooks whose output changed, plus those a prompt change touches. Score all
+  14 deterministically on every change, and render everything at milestones (owner, 2026-12-01).
+- A Power BI Desktop the run didn't record launching isn't necessarily the owner's. One that
+  showed "Issues were found" for a day had been launched by an early probe of the loop and never
+  closed. Check a process's start time against the run's own launches before touching it.
+- Commit `290dd67` carries the previous commit's message by mistake; the right message is attached
+  as a git note (`git log --notes`). History wasn't rewritten.
+
+**Left open:** manual sorts (branch `firstpass/manual-sort`, see the next entry), member aliases
+(`stash@{0}`, waiting for a scorer decision), and the items in BACKLOG under "First-pass gaps
+from the corpus loop".
+
+## 2026-12-03 — Circular dependencies: what Desktop counts that our check doesn't
+
+**The symptom.** Desktop refuses the whole model with "Issues were found … A circular dependency
+was detected", and no report opens. TOM's deserializer (`tmdl-validate`) and the PBIR validator
+both accept the same files, so nothing before Desktop sees it.
+
+**Four shapes found in the corpus.** The first three are now rejected by `check_dax`, and the
+fourth is parked:
+1. **A measure that references itself.** web_traffic: the LLM wrote the measure's own name as a
+   column inside SUMX. `dependency_cycle` follows references breadth-first, and the repair
+   feedback names the cycle.
+2. **A calculated column that groups its own whole table.** medical:
+   `SUMMARIZE(ADDCOLUMNS(FILTER(ALL('T'), …)))` inside a column of `'T'`. It depends on every
+   calculated column of `'T'`. Rejected by `groups_own_table`.
+3. **A calculated column whose CALCULATE removes only some of the row's filters.** spend:
+   `{FIXED : MIN([Date])}` written as `CALCULATE(MIN('T'[Date]), ALL('T'[Date]))`. Context
+   transition filters every column of the current row, so the result is per row *and* depends on
+   every other calculated column. Rejected by `keeps_row_filters`; the recipe is `ALL('T')` or
+   `ALLEXCEPT('T', <FIXED dims>)`.
+4. **A sort-by column computed from the column it sorts.** This is the manual-sort order column,
+   `SWITCH('T'[Stage], "Mutual Interest", 1, …)`. account_management was refused in Desktop (ev34)
+   although the guard had judged each sorted column row-local: its chain was Closed Won → Stage
+   Name - Adj. → Stage Name, plus loaded group columns. Not diagnosed yet; the work is parked on
+   branch `firstpass/manual-sort`, unmerged.
+
+**The rule behind 2–4.** A calculated column whose DAX transitions context (CALCULATE, a measure
+reference) or scans its own table depends on *every* column of that table, the calculated ones
+included. Two such columns in one table are a cycle. That is why sets map to columns without
+CALCULATE (2026-12-01 entry).
+
+**Owner's flag, for future work.** Our cycle check follows explicit references only, so the code
+can still generate cycles Desktop refuses. The fix is a model-level check that knows both:
+- context transition, as an edge to every column of the table;
+- `sortByColumn`, as an edge between the sorted and the sorting column.
+
+Run it on the assembled model before writing (BACKLOG).
+
+## 2026-12-03 — Table calculations: how a sheet computes them, quick calcs, sorted columns
+
+A Tableau table calculation (INDEX, LOOKUP, RUNNING_*, WINDOW_*, RANK*, TOTAL) is computed across
+the marks of a view, along the columns the sheet addresses ("Compute using"). The formula alone
+doesn't say which, so the LLM used to answer BLANK(): that was 17 of the corpus's 27 fallbacks.
+
+**Addressing.**
+- Tableau writes the direction of travel, not the shelf: `ordering-type="Columns"` is Table
+  (down), along the *Rows* dimensions; `"Rows"` is Table (across), along the Columns dimensions.
+  call_center's calls by channel (Channel on Rows, ordering Columns) reads
+  32.30/25.06/22.68/19.96% down the rows in the screenshot.
+- `"Pane"` is the innermost Columns field, restarting at each outer header.
+- `"Field"` is one named field.
+- See `quick_calcs.addressed_columns`.
+
+**The translator's view.** `expression_translator.view_contexts` tells the prompt, for each sheet
+showing a calc, the model columns it runs along and their order. The prompt gives the DAX window
+recipes over `R = ALLSELECTED(those columns)`.
+- Only the positional functions are wrapped in `IF(ISINSCOPE(...))`. TOTAL and WINDOW_* are not:
+  a visual that doesn't group by that column would otherwise show nothing.
+- Up to 10 views go into the prompt. hospitality's "Top COUNT" is shown along 4 columns; with the
+  old limit of 3, the fourth sheet got no branch and no highlight.
+- A rank orders by its argument, never by the view's order.
+
+**Quick table calculations** (`pcto`, `pcdf`, `diff`, `cum` on a shelf) are written
+deterministically as measures (`quick_calcs.quick_calc`) and bound in place of the plain
+aggregate. `ORDERBY` takes (column, order) pairs: `ORDERBY(Year, Quarter)` reads Quarter as
+Year's order and fails the query.
+
+**Along a sorted name column** (a month or weekday name, sorted by its number), a visual groups
+by both columns, so each mark's filter holds its number too.
+- A window or rank over `ALLSELECTED(Weekday)` alone keeps that filter, and every other mark
+  computes blank. call_center's "Top Day" ranked every weekday first, so every bar was green.
+- The relation now holds the sort column, and the order follows it (`quick_calcs.window_columns`;
+  the view context says the same to the LLM).
+- Checked in Desktop: only Friday is true, 5,570 calls, as Tableau shows.
+
+**A filter keeping ranks 1..N** of RANK*(x) or of INDEX() over marks sorted by a measure, along
+one column, becomes that column's Top N by x (`_table_calc_top`). This is Tableau's Top N idiom on
+a computed rank.
+
+## 2026-12-02 — The LLM's DAX: what `check_dax` rejects, and what is no longer asked
+
+Each rule below came from a visual showing "Something's wrong" in a render, traced to one
+translation with an engine query. Before adding a rule, every distinct expression of the earlier
+renders was scanned, so the rule fires on real cases and not on valid DAX. A rejection goes back
+to the model on the `repair` route with a recipe. The rules, beyond balanced delimiters and the
+cycles above:
+- **A bare model column in a measure** fails at query time ("A single value for column ... cannot
+  be determined").
+- **`DATE(y, m, DAY(d) - n)` or `DATE(y, m, 0)`.** A day before the 1st errors the whole column;
+  MS Learn gives the day as 1–31.
+- **A reserved VAR name** (`VALUE`, `DATE`, `SUM`, `FILTER`, … or a table's name). MS Learn
+  publishes no list, so Desktop was asked directly: 142 of 414 function and keyword names are
+  refused.
+- **One operand after another with no operator** (`0.0 ilaas`, a VAR chain without RETURN).
+- **Tableau's row count written as a column**, `'T'[T_<32 hex>]`, which should be
+  `COUNTROWS('T')`.
+- **RELATED with no relationship** leading to the table.
+- **A measure in a CALCULATE True/False filter**, which Power BI forbids.
+
+What is no longer asked of the LLM, because the input already answers it:
+- **Constant formulas.** `0`, `MIN(1)`, `AVG(0)` are written as the number. The model once
+  answered `AVG(0)` with "0娱乐主管", which passed the delimiter check.
+- **Parameters.** Each is a measure fixed at its saved value, and the prompt lists them.
+- **Per-datasource names.** One internal name can be two fields in two datasources; the schema
+  lists them per table.
+
+Still only warnings: a reference to an unknown column. Tableau formulas can name source columns
+that aren't workbook fields. With packaged data that's no longer true for qualified references,
+so turning them into errors is a pending decision (BACKLOG).
+
+## 2026-12-02 — A sheet on a dashboard gets no page of its own (owner decision)
+
+account_management's workbook leaves all 44 sheets visible, all of them on its one dashboard, and
+the migration made 45 pages. The owner's rule: a worksheet that appears on a dashboard is only a
+visual on that dashboard's page, hidden or not. Only a sheet on no dashboard keeps a page of its
+own.
+- Changed in the mapper (`_gets_own_page`) and, with the owner's approval, in the scorer:
+  `fidelity/derived.py` and `numeric.py` look for the sheet on its dashboard.
+- Book1's `expected.toml` puts its 4 dashboard sheets on "Executive Overview".
+- The refine-loop tests that assume a page per sheet use a new fixture, `book1_sheets_twb` (Book1
+  without its dashboard).
+- Pages: account_management 45 → 1, superstore_analysis 21 → 6.
+- **Open for the refiner:** `refine/agent.py` `tableau_facts` lists `hidden_sheets_shown_here`
+  only for hidden sheets; under this rule it should list every sheet on the dashboard.
+
+## 2026-12-02 — Worksheet → visual: the rules the corpus taught
+
+Each rule was checked against the Tableau screenshot in a Desktop render; the counts are corpus
+scans.
+- **Bar tables.** Measures side by side on Columns with dimensions on Rows are a column of bars
+  per measure, each on its own axis. That's a table with data bars (`tableEx`, or `pivotTable`
+  when a dimension is crossed with them), not one chart mixing amounts and percentages.
+- **Crosstabs.** Dimensions on Columns with a measure per cell, or a highlight table, become a
+  matrix.
+- **Lists on constant axes.** A dimension on Rows, the same MIN(-1) repeated across Columns, and a
+  field as text in each pane become a table without the constant.
+- **No continuous field on Rows or Columns** means a table: Tableau draws an axis only for a
+  continuous pill. A discrete measure on a shelf (a rank, Index()) is a header and goes to the
+  tooltips, never to Y.
+- **Tableau's recipes.**
+  - Pie on a dual axis of two constants → `donutChart`.
+  - Square marks sized by a % of Total across one Columns dimension → 100% stacked bar.
+  - GanttBar sized by `-[X]` → waterfall.
+  - Bars plus a line on a dual axis of Rows → line and clustered column chart.
+  - A Line through Measure Values across categories with no date (a lollipop) → bars.
+- **Dual-axis tracks.** A measure constant over the view, folded behind the real one (a progress
+  bar's track), is dropped: Power BI has one axis per chart, and the track summed per member
+  dwarfed the real bars.
+- **KPI text blocks.** A customized label of several measures ("$3,820 / Previous 7 days:
+  $20,950 (-81.8%)") becomes a `cardVisual`. Its callout and reference label are two generated
+  text measures, each in its field's number format (`kpi_labels`).
+- **Lines.** Automatic marks along a continuous date, or an exact continuous date, draw a line.
+  Lines are straight (`lineChartType: linear`): the base theme smooths them, Tableau doesn't.
+- **Dashboards.**
+  - Text zones become text boxes, with runs, colours, sizes and alignment.
+  - Titles Tableau hides stay hidden (279 of 371 dashboard sheets).
+  - A sheet's legend shows only if the dashboard has a legend zone for it.
+  - Power BI's automatic subtitle is off.
+  - Zones under 2 px, sheet swaps' collapsed panes, are hidden visuals.
+- **Colours.** Tableau's palette maps colour a chart's series and values per value; a highlight
+  calculation the chart doesn't draw becomes a colour measure, and Measure Names colours each
+  measure (`data_colors`).
+- **Numbers** show in the field's Tableau number format (`number_formats`). A parameter inserted
+  in a title or text shows its saved value.
+- **Filters.**
+  - include/exclude, Top N, ranges of members (between), and anchored relative-date ranges become
+    visual-level filters.
+  - A filter Tableau applies to every sheet of a datasource (`<shared-views>`) reaches each of
+    them: account_management shows $50.17M, Tableau's figure, instead of $173.78M.
+
+## 2026-12-01 — Owner delegated the mapping decisions: calcs, sets, date levels, parameters
+
+The owner delegated the decisions the loop had stopped for: "retain the source analytic intent
+and the migrated visuals look similar". Grounded in MS Learn, "Use calculation options": a
+calculated column has row context and can go in slicers, filters, rows and axes; a measure only
+in values and visual-level filters.
+- **Row-level calcs become calculated columns.** The parser classifies each calc from its formula
+  (`row_level`). Aggregate or table-calc functions outside a FIXED LOD, INCLUDE/EXCLUDE, or use of
+  an aggregate calc make a measure; anything else is a column, FIXED LODs included. That's about
+  420 of the corpus's 865 calcs. The column goes on the table whose columns it reads, with a
+  row-context translation prompt.
+- **Sets** become TRUE/FALSE calculated columns, without CALCULATE (see "Circular dependencies").
+  **Groups** become `SWITCH(TRUE(), col IN {…}, "label", …)` columns.
+- **Date levels** become calculated level columns per level used ("<date> Month Start", "<date>
+  Weekday", …), not auto date/time tables. Month and weekday names are sorted by a hidden number
+  column, and a part filter (month = 7) filters the number. MS Learn recommends this for known
+  grouping in anything beyond simple models. The scorer accepts the level columns.
+- **Parameters** become measures fixed at their saved value (display folder "Parameters").
+  They're forward-compatible with what-if parameters, which keep the same name; the interactive
+  part is still open.
+- Scores: 2353 → 2694/2981 deterministic; Book1 57 → 63/64.
+
+
 ## 2026-12-01 — The LLM is required: no more no-LLM mode
 
 **Decision (the user's).** t2pbi is an agentic accelerator; a user of the finished product must
@@ -1363,3 +1604,14 @@ them is almost certainly a regression — the tests in `tests/test_pipeline.py` 
 | Visual container format `2.12.0` | Visual does not render |
 | Role names come from the visual catalog (`Rows`, not `SmallMultiples`) | Blank visual, no error |
 | Multi-line TMDL expressions indented one level deeper than the object's properties | The next property (e.g. `formatString`) is read as part of the DAX; the file still loads |
+| A measure name is unique in the whole model, and no measure is named like a column of its table | Desktop "Issues were found", nothing opens; TOM's deserializer accepts both |
+| No circular dependency, counting context transition (a calculated column with CALCULATE or a measure reference depends on every column of its table) | Desktop "Issues were found", nothing opens; both validators accept it (DEVLOG 2026-12-03) |
+| A TMDL table file name is Windows-safe (no `\|`, `:`, …) and unique ignoring case | The migration crashes writing the file |
+| A chart with several measures on Y (or Y2) takes no Legend / Series field | "There's too many columns in the Legend bucket" on the visual |
+| A text calculated column whose SWITCH over a measure or constant can return `BLANK()` is wrapped in `CONVERT(…, STRING)` | Typed Variant: "Columns do not support the Variant data type", the column holds no data, its visuals fail |
+| Every Category projection is `active` (except a map's location drill path) | Only the active level is drawn; nested levels are summed into the top one |
+| `ORDERBY` takes (column, order) pairs: `ORDERBY(a, ASC, b, ASC)` | "Unexpected value for ORDER argument", the visual fails |
+| A window function along a column that has a `sortByColumn` holds the sort column in its relation | Each mark keeps its sort-number filter: every other mark computes blank |
+| A property value that is a field is wrapped: `{"expr": {"Measure": …}}` | The bare `{"Measure": …}` passes the PBIR validator and Desktop silently draws nothing |
+| A card's `referenceLabel` selector is `{"data": [{"dataViewWildcard": {"matchingOption": 0}}], "metadata": <callout queryRef>, "id": "1"}` | Metadata alone, or no selector: no reference label, no error |
+| A CSV boolean is read from its text (Hyper's `COPY … CSV` writes `t`/`f`) | `type logical` can't read `t`/`f`: the column loads blank and its filters remove every row |

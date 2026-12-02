@@ -5,6 +5,7 @@
     python scripts/fidelity.py Book1 --render --llm   # migrate with the LLM too (DAX translation)
     python scripts/fidelity.py Book1 --refine         # + the refinement agent; scores what it kept
     python scripts/fidelity.py --local                # the local corpus, derived checks only
+    python scripts/fidelity.py --local --render hr_attrition --llm   # + Desktop evidence, one workbook
 
 Migrates each workbook through the normal graph (``migrate()``), then scores the emitted project:
 
@@ -18,7 +19,11 @@ Migrates each workbook through the normal graph (``migrate()``), then scores the
 ``--local`` scores a corpus instead: every workbook under ``samples/local/<name>/`` (third-party
 workbooks, gitignored), which has no hand-written oracle. Each is migrated with both validators on
 and scored against the checks derived from the workbook itself; the summary groups the failures
-by kind across the corpus, so it shows where t2pbi falls short most often.
+by kind across the corpus, so it shows where t2pbi falls short most often. Workbook names limit
+it to those folders. Each workbook gets an evidence folder, ``<out>/local/<name>/``
+(``t2pbi.fidelity.corpus``); with ``--render`` it also holds the Desktop status, the visuals
+without data and a settled capture of every page, unjudged: they're for reading next to the
+Tableau screenshots in ``samples/local/<name>/screenshots/``. Always the first pass alone.
 
 Writes ``<out>/fidelity.json`` and prints the scores. This is an evaluator, not a second migration
 runner. Exit code 1 only on structural regressions (the CI-checked layer); numeric and visual
@@ -90,7 +95,10 @@ def main(argv: list[str] | None = None) -> int:
     live = () if args.quiet else (LiveLog(max_agent_steps=MigrationContext.max_agent_steps),)
     out_root = Path(args.out)
     if args.local:
-        return _score_corpus(Path(args.local), out_root, chat if args.llm else None, live)
+        if args.refine:
+            print("--local scores the first pass only; --refine isn't allowed with it.", file=sys.stderr)
+            return 2
+        return _score_corpus(Path(args.local), out_root, chat, live, args.workbooks, args.render)
     report: dict = {}
     regressions = 0
     for name in names:
@@ -187,32 +195,66 @@ async def _render(name, expected, project, pbip_path, work_dir: Path, chat):
     return numeric, facts, verdicts
 
 
-def _score_corpus(root: Path, out_root: Path, chat, live) -> int:
-    """Derived checks and remaining errors for every workbook under ``root/<name>/``."""
+def _score_corpus(root: Path, out_root: Path, chat, live, names: list[str], render: bool) -> int:
+    """Derived checks and remaining errors for every workbook under ``root/<name>/`` (or the
+    ``names`` given), each with an evidence folder (``t2pbi.fidelity.corpus``); ``render`` also
+    opens each in Desktop for its data facts and page captures."""
 
     import re
+
+    from t2pbi.fidelity import corpus
 
     report: dict = {}
     kinds: Counter = Counter()
     passed = total = errors = 0
-    print(f"  {'workbook':28} {'sheets':>6} {'pages':>5} {'derived':>9} {'errors':>6}")
-    for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+    # Folders starting with "_" (incoming downloads, set-aside duplicates) aren't corpus workbooks.
+    folders = sorted(
+        p for p in root.iterdir() if p.is_dir() and not p.name.startswith("_") and (not names or p.name in names)
+    )
+    missing = sorted(set(names) - {p.name for p in folders})
+    if missing:
+        print(f"No such corpus workbook(s) under {root}: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    print(f"  {'workbook':28} {'sheets':>6} {'pages':>5} {'derived':>9} {'errors':>6}"
+          + (f" {'opened':>6} {'no-data':>7} {'unsettled':>9}" if render else ""))
+    for folder in folders:
         book = next(iter(sorted(folder.glob("*.twbx")) + sorted(folder.glob("*.twb"))), None)
         if book is None:
             continue
-        project_dir = out_root / "local" / folder.name
-        # Corpus workbooks come from Tableau Public: their sources are unreachable, the packaged
-        # extract is all the data there is.
-        result = migrate(book, project_dir, MigrationContext(chat_model=chat, callbacks=live, use_packaged_data=True))
+        evidence = out_root / "local" / folder.name
+        project_dir = evidence / "project"
+        # First pass only, validators on, the packaged extract as data (corpus.first_pass_context).
+        try:
+            result = migrate(book, project_dir, corpus.first_pass_context(chat, live))
+        except Exception as exc:  # noqa: BLE001 - a crash is the worst finding, not the end of the run
+            crash = corpus.record_crash(evidence, exc)
+            report[folder.name] = {"crash": crash}
+            errors += 1
+            kinds["crash"] += 1
+            print(f"  {folder.name[:28]:28} CRASHED: {crash['error'][:150]}")
+            continue
+        corpus.assert_first_pass_only(result)
         workbook = parse_workbook(load_workbook(book))
-        results = score_structural(derive_expectations(workbook, book.name), read_project(project_dir))
+        expected = derive_expectations(workbook, book.name)
+        project = read_project(project_dir)
+        results = score_structural(expected, project)
+        corpus.write_evidence(evidence, result, results, expected, folder / "screenshots")
         ok = sum(r.passed for r in results)
         failing = Counter(re.sub(r"\[.*\]", "[...]", r.check) for r in results if not r.passed)
         kinds.update(failing)
         passed, total, errors = passed + ok, total + len(results), errors + len(result.errors)
-        report[folder.name] = {"derived": _summarize(results), "errors": result.errors}
-        print(f"  {folder.name[:28]:28} {len(workbook.worksheets):>6} {len(read_project(project_dir).pages):>5} "
-              f"{ok:>4}/{len(results):<4} {len(result.errors):>6}")
+        report[folder.name] = {"derived": _summarize(results), "errors": result.errors, "evidence": str(evidence)}
+        line = (f"  {folder.name[:28]:28} {len(workbook.worksheets):>6} {len(project.pages):>5} "
+                f"{ok:>4}/{len(results):<4} {len(result.errors):>6}")
+        if render:
+            status, facts, captures = asyncio.run(corpus.render_evidence(evidence, result.pbip_path, project))
+            corpus.write_pages(evidence, expected, folder / "screenshots", captures)
+            unsettled = sum(not c.settled for c in captures.values())
+            report[folder.name]["desktop"] = status
+            report[folder.name]["data"] = [asdict(f) for f in facts]
+            opened = "yes" if status["opened"] and status["refreshed"] else ("nodata" if status["opened"] else "NO")
+            line += f" {opened:>6} {len(facts):>7} {unsettled:>9}"
+        print(line)
     print(f"  {'TOTAL':28} {'':>6} {'':>5} {passed:>4}/{total:<4} {errors:>6}   "
           f"score {passed / total:.0%}" if total else "  (no workbooks)")
     print("\nFailing checks by kind, across the corpus:")
