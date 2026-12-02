@@ -127,12 +127,12 @@ def test_zones_the_author_hid_are_kept_hidden(tmp_path):
     twb = tmp_path / "x.twb"
     twb.write_text(
         "<?xml version='1.0' encoding='utf-8' ?><workbook><dashboards><dashboard name='D'><zones>"
-        "<zone id='1' type-v2='layout-basic' x='0' y='0' w='100' h='100'>"
-        "<zone id='2' name='trend' x='0' y='0' w='50' h='50' />"
-        "<zone id='3' name='weekday' hidden-by-user='true' x='0' y='0' w='50' h='50' />"
-        "<zone id='4' type-v2='layout-flow' hidden-by-user='true' x='50' y='0' w='50' h='50'>"
-        "<zone id='5' name='inside' x='50' y='0' w='50' h='50' /></zone>"
-        "<zone id='6' name='weekday' type-v2='color' x='90' y='0' w='10' h='10' />"  # its legend
+        "<zone id='1' type-v2='layout-basic' x='0' y='0' w='100000' h='100000'>"
+        "<zone id='2' name='trend' x='0' y='0' w='50000' h='50000' />"
+        "<zone id='3' name='weekday' hidden-by-user='true' x='0' y='0' w='50000' h='50000' />"
+        "<zone id='4' type-v2='layout-flow' hidden-by-user='true' x='50000' y='0' w='50000' h='50000'>"
+        "<zone id='5' name='inside' x='50000' y='0' w='50000' h='50000' /></zone>"
+        "<zone id='6' name='weekday' type-v2='color' x='90000' y='0' w='10000' h='10000' />"  # its legend
         "</zone></zones></dashboard></dashboards></workbook>",
         encoding="utf-8",
     )
@@ -158,6 +158,183 @@ def test_zones_the_author_hid_are_kept_hidden(tmp_path):
     page = next(p for p in map_visuals(workbook, model, MigrationReport()) if p.display_name == "D")
     hidden = {v.source_sheet: build_visual_json(v).get("isHidden", False) for v in page.visuals}
     assert hidden == {"trend": False, "weekday": True, "inside": True}
+
+
+def test_a_title_the_dashboard_hides_is_not_drawn(tmp_path):
+    # sales_pipeline: the Partner/Competitor/Category strips hide their titles; drawn, the title left
+    # the 100% bars too little room and Power BI showed an icon in their place.
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><dashboards><dashboard name='D'><zones>"
+        "<zone id='1' type-v2='layout-basic' x='0' y='0' w='100' h='100'>"
+        "<zone id='2' name='titled' x='0' y='0' w='50' h='50' />"
+        "<zone id='3' name='untitled' show-title='false' x='50' y='0' w='50' h='50' />"
+        "</zone></zones></dashboard></dashboards></workbook>",
+        encoding="utf-8",
+    )
+    from t2pbi.emit.pbir_writer import build_visual_json
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBITable
+    from t2pbi.ir.tableau_ir import TableauWorksheet
+    from t2pbi.mapping.report import MigrationReport
+    from t2pbi.mapping.visual_mapper import map_visuals
+
+    workbook = parse_workbook(load_workbook(twb))
+    assert [(z.worksheet, z.show_title) for z in workbook.dashboards[0].zones] == [("titled", True), ("untitled", False)]
+    sheets = [TableauWorksheet(name=n, mark_class="Bar", rows=[_parse_field_ref("[ds].[none:Region:nk]")])
+              for n in ("titled", "untitled")]
+    model = PBIModel(name="M", tables=[PBITable(name="T", columns=[
+        PBIColumn(name="Region", data_type=PBIDataType.STRING, source_column="Region")])])
+    pages = map_visuals(workbook.model_copy(update={"worksheets": sheets}), model, MigrationReport())
+    page = next(p for p in pages if p.display_name == "D")
+    titles = {v.source_sheet: build_visual_json(v)["visual"]["visualContainerObjects"]["title"][0]["properties"]
+              for v in page.visuals}
+    # The text stays, so the visual still names its sheet; Power BI draws no title (not its own either).
+    assert titles["titled"]["show"]["expr"]["Literal"]["Value"] == "true"
+    assert titles["untitled"]["show"]["expr"]["Literal"]["Value"] == "false"
+    assert titles["untitled"]["text"]["expr"]["Literal"]["Value"] == "'untitled'"
+
+
+def test_a_dashboard_shows_only_the_legends_it_has_a_zone_for(tmp_path):
+    # superstore_business Sales By Product: coloured by a set, no legend on the dashboard; ours
+    # showed a "False" legend. call_center keeps the legends its dashboards place.
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><dashboards><dashboard name='D'><zones>"
+        "<zone id='1' type-v2='layout-basic' x='0' y='0' w='100' h='100'>"
+        "<zone id='2' name='keyed' x='0' y='0' w='50' h='50' />"
+        "<zone id='3' name='keyed' type-v2='color' x='0' y='50' w='50' h='10' />"
+        "<zone id='4' name='bare' x='50' y='0' w='50' h='50' />"
+        "</zone></zones></dashboard></dashboards></workbook>",
+        encoding="utf-8",
+    )
+    from t2pbi.emit.pbir_writer import build_visual_json
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBITable
+    from t2pbi.ir.tableau_ir import TableauEncoding, TableauWorksheet
+    from t2pbi.mapping.report import MigrationReport
+    from t2pbi.mapping.visual_mapper import map_visuals
+
+    workbook = parse_workbook(load_workbook(twb))
+    assert workbook.dashboards[0].legend_sheets == ["keyed"]
+    colour = TableauEncoding(kind="color", field=_parse_field_ref("[ds].[none:Segment:nk]"))
+    sheets = [TableauWorksheet(name=n, mark_class="Bar", rows=[_parse_field_ref("[ds].[none:Region:nk]")],
+                               cols=[_parse_field_ref("[ds].[sum:Sales:qk]")], encodings=[colour])
+              for n in ("keyed", "bare")]
+    model = PBIModel(name="M", tables=[PBITable(name="T", columns=[
+        PBIColumn(name="Region", data_type=PBIDataType.STRING, source_column="Region"),
+        PBIColumn(name="Segment", data_type=PBIDataType.STRING, source_column="Segment"),
+        PBIColumn(name="Sales", data_type=PBIDataType.DOUBLE, source_column="Sales")])])
+    pages = map_visuals(workbook.model_copy(update={"worksheets": sheets}), model, MigrationReport())
+    page = next(p for p in pages if p.display_name == "D")
+    legends = {v.source_sheet: build_visual_json(v)["visual"].get("objects", {}).get("legend") for v in page.visuals}
+    assert "Series" in page.visuals[0].wells
+    assert legends == {"keyed": None, "bare": [{"properties": {"show": {"expr": {"Literal": {"Value": "false"}}}}}]}
+
+    # spend_analytics: Value and Reference bars side by side draw a legend naming the two measures.
+    from t2pbi.ir.powerbi_ir import FieldKind, PBIFieldRef, PBIVisual
+
+    def bars(*measures: str) -> PBIVisual:
+        return PBIVisual(name="v", visual_type="clusteredBarChart", show_legend=False, wells={
+            "Category": [PBIFieldRef(entity="T", property="Region")],
+            "Y": [PBIFieldRef(entity="T", property=m, kind=FieldKind.MEASURE) for m in measures]})
+
+    assert "legend" in build_visual_json(bars("Value", "Reference"))["visual"]["objects"]
+    assert "objects" not in build_visual_json(bars("Value"))["visual"]
+
+
+def test_a_dashboards_text_objects_become_textboxes(tmp_path):
+    # hospitality: headings ("HOSPITALITY DASHBOARD"), chart titles ("% RATE TYPE") and white
+    # column labels on a black band are dashboard text objects; none was migrated.
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><dashboards><dashboard name='D'>"
+        "<size maxheight='850' maxwidth='1400' minheight='850' minwidth='1400' sizing-mode='fixed' /><zones>"
+        "<zone id='1' type-v2='layout-basic' x='0' y='0' w='100000' h='100000'>"
+        "<zone id='2' type-v2='text' x='0' y='0' w='50000' h='10000'><formatted-text>"
+        "<run fontcolor='#000000' fontname='Tableau Bold' fontsize='20'>HOSPITALITY</run>"
+        "<run>Æ\n</run><run fontalignment='2' italic='true' fontname='Trebuchet MS'>Jan - Oct</run>"
+        "</formatted-text></zone>"
+        "<zone id='3' type-v2='layout-flow' x='0' y='50000' w='100000' h='10000'>"
+        "<zone id='4' type-v2='text' x='0' y='50000' w='20000' h='10000'><formatted-text>"
+        "<run fontalignment='1' fontcolor='#ffffff' fontsize='10'>ID RESERVATION</run></formatted-text>"
+        "<zone-style><format attr='background-color' value='#00000000' /></zone-style></zone>"
+        "<zone-style><format attr='background-color' value='#000000' /></zone-style></zone>"
+        "<zone id='5' type-v2='text' x='0' y='90000' w='10000' h='10000'><formatted-text><run>Æ\n</run>"
+        "</formatted-text></zone>"
+        "</zone></zones></dashboard></dashboards></workbook>",
+        encoding="utf-8",
+    )
+    from t2pbi.emit.pbir_writer import build_visual_json
+    from t2pbi.ir.powerbi_ir import PBIModel
+    from t2pbi.mapping.report import MigrationReport
+    from t2pbi.mapping.visual_mapper import map_visuals
+
+    workbook = parse_workbook(load_workbook(twb))
+    dash = workbook.dashboards[0]
+    assert (dash.width, dash.height) == (1400, 850)
+    texts = [z for z in dash.zones if z.kind == "text"]
+    assert len(texts) == 2  # the zone holding only a line break has no text
+    heading, label = texts
+    assert [[r.text for r in line] for line in heading.paragraphs] == [["HOSPITALITY"], ["Jan - Oct"]]
+    assert heading.paragraphs[0][0].bold and heading.paragraphs[0][0].font is None  # Tableau's own font
+    assert heading.background is None
+    assert label.background == "#000000"  # transparent itself: the black band behind it shows
+
+    page = next(p for p in map_visuals(workbook, PBIModel(name="M"), MigrationReport()) if p.display_name == "D")
+    boxes = [build_visual_json(v)["visual"] for v in page.visuals]
+    assert [b["visualType"] for b in boxes] == ["textbox", "textbox"]
+    assert all("query" not in b for b in boxes)
+    paragraphs = boxes[0]["objects"]["general"][0]["properties"]["paragraphs"]
+    scale = min(1920 / 1400, 1080 / 850)
+    assert paragraphs == [
+        {"textRuns": [{"value": "HOSPITALITY", "textStyle": {
+            "fontSize": f"{round(20 * scale, 1):g}pt", "fontWeight": "bold", "color": "#000000"}}]},
+        {"textRuns": [{"value": "Jan - Oct", "textStyle": {"fontFamily": "Trebuchet MS", "fontStyle": "italic"}}],
+         "horizontalTextAlignment": "right"},
+    ]
+    background = boxes[1]["visualContainerObjects"]["background"][0]["properties"]
+    assert background["color"]["solid"]["color"]["expr"]["Literal"]["Value"] == "'#000000'"
+    assert boxes[1]["objects"]["general"][0]["properties"]["paragraphs"][0]["horizontalTextAlignment"] == "center"
+
+
+def test_a_zone_collapsed_by_a_sheet_swap_is_a_hidden_visual(tmp_path):
+    # hr_attrition: the monthly trend fills the container; the weekly one, swapped out, is 1px wide.
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><dashboards><dashboard name='D'>"
+        "<size maxheight='950' maxwidth='1450' sizing-mode='fixed' /><zones>"
+        "<zone id='1' type-v2='layout-flow' x='0' y='0' w='100000' h='100000'>"
+        "<zone id='2' name='monthly' x='0' y='0' w='99931' h='100000' />"
+        "<zone id='3' name='weekly' x='99931' y='0' w='69' h='100000' />"
+        "</zone></zones></dashboard></dashboards></workbook>",
+        encoding="utf-8",
+    )
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBITable
+    from t2pbi.ir.tableau_ir import TableauWorksheet
+    from t2pbi.mapping.report import MigrationReport
+    from t2pbi.mapping.visual_mapper import map_visuals
+
+    workbook = parse_workbook(load_workbook(twb))
+    sheets = [TableauWorksheet(name=n, mark_class="Bar", rows=[_parse_field_ref("[ds].[none:Region:nk]")])
+              for n in ("monthly", "weekly")]
+    model = PBIModel(name="M", tables=[PBITable(name="T", columns=[
+        PBIColumn(name="Region", data_type=PBIDataType.STRING, source_column="Region")])])
+    pages = map_visuals(workbook.model_copy(update={"worksheets": sheets}), model, MigrationReport())
+    page = next(p for p in pages if p.display_name == "D")
+    assert {v.source_sheet: v.hidden for v in page.visuals} == {"monthly": False, "weekly": True}
+
+
+def test_no_visual_draws_power_bis_automatic_subtitle():
+    # call_center: the base theme shows a subtitle, and with none of its own Power BI wrote
+    # "Call Center.csv (Count) by Channel" under every chart; Tableau has no subtitle.
+    from t2pbi.emit.pbir_writer import build_visual_json
+    from t2pbi.ir.powerbi_ir import PBIFieldRef, PBIParagraph, PBITextRun, PBIVisual
+
+    chart = PBIVisual(name="c", visual_type="clusteredBarChart", title="Calls by Channel",
+                      wells={"Category": [PBIFieldRef(entity="T", property="Channel")]})
+    text = PBIVisual(name="t", visual_type="textbox", paragraphs=[PBIParagraph(runs=[PBITextRun(value="Overview")])])
+    subtitle = build_visual_json(chart)["visual"]["visualContainerObjects"]["subTitle"]
+    assert subtitle == [{"properties": {"show": {"expr": {"Literal": {"Value": "false"}}}}}]
+    assert "subTitle" not in build_visual_json(text)["visual"]["visualContainerObjects"]
 
 
 def test_calculations_of_two_datasources_get_distinct_names(tmp_path):

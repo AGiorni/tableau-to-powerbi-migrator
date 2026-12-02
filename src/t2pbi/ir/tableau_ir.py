@@ -311,16 +311,43 @@ class TableauWorksheet(BaseModel):
     )
 
 
-class TableauDashboardZone(BaseModel):
-    """One placed item on a dashboard: an embedded worksheet or a filter (slicer) card."""
+class TableauTextRun(BaseModel):
+    """A run of a dashboard text object: text in one style (``<formatted-text><run ...>``)."""
 
-    kind: str = Field(description="'worksheet' or 'filter'.")
+    text: str
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
+    color: str | None = Field(default=None, description="'#rrggbb'.")
+    size: float | None = Field(default=None, description="Font size in points.")
+    font: str | None = None
+    align: str | None = Field(default=None, description="'left', 'center' or 'right'.")
+
+
+class TableauDashboardZone(BaseModel):
+    """One placed item on a dashboard: an embedded worksheet, a filter (slicer) card or a text
+    object."""
+
+    kind: str = Field(description="'worksheet', 'filter' or 'text'.")
     worksheet: str | None = Field(default=None, description="Embedded/target worksheet name.")
     field: TableauFieldRef | None = Field(default=None, description="Filtered field (filter zones).")
     hidden: bool = Field(
         default=False,
         description="Hidden by the author (itself or a container holding it): not shown when the "
         "dashboard opens, though a show/hide button can bring it back.",
+    )
+    show_title: bool = Field(
+        default=True,
+        description="Whether the zone shows its sheet's title (show-title='false' hides it, as most "
+        "dashboard zones do: the dashboard names what each sheet shows).",
+    )
+    paragraphs: list[list[TableauTextRun]] = Field(
+        default_factory=list, description="A text zone's text: its lines, each a list of styled runs."
+    )
+    background: str | None = Field(
+        default=None,
+        description="A text zone's background colour ('#rrggbb'): its own, or that of the container it "
+        "sits in (white text on a dark band).",
     )
     # Position/size in Tableau's 100000 x 100000 dashboard grid.
     x: int = 0
@@ -335,6 +362,13 @@ class TableauDashboard(BaseModel):
     name: str
     worksheet_names: list[str] = Field(default_factory=list)
     zones: list[TableauDashboardZone] = Field(default_factory=list)
+    legend_sheets: list[str] = Field(
+        default_factory=list,
+        description="The sheets whose colour legend the dashboard shows (a zone of type 'color'); "
+        "a sheet without one shows no legend there.",
+    )
+    width: int | None = Field(default=None, description="Width in pixels of a fixed-size dashboard.")
+    height: int | None = Field(default=None, description="Height in pixels of a fixed-size dashboard.")
 
 
 class TableauWorkbook(BaseModel):

@@ -156,12 +156,41 @@ class PBIFilter(BaseModel):
     order_by: PBIFieldRef | None = None
 
 
+class PBITextRun(BaseModel):
+    """Text in one style, in a textbox paragraph."""
+
+    value: str
+    bold: bool = False
+    italic: bool = False
+    underline: bool = False
+    color: str | None = None
+    size: float | None = Field(default=None, description="Font size in points.")
+    font: str | None = None
+
+
+class PBIParagraph(BaseModel):
+    """A line of a textbox."""
+
+    runs: list[PBITextRun] = Field(default_factory=list)
+    align: str | None = Field(default=None, description="'left', 'center' or 'right'.")
+
+
 class PBIVisual(BaseModel):
     """A single report visual."""
 
     name: str = Field(description="20-char identifier used as the visual folder/name.")
     visual_type: str = Field(description="e.g. 'clusteredColumnChart', 'tableEx', 'lineChart'.")
     title: str | None = Field(default=None, description="Visual title shown above the chart.")
+    show_title: bool = Field(
+        default=True,
+        description="False: no title is drawn (a Tableau dashboard zone that hides its sheet's title); the "
+        "title text is kept, so the visual still says which sheet it shows.",
+    )
+    show_legend: bool = Field(
+        default=True,
+        description="False: a chart with a series draws no legend (a Tableau dashboard that doesn't show "
+        "the sheet's colour legend).",
+    )
     x: float = 0
     y: float = 0
     z: int = 0
@@ -183,6 +212,8 @@ class PBIVisual(BaseModel):
     source_sheet: str | None = Field(
         default=None, description="The Tableau worksheet this visual was made from (written as a PBIR annotation)."
     )
+    paragraphs: list[PBIParagraph] = Field(default_factory=list, description="A textbox's text.")
+    background: str | None = Field(default=None, description="A background colour drawn behind the visual.")
 
 
 def new_object_name() -> str:

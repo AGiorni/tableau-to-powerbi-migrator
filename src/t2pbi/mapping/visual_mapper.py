@@ -26,7 +26,9 @@ from t2pbi.ir.powerbi_ir import (
     PBIFieldRef,
     PBIFilter,
     PBIModel,
+    PBIParagraph,
     PBIReportPage,
+    PBITextRun,
     PBIVisual,
     new_object_name,
 )
@@ -36,6 +38,7 @@ from t2pbi.ir.tableau_ir import (
     TableauFieldRef,
     TableauFilter,
     TableauRole,
+    TableauTextRun,
     TableauWorkbook,
     TableauWorksheet,
     counted_table,
@@ -63,6 +66,9 @@ _AGG_FUNCTION = {"sum": 0, "avg": 1, "cntd": 2, "min": 3, "max": 4, "cnt": 5, "c
 _VERTICAL_TYPE = {"Bar": "clusteredColumnChart", "Line": "lineChart", "Area": "stackedAreaChart"}
 _HORIZONTAL_TYPE = {"Bar": "clusteredBarChart", "Line": "lineChart", "Area": "stackedAreaChart"}
 _STACKED_TYPE = {"clusteredColumnChart": "columnChart", "clusteredBarChart": "barChart"}
+
+# Charts whose legend is what names their parts (no axis labels them).
+_SLICED_TYPES = {"pieChart", "donutChart"}
 
 # Visual types whose "Category" is a location, not an ordered axis: no default sort.
 _UNORDERED_TYPES = {"azureMap", "map", "filledMap"}
@@ -383,9 +389,18 @@ def _map_dashboards(
     for dash in workbook.dashboards:
         visuals: list[PBIVisual] = []
         seen_fields: set[tuple[str, str]] = set()
+        # Text is scaled as the layout is: a fixed-size dashboard is stretched onto the canvas.
+        font_scale = min(_CANVAS_W / dash.width, _CANVAS_H / dash.height) if dash.width and dash.height else 1.0
         for zone in dash.zones:
             box = _zone_box(zone)
-            if zone.kind == "worksheet":
+            if zone.kind == "text":
+                # The dashboard's headings and labels (the sheets' own titles are mostly hidden).
+                visuals.append(PBIVisual(
+                    name=new_object_name(), visual_type="textbox", hidden=zone.hidden,
+                    paragraphs=[_paragraph(line, font_scale) for line in zone.paragraphs],
+                    background=zone.background, **box,
+                ))
+            elif zone.kind == "worksheet":
                 source = by_worksheet.get(zone.worksheet or "")
                 if source is None:
                     report.add(
@@ -395,7 +410,13 @@ def _map_dashboards(
                         f"Worksheet '{zone.worksheet}' has no migrated visual; omitted from dashboard.",
                     )
                     continue
-                visuals.append(source.model_copy(update={"name": new_object_name(), "hidden": zone.hidden, **box}))
+                # Tableau shows a sheet's colour legend on a dashboard only as a zone of its own;
+                # a pie's legend names its slices, so it stays.
+                legend = zone.worksheet in dash.legend_sheets or source.visual_type in _SLICED_TYPES
+                visuals.append(source.model_copy(update={
+                    "name": new_object_name(), "hidden": zone.hidden or _collapsed(box),
+                    "show_title": zone.show_title, "show_legend": legend, **box,
+                }))
             elif zone.kind == "filter" and zone.field is not None:
                 field = _resolve_field(zone.field, column_table, measure_table, display_names)
                 if field is None or (field.entity, field.property) in seen_fields:
@@ -421,6 +442,27 @@ def _map_dashboards(
         if visuals:
             pages.append(PBIReportPage(name=new_object_name(), display_name=dash.name, visuals=visuals))
     return pages
+
+
+def _paragraph(line: list[TableauTextRun], font_scale: float) -> PBIParagraph:
+    runs = [
+        PBITextRun(
+            value=run.text, bold=run.bold, italic=run.italic, underline=run.underline, color=run.color,
+            size=round(run.size * font_scale, 1) if run.size else None, font=run.font,
+        )
+        for run in line
+    ]
+    return PBIParagraph(runs=runs, align=next((run.align for run in line if run.align), None))
+
+
+def _collapsed(box: dict[str, float]) -> bool:
+    """A zone squeezed to a pixel or none (on the canvas, under 2px across or down): Tableau's sheet
+    swap collapses the sheets not shown that way (hr_attrition's monthly/quarterly/yearly trends,
+    spend_analytics' trends: 20 zones in the corpus, the next smallest 3x5px). It shows nothing, so
+    it's a hidden visual; drawn, Desktop moves a 0-wide visual onto the page's top left, over what
+    is there."""
+
+    return min(box["width"], box["height"]) < 2
 
 
 def _zone_box(zone: TableauDashboardZone) -> dict[str, float]:

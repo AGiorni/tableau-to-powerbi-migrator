@@ -54,8 +54,9 @@ def build_visual_json(visual: PBIVisual) -> dict:
                                for i, f in enumerate(fields)]}
         for well, fields in visual.wells.items()
     }
-    query: dict = {"queryState": query_state}
-    if visual.sort_field is not None:
+    # A textbox queries nothing: Desktop writes it without a query.
+    query: dict | None = None if visual.visual_type == "textbox" else {"queryState": query_state}
+    if visual.sort_field is not None and query is not None:
         query["sortDefinition"] = {
             "sort": [
                 {
@@ -157,15 +158,28 @@ def _from(aliases: dict[str, str]) -> list[dict]:
     return [{"Name": alias, "Entity": entity, "Type": 0} for entity, alias in aliases.items()]
 
 
-def _visual_body(visual: PBIVisual, query: dict) -> dict:
+def _visual_body(visual: PBIVisual, query: dict | None) -> dict:
     body: dict = {
         "visualType": visual.visual_type,
-        "query": query,
+        **({"query": query} if query is not None else {}),
         "drillFilterOtherVisuals": True,
     }
     container: dict = {}
-    if visual.title:
-        container["title"] = title_object(visual.title)
+    if visual.paragraphs:
+        # No padding, as the base theme has for textboxes: a heading fills its zone as in Tableau.
+        container["padding"] = [{"properties": {side: literal("0D") for side in ("top", "bottom", "left", "right")}}]
+    if visual.background:
+        container["background"] = [{"properties": {
+            "show": literal("true"),
+            "color": {"solid": {"color": string_literal(visual.background)}},
+        }}]
+    if visual.title or not visual.show_title:
+        # A chart with no title object gets Power BI's own ("Sales by Region"): hiding needs show false.
+        container["title"] = title_object(visual.title, show=visual.show_title)
+    if visual.visual_type != "textbox":
+        # Tableau has no subtitle. The base theme shows one on every visual, and with no text of
+        # its own Power BI writes "<measure> by <category>" under the title (call_center).
+        container["subTitle"] = [{"properties": {"show": literal("false")}}]
     if visual.tooltip_page:
         # Hovering this visual shows that report page as its tooltip.
         container["visualTooltip"] = [{"properties": {
@@ -175,11 +189,56 @@ def _visual_body(visual: PBIVisual, query: dict) -> dict:
         }}]
     if container:
         body["visualContainerObjects"] = container
-    if visual.data_bars:
-        bars = data_bars_object(visual)
-        if bars:
-            body["objects"] = {"columnFormatting": bars}
+    objects: dict = {}
+    if visual.data_bars and (bars := data_bars_object(visual)):
+        objects["columnFormatting"] = bars
+    if not visual.show_legend and (_LEGEND_ROLES & set(visual.wells) or _measures_on_axes(visual) > 1):
+        objects["legend"] = [{"properties": {"show": literal("false")}}]
+    if visual.paragraphs:
+        objects["general"] = [{"properties": {"paragraphs": textbox_paragraphs(visual)}}]
+    if objects:
+        body["objects"] = objects
     return body
+
+
+# The roles a chart draws a legend for.
+_LEGEND_ROLES = {"Series", "Legend"}
+
+
+def _measures_on_axes(visual: PBIVisual) -> int:
+    """How many fields a chart plots on its value axes: with two or more, Power BI names them in a
+    legend (spend_analytics: Value and Reference bars side by side)."""
+
+    return len(visual.wells.get("Y", [])) + len(visual.wells.get("Y2", []))
+
+
+def textbox_paragraphs(visual: PBIVisual) -> list[dict]:
+    """A textbox's ``general.paragraphs``, as Desktop writes them: plain JSON (not literals), each
+    paragraph a list of text runs with their style. A blank line is a run with no text."""
+
+    paragraphs = []
+    for paragraph in visual.paragraphs:
+        runs = []
+        for run in paragraph.runs:
+            style: dict = {}
+            if run.font:
+                style["fontFamily"] = run.font
+            if run.size:
+                style["fontSize"] = f"{run.size:g}pt"
+            if run.bold:
+                style["fontWeight"] = "bold"
+            if run.italic:
+                style["fontStyle"] = "italic"
+            if run.underline:
+                style["textDecoration"] = "underline"
+            if run.color:
+                style["color"] = run.color
+            runs.append({"value": run.value, **({"textStyle": style} if style else {})})
+        entry: dict = {"textRuns": runs or [{"value": ""}]}
+        if paragraph.align and paragraph.align != "left":
+            entry["horizontalTextAlignment"] = paragraph.align
+        paragraphs.append(entry)
+    return paragraphs
 
 
 # Data bar colours: the default theme's first data colour (what the report's charts use) and its
@@ -204,10 +263,14 @@ def data_bars_object(visual: PBIVisual) -> list[dict]:
     return entries
 
 
-def title_object(title: str) -> list[dict]:
-    """The ``title`` visual container object showing ``title``."""
+def title_object(title: str | None, show: bool = True) -> list[dict]:
+    """The ``title`` visual container object showing ``title``, or with ``show=False`` keeping its
+    text but drawing none."""
 
-    return [{"properties": {"show": literal("true"), "text": string_literal(title)}}]
+    properties = {"show": literal("true" if show else "false")}
+    if title:
+        properties["text"] = string_literal(title)
+    return [{"properties": properties}]
 
 
 def string_literal(text: str) -> dict:

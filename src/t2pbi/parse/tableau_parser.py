@@ -34,6 +34,7 @@ from t2pbi.ir.tableau_ir import (
     TableauRole,
     TableauSet,
     TableauSort,
+    TableauTextRun,
     TableauWorkbook,
     TableauWorksheet,
     TableCalcAddressing,
@@ -967,6 +968,7 @@ _FORECAST = re.compile(r"^f[A-Z][A-Za-z]*$")
 
 def _parse_dashboard(db_el: etree._Element) -> TableauDashboard:
     zones: list[TableauDashboardZone] = []
+    legends: list[str] = []
     # Only the primary layout (skip device/phone layouts under ./devicelayouts).
     primary = db_el.find("./zones")
     if primary is not None:
@@ -985,6 +987,8 @@ def _parse_dashboard(db_el: etree._Element) -> TableauDashboard:
                 "w": int(z.get("w") or 0),
                 "h": int(z.get("h") or 0),
             }
+            if type_v2 == "color" and name and not hidden and name not in legends:
+                legends.append(name)
             if type_v2 == "filter":
                 zones.append(
                     TableauDashboardZone(
@@ -993,16 +997,76 @@ def _parse_dashboard(db_el: etree._Element) -> TableauDashboard:
                     )
                 )
             elif name and type_v2 is None:  # worksheet zones carry a name and no type-v2
-                zones.append(TableauDashboardZone(kind="worksheet", worksheet=name, hidden=hidden, **geom))
+                zones.append(TableauDashboardZone(
+                    kind="worksheet", worksheet=name, hidden=hidden, show_title=z.get("show-title") != "false",
+                    **geom,
+                ))
+            elif type_v2 == "text" and (paragraphs := _parse_text(z)):
+                zones.append(TableauDashboardZone(
+                    kind="text", paragraphs=paragraphs, background=_zone_background(z), hidden=hidden, **geom,
+                ))
 
     worksheet_names = list(
         dict.fromkeys(z.worksheet for z in zones if z.kind == "worksheet" and z.worksheet)
     )
+    size = db_el.find("./size")
     return TableauDashboard(
         name=db_el.get("name") or "",
         worksheet_names=worksheet_names,
         zones=zones,
+        legend_sheets=legends,
+        width=_int_or_none(size.get("maxwidth")) if size is not None else None,
+        height=_int_or_none(size.get("maxheight")) if size is not None else None,
     )
+
+
+# Tableau's fontalignment on a text run.
+_TEXT_ALIGN = {"0": "left", "1": "center", "2": "right"}
+
+
+def _parse_text(zone_el: etree._Element) -> list[list[TableauTextRun]]:
+    """A text zone's lines of styled runs; [] when it holds no text.
+
+    Tableau writes a line break as its own run, ``Æ`` and a newline (``<run>Æ&#10;</run>``). Its
+    own fonts (Tableau Bold, Tableau Book, ...) exist only in Tableau: only their weight is kept."""
+
+    lines: list[list[TableauTextRun]] = [[]]
+    for run in zone_el.iterfind("./formatted-text/run"):
+        font = run.get("fontname")
+        size = run.get("fontsize")
+        style = {
+            "bold": run.get("bold") == "true" or font in ("Tableau Bold", "Tableau Semibold"),
+            "italic": run.get("italic") == "true",
+            "underline": run.get("underline") == "true",
+            "color": run.get("fontcolor"),
+            "size": float(size) if size and size.replace(".", "", 1).isdigit() else None,
+            "font": None if font is None or font.startswith("Tableau") else font,
+            "align": _TEXT_ALIGN.get(run.get("fontalignment") or ""),
+        }
+        for i, piece in enumerate((run.text or "").replace("Æ", "").split("\n")):
+            if i:
+                lines.append([])
+            if piece:
+                lines[-1].append(TableauTextRun(text=piece, **style))
+    while lines and not lines[-1]:
+        lines.pop()
+    return lines if any(r.text.strip() for line in lines for r in line) else []
+
+
+def _zone_background(zone_el: etree._Element) -> str | None:
+    """A zone's background colour, or that of the nearest container holding it that has one. A
+    fully transparent colour (``#rrggbb00``) shows the container behind it."""
+
+    for el in [zone_el, *zone_el.iterancestors("zone")]:
+        fmt = el.find("./zone-style/format[@attr='background-color']")
+        value = fmt.get("value") if fmt is not None else None
+        if value and re.fullmatch(r"#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?", value) and value[7:] != "00":
+            return value[:7]
+    return None
+
+
+def _int_or_none(value: str | None) -> int | None:
+    return int(value) if value and value.isdigit() else None
 
 
 def _map_datatype(value: str | None) -> TableauDataType:
