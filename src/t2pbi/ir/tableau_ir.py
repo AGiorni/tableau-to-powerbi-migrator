@@ -92,6 +92,9 @@ class TableauColumn(BaseModel):
         default=None, description="Default aggregation, e.g. 'Sum', 'Count', 'Year'."
     )
     hidden: bool = False
+    default_format: str | None = Field(
+        default=None, description="Tableau's number format for the field, e.g. 'c\"$\"#,##0;(\"$\"#,##0)'."
+    )
     # A group (Tableau's "categorical-bin"): members of ``group_of`` gathered under labels.
     group_of: str | None = Field(default=None, description="Internal name of the grouped column.")
     bins: list[TableauBin] = Field(default_factory=list)
@@ -110,6 +113,7 @@ class TableauCalculatedField(BaseModel):
     datatype: TableauDataType = TableauDataType.UNKNOWN
     role: TableauRole = TableauRole.MEASURE
     aggregation: str | None = None
+    default_format: str | None = Field(default=None, description="Tableau's number format for the field.")
     is_lod: bool = Field(
         default=False, description="True if the formula contains an LOD expression ({FIXED/INCLUDE/EXCLUDE})."
     )

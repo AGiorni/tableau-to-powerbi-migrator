@@ -17,7 +17,7 @@ from t2pbi.ir.powerbi_ir import (
 )
 
 _TAB = "\t"
-_QUOTE_TRIGGERS = set(" .=:'")
+_QUOTE_TRIGGERS = set(" .=:'\"")
 
 
 def render_semantic_model(model: PBIModel) -> dict[str, str]:
@@ -122,7 +122,10 @@ def _render_measure(measure: PBIMeasure) -> list[str]:
             lines.append(f"{_TAB}/// {desc_line}")
     lines.extend(_render_expression_property(f"measure {_name(measure.name)}", measure.expression, 1))
     if measure.format_string:
-        lines.append(f"{_TAB}{_TAB}formatString: {measure.format_string}")
+        # Quoted only when it must be: a literal in quotes ("$"#,##0), or spaces at an end.
+        fmt = measure.format_string
+        quoted = '"' in fmt or fmt != fmt.strip()
+        lines.append(f"{_TAB}{_TAB}formatString: {_quote_value(fmt) if quoted else fmt}")
     if measure.display_folder:
         lines.append(f"{_TAB}{_TAB}displayFolder: {measure.display_folder}")
     if measure.is_hidden:

@@ -602,6 +602,7 @@ def _parse_column(col_el: etree._Element) -> TableauColumn:
         role=_map_role(col_el.get("role")),
         aggregation=col_el.get("aggregation") or col_el.get("default-aggregation"),
         hidden=col_el.get("hidden") == "true",
+        default_format=col_el.get("default-format"),
     )
 
 
@@ -616,6 +617,7 @@ def _parse_calculated_field(
         datatype=_map_datatype(col_el.get("datatype")),
         role=_map_role(col_el.get("role")),
         aggregation=col_el.get("aggregation") or col_el.get("default-aggregation"),
+        default_format=col_el.get("default-format"),
         is_lod=bool(_LOD_PATTERN.search(formula)),
     )
 

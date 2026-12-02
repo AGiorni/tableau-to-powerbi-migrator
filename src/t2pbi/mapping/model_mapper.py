@@ -40,6 +40,7 @@ from t2pbi.ir.tableau_ir import (
     strip_brackets,
 )
 from t2pbi.mapping import date_levels
+from t2pbi.mapping.number_formats import power_bi_format
 from t2pbi.mapping.powerquery import build_m_source, csv_file_source
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 
@@ -573,6 +574,7 @@ def _map_row_level_calculations(
         table.columns.append(PBIColumn(
             name=calc.display_name, data_type=data_type, source_column="", summarize_by=summarize,
             expression=UNTRANSLATED_DAX, description=f"TODO: translate from Tableau calc: {calc.formula}",
+            format_string=_number_format(calc),
         ))
         pending[f"{table.name}::{calc.display_name}"] = calc
 
@@ -699,7 +701,16 @@ def _map_column(col: TableauColumn, origin: ColumnOrigin | None) -> PBIColumn:
         data_type=data_type,
         source_column=source_column,
         summarize_by=summarize,
+        format_string=_number_format(col),
     )
+
+
+def _number_format(field: TableauColumn | TableauCalculatedField) -> str | None:
+    """The field's Tableau number format as Power BI's (a sum of it is shown the same way)."""
+
+    if field.datatype not in (TableauDataType.INTEGER, TableauDataType.REAL):
+        return None
+    return power_bi_format(field.default_format)
 
 
 def _map_calculated_field(
@@ -710,6 +721,7 @@ def _map_calculated_field(
     measure = PBIMeasure(
         name=calc.display_name,
         expression=UNTRANSLATED_DAX,
+        format_string=_number_format(calc),
         description=f"TODO: translate from Tableau calc: {calc.formula}",
     )
     pending[f"{table_name}::{calc.display_name}"] = calc

@@ -139,6 +139,60 @@ def test_a_tableau_group_becomes_a_calculated_column(tmp_path):
     assert group.expression.startswith("SWITCH(TRUE(), 'Calls'[response_time] IN")
 
 
+@pytest.mark.parametrize(("tableau", "power_bi"), [
+    ('c"$"#,##0,K;("$"#,##0,K)', '"$"#,##0,"K";("$"#,##0,"K")'),  # thousands, the K quoted
+    ("n#,##0,,.0M;-#,##0,,.0M", '#,##0,,.0"M";-#,##0,,.0"M"'),  # millions
+    ("p0.0%", "0.0%"),
+    ("*+0.0%;-0.0%;=", '+0.0%;-0.0%;"="'),  # zero shown as "="
+    ("*▲0.0%; ▼0.0%;", '"▲"0.0%; "▼"0.0%;'),  # an empty zero section shows nothing, as in Tableau
+    ('n"🕑 "#,##0" s"', '"🕑 "#,##0" s"'),
+    ("n0.00E+00", "0.00E+00"),
+    ("*mmmm yyyy", None),  # a date format: no digits to place
+    (None, None),
+])
+def test_tableau_number_formats_become_power_bi_format_strings(tableau, power_bi):
+    from t2pbi.mapping.number_formats import power_bi_format
+
+    assert power_bi_format(tableau) == power_bi
+
+
+@pytest.mark.external("tmdl-validate")
+def test_a_fields_tableau_format_is_its_format_string(tmp_path):
+    # superstore_business, spend_analytics: "$3,820", "$1.2M" in Tableau, 3820.12 when migrated.
+    from t2pbi.ingest import load_workbook
+    from t2pbi.mapping.model_mapper import map_model
+    from t2pbi.mapping.report import MigrationReport
+    from t2pbi.parse import parse_workbook
+
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource caption='Orders' name='ds'>"
+        "<connection class='textscan' filename='o.csv'><relation name='Orders' table='[Orders]' type='table' />"
+        "</connection>"
+        "<column datatype='real' default-format='c&quot;$&quot;#,##0;(&quot;$&quot;#,##0)' name='[Sales]' "
+        "role='measure' type='quantitative' />"
+        "<column datatype='date' default-format='*mmmm yyyy' name='[Day]' role='dimension' type='ordinal' />"
+        "<column caption='Margin' datatype='real' default-format='p0.0%' name='[Calculation_1]' role='measure' "
+        "type='quantitative'><calculation class='tableau' formula='SUM([Sales]) / 2' /></column>"
+        "<metadata-records><metadata-record class='column'><remote-name>Sales</remote-name>"
+        "<local-name>[Sales]</local-name><parent-name>[Orders]</parent-name><local-type>real</local-type>"
+        "</metadata-record><metadata-record class='column'><remote-name>Day</remote-name>"
+        "<local-name>[Day]</local-name><parent-name>[Orders]</parent-name><local-type>date</local-type>"
+        "</metadata-record></metadata-records></datasource></datasources></workbook>",
+        encoding="utf-8",
+    )
+    model = map_model(parse_workbook(load_workbook(twb)), MigrationReport()).model
+    table = model.tables[0]
+    assert {c.name: c.format_string for c in table.columns} == {"Sales": '"$"#,##0;("$"#,##0)', "Day": None}
+    assert table.measures[0].format_string == "0.0%"
+
+    tmdl = render_semantic_model(model)["tables/Orders.tmdl"]
+    assert 'formatString: """$""#,##0;(""$""#,##0)"' in tmdl  # quoted, its quotes doubled
+    pbip = assemble_pbip(model, tmp_path / "out")
+    result = run_tmdl_validation(definition_dir(pbip))
+    assert result is not None and result.get("result") == "succeeded", result
+
+
 def test_table_file_names_are_valid_on_windows():
     used: set[str] = set()
     assert table_file_name("Sales Data Extract | Tableau Accelerators", used) == "Sales Data Extract _ Tableau Accelerators"
