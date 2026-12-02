@@ -33,6 +33,7 @@ from t2pbi.ir.powerbi_ir import (
 from t2pbi.ir.tableau_ir import (
     TableauDashboardZone,
     TableauFieldRef,
+    TableauFilter,
     TableauRole,
     TableauWorkbook,
     TableauWorksheet,
@@ -172,7 +173,7 @@ def map_visuals(
         sort_field, descending = _sort_of(ws, wells, decision, column_table, measure_table, display_names)
         visual = _to_visual(decision, wells, ws.title or ws.name, sort_field, descending)
         visual.source_sheet = ws.name
-        visual.filters = _map_filters(ws, column_table, measure_table, display_names, column_types, report)
+        visual.filters = _map_filters(ws, column_table, measure_table, display_names, column_types, report, formulas)
         by_worksheet[ws.name] = visual
         if _gets_own_page(ws, ws.name in tooltip_sheets, dashboards_of.get(ws.name, []), report):
             if ws.name in tooltip_sheets:
@@ -715,6 +716,7 @@ def _map_filters(
     display_names: dict[str, str],
     column_types: dict[tuple[str, str], PBIDataType],
     report: MigrationReport,
+    formulas: dict[str, str] | None = None,
 ) -> list[PBIFilter]:
     """The sheet's filters as visual-level filters: member lists typed as the model column is,
     and Top/Bottom N ranked by the measure Tableau ranks by. One that can't be expressed is
@@ -725,10 +727,14 @@ def _map_filters(
     for flt in ws.filters:
         field = _resolve_field(flt.field, column_table, measure_table, display_names)
         name = display_names.get(flt.field.field, flt.field.field)
+        ranked = _table_calc_top(ws, flt, formulas or {}, column_table, measure_table, display_names)
+        if ranked is not None:
+            out.append(ranked)
+            continue
         if field is None or field.kind is not FieldKind.COLUMN:
             skipped.append(f"{name} (not a column of the model)")
             continue
-        if flt.field.aggregation in date_levels.FILTER_LEVELS and flt.kind in ("include", "exclude"):
+        if flt.field.aggregation in date_levels.FILTER_LEVELS and flt.kind in ("include", "exclude", "between"):
             # MONTH(Date) = 7: Tableau lists the part's numbers; filter the number column.
             number = date_levels.level_column(name, date_levels.FILTER_LEVELS[flt.field.aggregation])
             field = PBIFieldRef(entity=column_table[number], property=number,
@@ -764,6 +770,57 @@ def _map_filters(
         report.add(IssueSeverity.WARNING, "visual", ws.name,
                    "Filters not migrated, so the visual shows more than the sheet: " + "; ".join(skipped) + ".")
     return out
+
+
+# A rank of the marks (RANK_UNIQUE(ZN([Spend]), 'desc')) or their position (INDEX()).
+_RANK_CALC = re.compile(r"^\s*RANK(?:_DENSE|_MODIFIED|_UNIQUE)?\s*\((.*?)(?:,\s*'(asc|desc)'\s*)?\)\s*$",
+                        re.IGNORECASE | re.DOTALL)
+_INDEX_CALC = re.compile(r"^\s*INDEX\s*\(\s*\)\s*$", re.IGNORECASE)
+_ZN = re.compile(r"^\s*ZN\s*\((.*)\)\s*$", re.IGNORECASE | re.DOTALL)
+
+
+def _table_calc_top(
+    ws: TableauWorksheet,
+    flt: TableauFilter,
+    formulas: dict[str, str],
+    column_table: dict[str, str],
+    measure_table: dict[str, str],
+    display_names: dict[str, str],
+) -> PBIFilter | None:
+    """A filter keeping ranks 1 to N of a table calculation, as the Top N it is.
+
+    Tableau's Top N idiom on a computed rank: a filter keeping 1..N of RANK(x) (spend_analytics:
+    top 8 vendors by spend) or of INDEX() over marks sorted by a measure (web_traffic: the first
+    15 sources by sessions). The rank runs along one column, so it is that column's Top N by x
+    (Bottom N for an ascending rank). Power BI ties at the Nth place in both."""
+
+    formula = formulas.get(flt.field.field) or ""
+    members = sorted(int(m) for m in flt.members if m is not None and re.fullmatch(r"\d+", m))
+    if flt.kind != "include" or not members or members != list(range(1, len(members) + 1)) \
+            or len(members) != len(flt.members):
+        return None
+
+    def resolve(ref: TableauFieldRef) -> PBIFieldRef | None:
+        return _resolve_field(ref, column_table, measure_table, display_names)
+
+    along = quick_calcs.addressed_columns(ws, flt.field.field, resolve)
+    if len(along) != 1:
+        return None
+    if (rank := _RANK_CALC.match(formula)) is not None:
+        argument = rank.group(1)
+        while (zn := _ZN.match(argument)) is not None:  # ZN(x) ranks as x: a null ranks last either way
+            argument = zn.group(1)
+        order_by = _ranking_field(argument, column_table, measure_table, display_names)
+        descending = (rank.group(2) or "desc").lower() == "desc"
+    elif _INDEX_CALC.match(formula):
+        sort = next((s for s in ws.sorts if s.by is not None and resolve(s.dimension) == along[0]), None)
+        order_by = resolve(sort.by) if sort is not None and sort.by is not None else None
+        descending = sort is not None and sort.direction == "desc"
+    else:
+        return None
+    if order_by is None or order_by.kind is FieldKind.COLUMN:
+        return None
+    return PBIFilter(field=along[0], kind="top" if descending else "bottom", count=len(members), order_by=order_by)
 
 
 _RANKING = re.compile(r"^\s*(SUM|AVG|MIN|MAX|COUNT|COUNTD|MEDIAN)\s*\(\s*\[([^\[\]]+)\]\s*\)\s*$", re.IGNORECASE)

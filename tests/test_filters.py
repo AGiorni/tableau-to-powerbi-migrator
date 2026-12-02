@@ -4,9 +4,12 @@ australian_skills' "Top 20 Demand vs Shortage" (Top 20 by SUM), member lists eve
 
 from __future__ import annotations
 
+import pytest
+
 from t2pbi.emit.pbir_writer import build_visual_json
 from t2pbi.ingest import load_workbook
 from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBITable
+from t2pbi.mapping.model_mapper import map_model
 from t2pbi.mapping.report import MigrationReport
 from t2pbi.mapping.visual_mapper import _filter_literal, map_visuals
 from t2pbi.parse import parse_workbook
@@ -94,6 +97,14 @@ def test_filters_become_visual_level_filters(tmp_path):
     assert not [i for i in report.issues if "Filters not migrated" in i.message]
 
 
+def test_a_null_member_is_kept(tmp_path):
+    # account_management, sales_summary: Tableau writes a null member as %null%.
+    nulls = _INCLUDE.replace("&quot;East&quot;", "%null%")
+    visual = map_visuals(_workbook(tmp_path, nulls), _model(), MigrationReport())[0].visuals[0]
+    (flt,) = visual.filters
+    assert flt.values == ["null", "'O''Hare'"]
+
+
 def test_a_filter_that_cannot_be_expressed_is_reported(tmp_path):
     bad = _EXCLUDE.replace("2019", "&quot;twenty&quot;")  # a text member of a whole-number column
     report = MigrationReport()
@@ -131,6 +142,63 @@ def test_a_date_range_becomes_an_advanced_filter(tmp_path):
     assert [(c["Comparison"]["ComparisonKind"], c["Comparison"]["Right"]["Literal"]["Value"])
             for c in (both["Left"], both["Right"])] == [(2, "datetime'2016-01-01T00:00:00'"),
                                                         (3, "datetime'2019-01-01T00:00:00'")]
+
+
+def _ranked(tmp_path, formula: str, members: range, sort: str = ""):
+    """spend_analytics' Top 8 idiom: a filter keeping ranks 1..N of a table calculation that runs
+    along Vendor."""
+
+    twb = tmp_path / "r.twb"
+    kept = "".join(f"<groupfilter function='member' level='[usr:Calculation_1:ok]' member='{n}' />" for n in members)
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook xmlns:user='http://www.tableausoftware.com/xml/user'>"
+        "<datasources><datasource caption='Spend' name='d'>"
+        "<column datatype='string' name='[Vendor]' role='dimension' type='nominal' />"
+        "<column datatype='real' name='[Amount]' role='measure' type='quantitative' />"
+        "<column caption='Rank' datatype='integer' name='[Calculation_1]' role='measure' type='ordinal'>"
+        f"<calculation class='tableau' formula=\"{formula}\" /></column>"
+        "</datasource></datasources><worksheets><worksheet name='S'><table><view>"
+        "<datasources><datasource name='d' /></datasources><datasource-dependencies datasource='d'>"
+        "<column-instance column='[Calculation_1]' derivation='User' name='[usr:Calculation_1:ok]' pivot='key' "
+        "type='ordinal'><table-calc ordering-field='[d].[Vendor]' ordering-type='Field' /></column-instance>"
+        "</datasource-dependencies>"
+        "<filter class='categorical' column='[d].[usr:Calculation_1:ok]'>"
+        f"<groupfilter function='union' user:ui-enumeration='inclusive'>{kept}</groupfilter></filter>"
+        f"{sort}</view><panes><pane><mark class='Bar' /></pane></panes>"
+        "<rows>[d].[none:Vendor:nk]</rows><cols>[d].[sum:Amount:qk]</cols></table></worksheet></worksheets></workbook>",
+        encoding="utf-8",
+    )
+    workbook = parse_workbook(load_workbook(twb))
+    model = map_model(workbook, MigrationReport()).model
+    report = MigrationReport()
+    return map_visuals(workbook, model, report)[0].visuals[0], report
+
+
+_SORT_DESC = ("<shelf-sorts><shelf-sort-v2 dimension-to-sort='[d].[none:Vendor:nk]' direction='DESC' "
+              "is-on-innermost-dimension='true' measure-to-sort-by='[d].[sum:Amount:qk]' shelf='rows' /></shelf-sorts>")
+@pytest.mark.parametrize(
+    ("formula", "sort", "kind"),
+    [
+        ("RANK_UNIQUE(ZN(SUM([Amount])),'desc')", "", "top"),  # spend_analytics: top 8 vendors by spend
+        ("RANK(SUM([Amount]), 'asc')", "", "bottom"),
+        ("INDEX()", _SORT_DESC, "top"),  # web_traffic: the first 15 sources, sorted by sessions
+    ],
+)
+def test_a_filter_on_ranks_one_to_n_is_a_top_n(tmp_path, formula, sort, kind):
+    visual, report = _ranked(tmp_path, formula, range(1, 4), sort)
+
+    (flt,) = visual.filters
+    assert (flt.kind, flt.field.property, flt.count) == (kind, "Vendor", 3)
+    assert (flt.order_by.property, flt.order_by.function) == ("Amount", 0)
+    assert not [i for i in report.issues if "Filters not migrated" in i.message]
+
+
+def test_ranks_that_are_not_one_to_n_are_not_a_top_n(tmp_path):
+    # Ranks 2..3 aren't a Top N, nor is a position over marks in no measure's order.
+    for formula, members, sort in [("RANK(SUM([Amount]))", range(2, 4), ""), ("INDEX()", range(1, 4), "")]:
+        visual, report = _ranked(tmp_path, formula, members, sort)
+        assert not visual.filters
+        assert any("Filters not migrated" in i.message for i in report.issues)
 
 
 def test_filter_literals_follow_the_column_type():
