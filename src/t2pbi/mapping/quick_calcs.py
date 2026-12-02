@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from t2pbi.ir.powerbi_ir import FieldKind, PBIFieldRef
+from t2pbi.ir.powerbi_ir import FieldKind, PBIFieldRef, PBIModel
 from t2pbi.ir.tableau_ir import TableauFieldRef, TableauWorksheet
 
 Resolver = Callable[[TableauFieldRef], "PBIFieldRef | None"]
@@ -77,6 +77,33 @@ def addressed_columns(ws: TableauWorksheet, column: str, resolve: Resolver, defa
     return _columns(refs, resolve)
 
 
+def sort_columns(model: PBIModel) -> dict[tuple[str, str], str]:
+    """(table, column) -> the column the model sorts it by (a month or weekday name by its number)."""
+
+    return {(t.name, c.name): c.sort_by_column for t in model.tables for c in t.columns if c.sort_by_column}
+
+
+def window_columns(
+    along: list[PBIFieldRef], sort_by: dict[tuple[str, str], str]
+) -> tuple[list[PBIFieldRef], list[PBIFieldRef]]:
+    """The columns of a window's relation along ``along``, and the columns it is ordered by.
+
+    A visual grouping by a column the model sorts by another (Weekday by Weekday Number) groups by
+    both: each mark's filter holds its sort number too. A relation of the name alone keeps that
+    filter, so every other mark computes blank (call_center: each weekday ranked 1st, all bars
+    highlighted). The relation holds both columns, and the order follows the sort column, the
+    order Tableau draws a date part in (alphabetical weekdays would run Friday, Monday, ...)."""
+
+    relation: list[PBIFieldRef] = []
+    order: list[PBIFieldRef] = []
+    for column in along:
+        key = sort_by.get((column.entity, column.property))
+        sorter = PBIFieldRef(entity=column.entity, property=key, kind=FieldKind.COLUMN) if key else None
+        relation += [column, sorter] if sorter is not None else [column]
+        order.append(sorter or column)
+    return relation, order
+
+
 def _columns(refs: list[TableauFieldRef], resolve: Resolver) -> list[PBIFieldRef]:
     """The model columns ``refs`` resolve to, each once, in shelf order."""
 
@@ -88,9 +115,15 @@ def _columns(refs: list[TableauFieldRef], resolve: Resolver) -> list[PBIFieldRef
     return along
 
 
-def quick_calc(ws: TableauWorksheet, ref: TableauFieldRef, resolve: Resolver) -> QuickCalc | None:
+def quick_calc(
+    ws: TableauWorksheet,
+    ref: TableauFieldRef,
+    resolve: Resolver,
+    sort_by: dict[tuple[str, str], str] | None = None,
+) -> QuickCalc | None:
     """The measure for ``ref``'s quick table calculation on sheet ``ws``, or None when there is
-    none or it can't be written (a running total or difference with nothing to order by)."""
+    none or it can't be written (a running total or difference with nothing to order by).
+    ``sort_by``: the model's sort-by columns (:func:`sort_columns`); the name doesn't depend on it."""
 
     kind = ref.table_calc
     if kind not in QUICK_CALCS:
@@ -105,17 +138,18 @@ def quick_calc(ws: TableauWorksheet, ref: TableauFieldRef, resolve: Resolver) ->
     suffix, format_string = QUICK_CALCS[kind]
     if along:
         suffix += " along " + ", ".join(c.property for c in along)
+    in_relation, ordered_by = window_columns(along, sort_by or {})
     if kind == "pcto":
-        scope = ", ".join(dax_ref(c) for c in along)
+        scope = ", ".join(dax_ref(c) for c in in_relation)
         dax = f"DIVIDE({b}, CALCULATE({b}, ALLSELECTED({scope})))"
     elif not along:
         return None
     else:
-        columns = ", ".join(dax_ref(c) for c in along)
+        columns = ", ".join(dax_ref(c) for c in in_relation)
         # ORDERBY takes (column, order) pairs: a bare second column is read as the first one's
         # order, and the engine fails the query ("Unexpected value for ORDER argument").
         relation = f"ALLSELECTED({columns})"
-        order = "ORDERBY(" + ", ".join(f"{dax_ref(c)}, ASC" for c in along) + ")"
+        order = "ORDERBY(" + ", ".join(f"{dax_ref(c)}, ASC" for c in ordered_by) + ")"
         if kind == "cum":
             body = f"SUMX(WINDOW(1, ABS, 0, REL, {relation}, {order}), CALCULATE({b}))"
         else:

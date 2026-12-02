@@ -85,6 +85,46 @@ def test_a_pane_calc_restarts_at_each_outer_header(tmp_path):
     assert "ALLSELECTED('Calls'[Channel])" in dax and "Region" not in dax
 
 
+def _weekday_sheet(tmp_path, instance: str):
+    """A sheet along a weekday: the model sorts the name column by its number column."""
+
+    twb = tmp_path / "w.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource caption='Calls' name='d'>"
+        "<column datatype='datetime' name='[When]' role='dimension' type='ordinal' />"
+        "<column datatype='real' name='[Minutes]' role='measure' type='quantitative' />"
+        "</datasource></datasources><worksheets><worksheet name='S'><table><view>"
+        "<datasources><datasource name='d' /></datasources><datasource-dependencies datasource='d'>"
+        "<column-instance column='[When]' derivation='Weekday' name='[wd:When:ok]' pivot='key' type='ordinal' />"
+        f"<column-instance column='[Minutes]' derivation='Sum' name='[{instance}]' pivot='key' type='quantitative'>"
+        "<table-calc ordering-type='Columns' /></column-instance></datasource-dependencies></view>"
+        "<panes><pane><mark class='Bar' /></pane></panes>"
+        f"<rows>[d].[wd:When:ok]</rows><cols>[d].[{instance}]</cols></table></worksheet></worksheets></workbook>",
+        encoding="utf-8",
+    )
+    workbook = parse_workbook(load_workbook(twb))
+    model = map_model(workbook, MigrationReport()).model
+    return workbook, model
+
+
+def test_a_window_along_a_sorted_name_holds_its_sort_column_and_follows_it(tmp_path):
+    # call_center weekdays: a visual groups by Weekday and the Weekday Number it is sorted by. A
+    # relation of the name alone keeps each mark's number filter: the previous day computes blank.
+    _, model = _weekday_sheet(tmp_path, "diff:sum:Minutes:qk")
+
+    dax = next(m.expression for m in model.tables[0].measures if "Difference" in m.name)
+    assert "OFFSET(-1, ALLSELECTED('Calls'[When Weekday], 'Calls'[When Weekday Number]), " \
+           "ORDERBY('Calls'[When Weekday Number], ASC))" in dax
+    assert dax.startswith("IF(ISINSCOPE('Calls'[When Weekday]), ")
+
+
+def test_a_percent_of_total_along_a_sorted_name_clears_its_sort_column_too(tmp_path):
+    _, model = _weekday_sheet(tmp_path, "pcto:sum:Minutes:qk")
+
+    dax = next(m.expression for m in model.tables[0].measures if "% of Total" in m.name)
+    assert dax.endswith("ALLSELECTED('Calls'[When Weekday], 'Calls'[When Weekday Number])))")
+
+
 def test_a_running_total_with_nothing_to_order_by_is_left_out(tmp_path):
     ws, ref, resolve = _sheet(tmp_path, "cum:sum:Minutes:qk", "<table-calc ordering-type='Rows' />")
 

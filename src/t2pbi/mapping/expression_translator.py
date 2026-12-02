@@ -16,7 +16,7 @@ from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIMeasure, PBIModel
 from t2pbi.ir.tableau_ir import TableauCalculatedField, TableauWorkbook, strip_brackets
 from t2pbi.llm import message_text, provider_error_message
 from t2pbi.mapping.model_mapper import PARAMETERS_FOLDER, UNTRANSLATED_DAX
-from t2pbi.mapping.quick_calcs import addressed_columns, dax_ref
+from t2pbi.mapping.quick_calcs import addressed_columns, dax_ref, sort_columns, window_columns
 from t2pbi.validate import validate_dax
 
 _FENCE_RE = re.compile(r"^```[a-zA-Z]*\n?|\n?```$")
@@ -64,7 +64,8 @@ _SYSTEM_PROMPT = (
     "  RUNNING_SUM(x) -> SUMX(WINDOW(1, ABS, 0, REL, R, ORDERBY(...)), x); RUNNING_AVG/MIN/MAX "
     "likewise with AVERAGEX/MINX/MAXX\n"
     "  WINDOW_SUM/AVG/MIN/MAX(x) -> SUMX/AVERAGEX/MINX/MAXX(R, x); TOTAL(x) -> CALCULATE(x, R)\n"
-    "  RANK(x) -> RANK(SKIP, R, ORDERBY(x, DESC)); RANK_DENSE(x) -> RANK(DENSE, R, ORDERBY(x, DESC))\n"
+    "  RANK(x) -> RANK(SKIP, R, ORDERBY(x, DESC)); RANK_DENSE(x) -> RANK(DENSE, R, ORDERBY(x, DESC)): "
+    "a rank always orders by its argument x, never by the view's order of the marks\n"
     "  x is evaluated per row of R, so write a measure or CALCULATE(aggregation) there, never a "
     "bare column. Only the positional ones (INDEX, FIRST, LAST, LOOKUP, PREVIOUS_VALUE, RUNNING_*, "
     "RANK*) are wrapped in IF(ISINSCOPE(<the last of those columns>), ..., BLANK()): a total row "
@@ -178,6 +179,12 @@ _TABLE_CALC_CALL = re.compile(
 )
 
 
+# One calculation can be shown along a different column on each sheet (hr_attrition: a share of
+# the total along 10 dimensions); the translation branches on each, so a view left out of the
+# prompt shows blank (hospitality's "Top COUNT", 4 views, lost its room-type highlight at 3).
+_MAX_VIEWS = 10
+
+
 def view_contexts(workbook: TableauWorkbook, model: PBIModel) -> dict[str, str]:
     """For each table calculation the sheets show, how they compute it: the model columns it
     runs along and the order, as a sentence for the translation prompt. Keyed by the
@@ -193,6 +200,7 @@ def view_contexts(workbook: TableauWorkbook, model: PBIModel) -> dict[str, str]:
     from t2pbi.mapping.visual_mapper import field_resolver  # visual_mapper imports this module
 
     resolve = field_resolver(workbook, model)
+    sort_by = sort_columns(model)
     table_calcs = {strip_brackets(c.name) for ds in workbook.datasources for c in ds.calculated_fields
                    if _TABLE_CALC_CALL.search(c.formula or "")}
     found: dict[str, list[str]] = {}
@@ -203,18 +211,26 @@ def view_contexts(workbook: TableauWorkbook, model: PBIModel) -> dict[str, str]:
             along = addressed_columns(ws, name, resolve)
             if not along:
                 continue
-            text = "along " + ", ".join(dax_ref(f) for f in along)
+            in_relation, ordered_by = window_columns(along, sort_by)
+            text = "along " + ", ".join(dax_ref(f) for f in in_relation)
             sort = next((s for s in ws.sorts if s.by is not None and resolve(s.dimension) in along), None)
             by = resolve(sort.by) if sort is not None and sort.by is not None else None
             if sort is not None and by is not None:
                 text += f", ordered by {dax_ref(by)} {'descending' if sort.direction == 'desc' else 'ascending'}"
-            else:
+            elif ordered_by == along:
                 text += ", in that order, ascending"
+            else:
+                text += ", ordered by " + ", ".join(dax_ref(f) for f in ordered_by) + " ascending"
+            if in_relation != along:
+                # The model sorts a name column by another: a visual groups by both (window_columns).
+                text += " (R = ALLSELECTED of all these columns: the model sorts " + ", ".join(
+                    f"{dax_ref(c)} by {dax_ref(o)}" for c, o in zip(along, ordered_by, strict=True) if c != o
+                ) + ", so a visual groups by both)"
             if text not in found.setdefault(name, []):
                 found[name].append(text)
     return {
         name: "This is a Tableau table calculation. In the views that show it, Tableau computes it "
-        + "; or ".join(texts[:3]) + "."
+        + "; or ".join(texts[:_MAX_VIEWS]) + "."
         for name, texts in found.items()
     }
 

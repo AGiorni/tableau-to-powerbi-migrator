@@ -128,10 +128,11 @@ def _add_quick_calc_measures(workbook: TableauWorkbook, model: PBIModel, report:
     of total, running total, difference), written by :mod:`quick_calcs`; the visual mapper binds
     it in place of the plain aggregate."""
 
-    from t2pbi.mapping.quick_calcs import QUICK_CALCS, quick_calc
+    from t2pbi.mapping.quick_calcs import QUICK_CALCS, quick_calc, sort_columns
     from t2pbi.mapping.visual_mapper import field_resolver  # visual_mapper imports this module
 
     resolve = field_resolver(workbook, model)
+    sort_by = sort_columns(model)
     tables = {t.name: t for t in model.tables}
     taken = {m.name.casefold(): m for t in model.tables for m in t.measures}
     taken.update({c.name.casefold(): None for t in model.tables for c in t.columns})
@@ -139,7 +140,7 @@ def _add_quick_calc_measures(workbook: TableauWorkbook, model: PBIModel, report:
         for ref in [*ws.rows, *ws.cols, *(e.field for e in ws.encodings)]:
             if ref.table_calc not in QUICK_CALCS:
                 continue
-            calc = quick_calc(ws, ref, resolve)
+            calc = quick_calc(ws, ref, resolve, sort_by)
             if calc is None or calc.table not in tables:
                 continue
             existing = taken.get(calc.name.casefold(), ...)

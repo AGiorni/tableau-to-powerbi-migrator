@@ -72,6 +72,62 @@ def test_compute_using_a_field_runs_along_that_field(tmp_path):
     assert "along 'Deals'[Stage], in that order, ascending" in view_contexts(workbook, model)["Calculation_1"]
 
 
+def test_along_a_sorted_name_the_relation_holds_its_sort_column(tmp_path):
+    # call_center "Top Day" = RANK(COUNT(..)) <= 1 along the weekdays: ranked over the weekday name
+    # alone, each bar's Weekday Number filter left it ranked 1st, and every bar was highlighted.
+    twb = tmp_path / "w.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource caption='Calls' name='d'>"
+        "<column datatype='datetime' name='[When]' role='dimension' type='ordinal' />"
+        "<column caption='Top Day' datatype='boolean' name='[Calculation_1]' role='measure' type='nominal'>"
+        "<calculation class='tableau' formula='RANK(COUNT([When])) &lt;= 1' /></column>"
+        "</datasource></datasources><worksheets><worksheet name='S'><table><view>"
+        "<datasources><datasource name='d' /></datasources><datasource-dependencies datasource='d'>"
+        "<column-instance column='[When]' derivation='Weekday' name='[wd:When:ok]' pivot='key' type='ordinal' />"
+        "<column-instance column='[Calculation_1]' derivation='User' name='[usr:Calculation_1:nk]' pivot='key' "
+        "type='nominal'><table-calc ordering-type='Columns' /></column-instance></datasource-dependencies></view>"
+        "<panes><pane><mark class='Bar' /><encodings><color column='[d].[usr:Calculation_1:nk]' /></encodings>"
+        "</pane></panes><rows>[d].[wd:When:ok]</rows><cols /></table></worksheet></worksheets></workbook>",
+        encoding="utf-8",
+    )
+    workbook = parse_workbook(load_workbook(twb))
+    model = map_model(workbook, MigrationReport()).model
+
+    context = view_contexts(workbook, model)["Calculation_1"]
+    assert "along 'Calls'[When Weekday], 'Calls'[When Weekday Number], ordered by 'Calls'[When Weekday Number] " \
+           "ascending (R = ALLSELECTED of all these columns: the model sorts 'Calls'[When Weekday] by " \
+           "'Calls'[When Weekday Number], so a visual groups by both)" in context
+
+
+def test_every_view_of_a_calculation_reaches_the_prompt(tmp_path):
+    # hospitality "Top COUNT" highlights the top bar on 4 sheets, each along its own dimension:
+    # the view left out of the prompt got no branch in the DAX, and its bars no highlight.
+    dims = ["Room", "Channel", "Rate", "Status"]
+    sheets = "".join(
+        f"<worksheet name='S{d}'><table><view><datasources><datasource name='d' /></datasources>"
+        "<datasource-dependencies datasource='d'><column-instance column='[Calculation_1]' derivation='User' "
+        "name='[usr:Calculation_1:nk]' pivot='key' type='nominal'><table-calc ordering-type='Columns' />"
+        "</column-instance></datasource-dependencies></view><panes><pane><mark class='Bar' /><encodings>"
+        f"<color column='[d].[usr:Calculation_1:nk]' /></encodings></pane></panes><rows>[d].[none:{d}:nk]</rows>"
+        "<cols /></table></worksheet>"
+        for d in dims
+    )
+    twb = tmp_path / "v.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><datasources><datasource caption='Stays' name='d'>"
+        + "".join(f"<column datatype='string' name='[{d}]' role='dimension' type='nominal' />" for d in dims)
+        + "<column datatype='real' name='[Nights]' role='measure' type='quantitative' />"
+        "<column caption='Top' datatype='boolean' name='[Calculation_1]' role='measure' type='nominal'>"
+        "<calculation class='tableau' formula='RANK(SUM([Nights])) &lt;= 1' /></column>"
+        f"</datasource></datasources><worksheets>{sheets}</worksheets></workbook>",
+        encoding="utf-8",
+    )
+    workbook = parse_workbook(load_workbook(twb))
+    context = view_contexts(workbook, map_model(workbook, MigrationReport()).model)["Calculation_1"]
+
+    assert all(f"along 'Stays'[{d}]" in context for d in dims)
+
+
 def test_the_view_context_is_sent_with_the_formula(tmp_path):
     workbook, model = _workbook(tmp_path, "<table-calc ordering-type='Rows' />")  # across: along Stage
     calc = workbook.datasources[0].calculated_fields[0]
