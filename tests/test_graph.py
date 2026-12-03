@@ -486,12 +486,12 @@ def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_s
 
 
 def test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desktop(
-    book1_twb, tmp_path, monkeypatch, scripted_agent_chat
+    book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat, first_pass_without
 ):
-    """Desktop faked. A dimension calculation the first pass made a measure becomes a calculated
-    column and splits the chart: kept, reviewed on a Desktop reopened on the new model. A column
-    whose DAX breaks the data load: the engine says so at the save, the reopened Desktop's refresh
-    fails, the change is refused, and Desktop is reopened on the reverted model."""
+    """Desktop faked. A calculated column the first pass could not translate (``BLANK()``) gets
+    its DAX: kept, reviewed on a Desktop reopened on the new model. A column whose DAX breaks the
+    data load: the engine says so at the save, the reopened Desktop's refresh fails, the change is
+    refused, and Desktop is reopened on the reverted model."""
 
     from t2pbi.desktop.modeling import ModelingError
     from t2pbi.refine import review
@@ -521,7 +521,8 @@ def test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desk
     monkeypatch.setattr(nodes, "broken_measures", _healthy)
     monkeypatch.setattr(nodes, "check_model_dax", check_model_dax)
     monkeypatch.setattr(nodes, "_data_facts", lambda _pid, _project, pages=None: ({}, None))
-    category, segment = "Sales by Category", "Sales by segment"
+    category, segment = "Key Performance Indicators", "Tooltip: Profit Ratio by City"
+    first_pass_without(titles=[category])  # the pages that have work to do
     work_list = nodes.build_work_list
     monkeypatch.setattr(nodes, "build_work_list", lambda *a, **k: sorted(
         (i for i in work_list(*a, **k) if i.page in (category, segment)), key=lambda i: i.page != category
@@ -531,14 +532,14 @@ def test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desk
             "column 'Order Profitable?' = CALCULATE(SUM('Orders'[Profit]), ALLEXCEPT('Orders', 'Orders'[Order ID])) > 0\n"
             "\tdataType: boolean\n\tsummarizeBy: none")}),
          ("read_visual", {"visual": category}),
-         ("write_visual", lambda r: {"visual": category, "content": _edit(r[-1], _series("Orders", "Order Profitable?"))}),
-         "CHANGED: made Order Profitable? a column and split the series by it"],
+         ("write_visual", lambda r: {"visual": category, "content": _edit(r[-1], _title("Executive Overview - Profitability"))}),
+         "CHANGED: translated Order Profitable? and set the title"],
         [("write_model_object", {"table": "Orders", "tmdl": "column 'Segment Profitable?' = BROKEN(1)\n\tdataType: boolean"}),
          "CHANGED: added a column"],
     ])
     context = MigrationContext(chat_model=chat, refine=True, max_refine_items=2, max_translation_attempts=1)
 
-    visited, state = _run(book1_twb, out, context)
+    visited, state = _run(book1_sheets_twb, out, context)
 
     assert visited[visited.index("assess"):] == [
         "assess",
@@ -557,10 +558,13 @@ def test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desk
     orders = (next(out.glob("*.SemanticModel")) / "definition" / "tables" / "Orders.tmdl").read_text(encoding="utf-8")
     assert "\tcolumn 'Order Profitable?' = CALCULATE(" in orders
     assert "measure 'Order Profitable?'" not in orders and "BROKEN" not in orders
-    assert f"{category}::fields[Order Profitable?]" not in state.failing_checks
+    assert "BLANK()" not in next(
+        line for line in orders.splitlines() if "column 'Order Profitable?'" in line
+    )
+    assert f"{category}::title" not in state.failing_checks
     assert review.REFRESH_FAILED not in state.failing_checks
     latest = Workspace(state.pbip_path).log()[0][1]
-    assert latest.startswith(f"Refine {category}: made Order Profitable?")
+    assert latest.startswith(f"Refine {category}: translated Order Profitable?")
 
 
 def _edit(text: str, change) -> str:
@@ -697,18 +701,7 @@ async def _healthy(_pid, _measures):
     return {}
 
 
-def _series(table: str, column: str):
-    """Split a visual's series by a column (its Series role)."""
-
-    def change(visual: dict) -> None:
-        visual["visual"]["query"]["queryState"]["Series"] = {"projections": [{
-            "field": {"Column": {"Expression": {"SourceRef": {"Entity": table}}, "Property": column}},
-            "queryRef": f"{table}.{column}", "nativeQueryRef": column,
-        }]}
-    return change
-
-
-def test_a_desktop_that_stops_answering_is_reopened_before_the_next_page(book1_twb, tmp_path, monkeypatch,
+def test_a_desktop_that_stops_answering_is_reopened_before_the_next_page(book1_sheets_twb, tmp_path, monkeypatch,
                                                                          scripted_agent_chat, first_pass_without):
     """Desktop faked: its reload fails (as when it hung "loading project"). The review goes on
     without a picture, and Desktop is reopened on the files before the run moves on."""
@@ -747,7 +740,7 @@ def test_a_desktop_that_stops_answering_is_reopened_before_the_next_page(book1_t
     context = MigrationContext(chat_model=chat, refine=True, reference_images=str(refs),
                                max_refine_items=1, max_translation_attempts=1)
 
-    visited, state = _run(book1_twb, tmp_path / "out", context)
+    visited, state = _run(book1_sheets_twb, tmp_path / "out", context)
 
     assert visited[visited.index("pick_item"):] == [
         "pick_item", "fix_item", "review_item", "sync_desktop", "finalize_refine",
