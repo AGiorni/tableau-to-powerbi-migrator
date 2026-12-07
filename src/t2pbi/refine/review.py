@@ -31,7 +31,7 @@ from t2pbi.fidelity.structural import CheckResult
 from t2pbi.ir.tableau_ir import TableauWorkbook
 from t2pbi.mapping.report import IssueSeverity
 from t2pbi.refine.report_files import title_text
-from t2pbi.refine.worklist import ProblemSource, WorkItem
+from t2pbi.refine.worklist import OPENS_CHECK, PROJECT, ProblemSource, WorkItem
 from t2pbi.validate.pbir_cli import iter_diagnostics, run_pbir_validation
 from t2pbi.validate.pbir_cli import iter_findings as pbir_findings
 from t2pbi.validate.report_refs import check_report_references
@@ -72,8 +72,6 @@ VALIDATOR_CHECK = "validator: "
 MODEL, REPORT = "(model)", "(report)"
 # Whether Power BI Desktop opens the project: failing when it refused the files Desktop was last
 # given (open_desktop, sync_desktop). Like any check, a change that makes it fail is refused.
-PROJECT = "(project)"
-OPENS_CHECK = "opens in Desktop"
 OPENS = f"{PROJECT}::{OPENS_CHECK}"
 
 
@@ -183,7 +181,7 @@ def judge_verdict(
 
     targets = {
         f"{item.page}::{p.check}" for p in item.problems
-        if p.source in (ProblemSource.DERIVED, ProblemSource.VALIDATOR, ProblemSource.DATA)
+        if p.source in (ProblemSource.DERIVED, ProblemSource.VALIDATOR, ProblemSource.DATA, ProblemSource.DESKTOP)
     }
     fixed = sorted(t for t in targets if t in before and t not in after)
     judged = score_before is not None and score_after is not None

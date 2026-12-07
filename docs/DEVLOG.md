@@ -88,7 +88,31 @@ report-only change whose reload fails and which Desktop then refuses is reverted
 Desktop lost for good stops refinement with the change not kept. The test guard now also fails a
 test that reaches the real Authoring MCP server.
 
-**Next.** Phase 3: a refused project becomes the agent's first work item.
+**Phase 3: a refused project is the agent's first work item.** With `--refine`, a project Desktop
+refuses is refined (before, refinement was skipped).
+- **The item.** `assess` makes the project the only item, a `WorkItem` of `kind="project"` with
+  page `(project)` and the problem `opens in Desktop`. There is no Desktop evidence about the
+  pages until the project opens.
+- **The brief.** What Desktop said, the TMDL of the objects it names, the model's measures and
+  calculated columns, and the dialog's image. The system prompt lists what makes Desktop refuse a
+  project the validators pass:
+  - context transition in two calculated columns of one table;
+  - a sort-by column computed from the column it sorts;
+  - duplicate measure names, or a measure named like a column.
+- **`open_in_desktop`.** A tool that opens the project as it is now and closes it again (about
+  40 s), at most `max_desktop_probes` times (default 4) per run. Without it, the agent would get
+  one verdict per turn.
+- **The review.** The target is `(project)::opens in Desktop`, through the ordinary targets of
+  `judge_verdict`. Whatever Desktop's engine finds once the project opens doesn't count against the
+  change: nothing could be measured before.
+- **After it opens.** A kept project change routes to `assess` again (`reassess`), so the pages
+  are measured with Desktop's evidence and refinement goes on. `failing_at_start` keeps its first
+  value.
+- **If the agent can't fix it.** `finalize_refine` warns that the pages weren't refined, and
+  `(project)::opens in Desktop` stays among the errors, so the exit code is 1.
+
+The route is named `reassess`, not `assess`: LangGraph leaves a conditional edge's label empty
+when the route has its target's name, so the diagram couldn't draw it as a decision.
 
 ---
 

@@ -36,6 +36,7 @@ graph TD
     fix_item -.->|review| review_item
     fix_item -.->|sync| sync_desktop
     review_item -.->|sync| sync_desktop
+    review_item -.->|reassess| assess
     review_item -.->|work| pick_item
     review_item -.->|done| finalize_refine
     sync_desktop -.->|review| review_item
@@ -166,7 +167,10 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
   validator error fixed); otherwise it's reverted and the page gets one retry with the reasons.
 - The project is always written. The CLI exits with 1 when errors remain in it at the end (after
   refinement, the validators' verdict on the final files counts), so scripts and CI can tell.
-- Refinement needs Power BI Desktop's evidence, so it runs only on a project Desktop opened.
+- Refinement needs Power BI Desktop's evidence. A change is kept only if Desktop still opens the
+  project with it. When Desktop refuses the first pass, making it open is the agent's first work
+  item: it gets what Desktop said, and can open the project to try a fix. Once it opens, the
+  pages are assessed and refined as usual.
 
 ### Watching a run
 

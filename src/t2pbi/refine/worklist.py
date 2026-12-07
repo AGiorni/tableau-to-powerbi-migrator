@@ -4,14 +4,17 @@ Built by the ``assess`` node from three sources (no hand-written oracle needed):
 
 - ``derived`` — failures of the coverage checks derived from the workbook (fidelity.derived);
 - ``validator`` — errors the validators report in a page's files (Microsoft's PBIR validator and
-  the reference check against the model). Model (TMDL) errors aren't on a page and the agent
-  can't edit the model yet, so they're guarded by the review but not handed to the agent;
+  the reference check against the model). Model (TMDL) errors aren't on a page, so they're
+  guarded by the review but not handed to the agent (BACKLOG: model-object items);
 - ``report``  — problems the first pass already reported for a page (fields it couldn't place,
   calculations left untranslated);
 - ``judge``   — the visual judge's mismatches, screenshot against the Tableau reference (from 4.4,
   when Desktop is running);
 - ``data``    — visuals the model engine says have no data to show (fidelity.data, when Desktop
-  is running): a blank measure, a visual with no rows.
+  is running): a blank measure, a visual with no rows;
+- ``desktop`` — Power BI Desktop refuses to open the project. Then the project itself is the only
+  item (``kind="project"``): without Desktop there is no evidence about the pages, so they are
+  assessed once it opens.
 
 One item per page, not per check: fixes on one visual interact (binding Order Date by month also
 removes the "unexpected Order Date" failure), so the agent sees a page's problems together. A sheet
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -38,6 +42,13 @@ class ProblemSource(str, Enum):
     REPORT = "report"
     JUDGE = "judge"
     DATA = "data"
+    DESKTOP = "desktop"
+
+
+# The project as a whole, while Desktop refuses it: its work item's "page", and the check that
+# fails, keyed "(project)::opens in Desktop" like any page's check.
+PROJECT = "(project)"
+OPENS_CHECK = "opens in Desktop"
 
 
 class Problem(BaseModel):
@@ -47,9 +58,11 @@ class Problem(BaseModel):
 
 
 class WorkItem(BaseModel):
-    """Everything wrong with one report page, for one agent run."""
+    """Everything wrong with one report page (or with the project, while Desktop refuses it), for
+    one agent run."""
 
-    page: str = Field(description="Report page display name (the Tableau sheet or dashboard name).")
+    kind: Literal["page", "project"] = "page"
+    page: str = Field(description="Report page display name (the Tableau sheet or dashboard name), or '(project)'.")
     problems: list[Problem] = Field(default_factory=list)
     attempts: int = 0
     # Why earlier attempts on this page were rejected; sent back to the agent on a retry.
@@ -145,3 +158,9 @@ def _pages_using_measure(project: Project, measure: str) -> list[str]:
                 pages.append(page.display_name)
                 break
     return pages
+
+
+def project_item(why: str) -> WorkItem:
+    """The work item while Power BI Desktop refuses the project: make it open."""
+
+    return WorkItem(kind="project", page=PROJECT, problems=[Problem(source=ProblemSource.DESKTOP, check=OPENS_CHECK, detail=why)])

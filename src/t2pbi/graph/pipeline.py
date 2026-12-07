@@ -22,9 +22,10 @@
                                [sync]   -> sync_desktop
                                [review] -> review_item
                             review_item
-                               [sync] -> sync_desktop
-                               [work] -> pick_item
-                               [done] -> finalize_refine
+                               [sync]     -> sync_desktop
+                               [reassess] -> assess   (a change made the project open)
+                               [work]     -> pick_item
+                               [done]     -> finalize_refine
                             sync_desktop
                                [review] -> review_item
                                [work]   -> pick_item
@@ -35,8 +36,9 @@ Every run proves the project opens in Power BI Desktop (``open_desktop``): a pro
 validators pass can still be one Desktop won't load. The ``skip`` routes are for tests and
 offline scoring only; the CLI always validates and always opens Desktop.
 
-Refinement (``--refine``): ``assess`` builds the work list (one item per page); the loop gives
-each page to the agent (``fix_item``), and ``review_item`` keeps its change as a git commit or
+Refinement (``--refine``): ``assess`` builds the work list (one item per page; while Desktop
+refuses the project, the project is the only item, and ``assess`` runs again once a change makes
+it open); the loop gives each item to the agent (``fix_item``), and ``review_item`` keeps its change as a git commit or
 reverts it, with one retry per page. The agent proposes; deterministic nodes give it work and
 decide what's kept. Power BI Desktop reloads a changed report from disk but never a changed
 model, so when the agent changed the model (before its review), a change was reverted (after
@@ -153,7 +155,9 @@ def build_graph() -> MigrationGraph:
     graph.add_conditional_edges("assess", nodes.route_work, work_routes)
     graph.add_edge("pick_item", "fix_item")
     graph.add_conditional_edges("fix_item", nodes.route_after_fix, {"sync": "sync_desktop", "review": "review_item"})
-    graph.add_conditional_edges("review_item", nodes.route_after_review, {"sync": "sync_desktop", **work_routes})
+    graph.add_conditional_edges(
+        "review_item", nodes.route_after_review, {"sync": "sync_desktop", "reassess": "assess", **work_routes}
+    )
     graph.add_conditional_edges("sync_desktop", nodes.route_after_sync, {"review": "review_item", **work_routes})
     graph.add_edge("finalize_refine", END)
 
@@ -161,10 +165,11 @@ def build_graph() -> MigrationGraph:
 
 
 def recursion_limit(context: MigrationContext) -> int:
-    """Graph steps one run may take: the straight path, two per expression pass, and per agent run
-    three plus two Desktop reopenings (before its review, and after a revert)."""
+    """Graph steps one run may take: the straight path, two per expression pass, per agent run
+    three plus two Desktop reopenings (before its review, and after a revert) and one more review
+    (after a reload that failed), and once, assessing again when the project opens."""
 
-    return 30 + 2 * context.max_translation_attempts + 5 * context.max_refine_items
+    return 32 + 2 * context.max_translation_attempts + 6 * context.max_refine_items
 
 
 def migrate(

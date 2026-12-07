@@ -96,6 +96,9 @@ def test_graph_shape():
     assert ("fix_item", "review_item", "review", True) in edges
     assert ("review_item", "pick_item", "work", True) in edges
     assert ("review_item", "finalize_refine", "done", True) in edges
+    # While Desktop refuses the project, it is the only work item; once a change makes it open,
+    # the pages are assessed with Desktop's evidence.
+    assert ("review_item", "assess", "reassess", True) in edges
     # Desktop never reloads a changed model: it's reopened before the review of a model change,
     # and after the revert of one.
     assert ("fix_item", "sync_desktop", "sync", True) in edges
@@ -217,14 +220,15 @@ def test_route_expressions():
 
 
 def test_route_refine():
-    """Refinement needs Desktop's evidence: only on a project Desktop opened."""
+    """Refinement needs Desktop's evidence: on a project Desktop opened, or refused (making it open
+    is then the first work item); never when Desktop couldn't be used."""
 
     opened = MigrationState(input_path="x", out_dir="y", desktop_status="open")
     asked = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), refine=True))
     assert nodes.route_refine(opened, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat()))) == "done"
     assert nodes.route_refine(opened, asked) == "refine"
-    for status in ("unavailable", "refused"):
-        assert nodes.route_refine(opened.model_copy(update={"desktop_status": status}), asked) == "done"
+    assert nodes.route_refine(opened.model_copy(update={"desktop_status": "refused"}), asked) == "refine"
+    assert nodes.route_refine(opened.model_copy(update={"desktop_status": "unavailable"}), asked) == "done"
 
 
 def test_refinement_without_desktop_or_validation_is_refused(superstore_twb, tmp_path):
@@ -772,7 +776,8 @@ def _orders_tmdl(project_dir: Path) -> str:
 def _refuses_a_cycle(project_dir: Path) -> str | None:
     """Desktop as it behaves on two calculated columns that transition context in one table."""
 
-    return "Issues were found" if "Cycle A" in _orders_tmdl(project_dir) else None
+    transitions = [line for line in _orders_tmdl(project_dir).splitlines() if "'Cycle " in line and "CALCULATE(" in line]
+    return "Issues were found" if len(transitions) >= 2 else None
 
 
 def _review_on_desktop(monkeypatch, first_pass_without, kpi: str) -> None:
@@ -868,3 +873,103 @@ def test_a_desktop_lost_for_good_stops_refinement_at_the_last_kept_change(book1_
     assert state.desktop_status == "unavailable" and len(chat.briefs) == 1
     assert "Cycle A" not in _orders_tmdl(tmp_path / "out")
     assert any(i.message.startswith("Refinement stopped: Power BI Desktop no longer opens") for i in state.issues)
+
+
+def _first_pass_with_a_cycle(monkeypatch) -> None:
+    """The first pass writes two context-transition columns in Orders: a project Desktop refuses."""
+
+    from t2pbi.refine.model_files import ModelFiles
+
+    written = nodes.assemble_pbip
+
+    def with_a_cycle(*args, **kwargs):
+        pbip = written(*args, **kwargs)
+        model = ModelFiles(Path(pbip).parent)
+        for name in ("Cycle A", "Cycle B"):
+            model.write_object("Orders", f"column '{name}' = CALCULATE(SUM('Orders'[Sales]))\n\tdataType: double")
+        return pbip
+
+    monkeypatch.setattr(nodes, "assemble_pbip", with_a_cycle)
+
+
+def _desktop_says_cycle(monkeypatch) -> None:
+    said = nodes.DesktopRefusal(
+        title="Issues were found", objects=["Orders[Cycle B]", "Orders[Cycle A]"],
+        text="A circular dependency was detected: Orders[Cycle B], Orders[Cycle A], Orders[Cycle B].",
+    )
+    monkeypatch.setattr(nodes, "describe_refusal", lambda title, image, project_dir: said)
+
+
+def test_a_project_desktop_refuses_is_the_agents_first_work_item(book1_sheets_twb, tmp_path, monkeypatch,
+                                                                 scripted_agent_chat, first_pass_without,
+                                                                 fake_desktop):
+    """Desktop refuses the first pass. The agent gets what Desktop said and the objects it names,
+    tries a fix in Desktop, and the review keeps it once Desktop opens the project. Then the pages
+    are assessed with Desktop's evidence, and refinement goes on."""
+
+    kpi = "Key Performance Indicators"
+    _review_on_desktop(monkeypatch, first_pass_without, kpi)
+    _first_pass_with_a_cycle(monkeypatch)
+    _desktop_says_cycle(monkeypatch)
+    fake_desktop.refuses = _refuses_a_cycle
+    out = tmp_path / "out"
+    chat = scripted_agent_chat(scripts=[
+        [("open_in_desktop", {}),
+         ("write_model_object", {"table": "Orders", "tmdl": "column 'Cycle B' = 'Orders'[Sales] * 2\n\tdataType: double"}),
+         ("write_model_object", {"table": "Orders", "tmdl": "column 'Cycle A' = 'Orders'[Sales] * 3\n\tdataType: double"}),
+         ("open_in_desktop", {}),
+         "CHANGED: computed Cycle A and Cycle B from the row, without CALCULATE"],
+        ["NO CHANGE: nothing to do here"],
+    ])
+    context = MigrationContext(chat_model=chat, refine=True, max_refine_items=2, max_translation_attempts=1)
+
+    visited, state = _run(book1_sheets_twb, out, context)
+
+    assert visited[visited.index("assess"):] == [
+        "assess", "pick_item", "fix_item", "sync_desktop", "review_item",  # the project: refused, then opens
+        "assess", "pick_item", "fix_item", "review_item", "finalize_refine",  # the pages, with Desktop
+    ]
+    # The brief: what Desktop said, and the TMDL of what it names.
+    assert "Power BI Desktop refuses to open this project" in chat.briefs[0]
+    assert "A circular dependency was detected: Orders[Cycle B]" in chat.briefs[0]
+    assert "column 'Cycle A' = CALCULATE(SUM('Orders'[Sales]))" in chat.briefs[0]
+    assert any(r.startswith("Desktop still refuses it: A circular dependency") for r in chat.tool_results)
+    assert any(r.startswith("Desktop opens the project now.") for r in chat.tool_results)
+    assert [(o.page, o.outcome) for o in state.refine_log] == [("(project)", "accepted"), (kpi, "unchanged")]
+    assert state.desktop_status == "open" and "(project)::opens in Desktop" not in state.failing_checks
+    assert Workspace(state.pbip_path).log()[0][1].startswith("Refine (project): computed Cycle A and Cycle B")
+    assert "CALCULATE" not in _orders_tmdl(out)
+
+
+def test_a_project_the_agent_cant_open_leaves_the_pages_unrefined(book1_sheets_twb, tmp_path, monkeypatch,
+                                                                  scripted_agent_chat, fake_desktop):
+    monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
+    monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
+    _first_pass_with_a_cycle(monkeypatch)
+    _desktop_says_cycle(monkeypatch)
+    fake_desktop.refuses = _refuses_a_cycle
+    chat = scripted_agent_chat(scripts=[["NO CHANGE: can't tell which column to change"]])
+    context = MigrationContext(chat_model=chat, refine=True, max_refine_items=3, max_translation_attempts=1)
+
+    result = migrate(book1_sheets_twb, tmp_path, context)
+
+    assert "(project)::opens in Desktop" in result.errors  # exit 1: the project still doesn't open
+    messages = [i.message for i in result.report.issues if i.stage == "refine"]
+    assert any(m.startswith("The pages weren't refined: Power BI Desktop still refuses the project") for m in messages)
+    assert fake_desktop.opened == []
+
+
+def test_the_agent_tries_the_project_in_desktop_a_few_times_per_run(superstore_twb, tmp_path, fake_desktop):
+    state = _written(superstore_twb, tmp_path)
+    fake_desktop.refuses = lambda _dir: "Issues were found" if len(fake_desktop.opened) == 0 and not tried else None
+    tried: list[str] = []
+    probe = nodes._desktop_probe(state, 2)
+
+    tried.append(probe())
+    tried.append(probe())
+    tried.append(probe())
+
+    assert tried[0].startswith("Desktop still refuses it: Desktop showed 'Issues were found'") and tried[0].endswith("(1 try left)")
+    assert tried[1] == "Desktop opens the project now. (0 tries left)"
+    assert tried[2] == "No tries left in this run. Finish: the review opens the project itself."
+    assert fake_desktop.opened == fake_desktop.closed == [100]  # each try's Desktop is closed again

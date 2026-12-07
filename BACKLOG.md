@@ -78,8 +78,8 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        catches a broken result).
      - Data columns, relationships, tables (a date table) and partitions stay out of the agent's
        reach; widen only when a real gap needs one.
-   - [ ] *4.6 A project that doesn't open in Desktop* (from the architecture review, 2026-12-07;
-     plan and decisions in DEVLOG 2026-12-07):
+   - [x] *4.6 A project that doesn't open in Desktop* *(done 2026-12-07)* (from the architecture
+     review; plan and decisions in DEVLOG 2026-12-07):
      - [x] *Phase 1, every run proves the project opens* *(done 2026-12-07)*. Implemented:
        - `open_desktop` runs in the first pass;
        - a refusal is an ERROR with Desktop's own message, read from its dialog;
@@ -92,9 +92,18 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        `sync_desktop`, including after a failed reload) fails `(project)::opens in Desktop` and is
        reverted. A review never decides without a Desktop given the current files. Desktop lost
        on the last kept files stops refinement there.
-     - [ ] *Phase 3, a refused project is the agent's first work item*: a `project` item with
-       Desktop's message and dialog image, an `open_in_desktop` tool to test a fix, and
-       `assess` again once it opens.
+     - [x] *Phase 3, a refused project is the agent's first work item* *(done 2026-12-07)*: a
+       `project` item with Desktop's message, the TMDL it names and the dialog image; an
+       `open_in_desktop` tool to test a fix; `assess` again once it opens.
+     Left, from the same review (in order):
+     - Work items for model objects (a measure, a calculated column), not only pages and the
+       project. Model engine findings would reach the agent, and a measure shown on four pages
+       would be one item.
+     - The gate rewards model evidence (an engine finding that clears, a measure no longer
+       `BLANK()`).
+     - Re-measure the cheap evidence after each kept change, so queued items don't go stale.
+     - A checkpointer, so a long run can resume.
+     - Fewer Desktop restarts: a model phase first, then one reopen.
 
    Original description: A tool-using agent inside the graph that works through
    report issues and fidelity gaps on the baseline `.pbip`. Tools: edit PBIR/TMDL files, the

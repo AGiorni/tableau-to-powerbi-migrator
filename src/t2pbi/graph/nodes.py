@@ -11,6 +11,7 @@ label; the labels are mapped to nodes in :mod:`t2pbi.graph.pipeline`.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -34,22 +35,28 @@ from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_router_llm import LLMVisualRouter
 from t2pbi.parse import parse_workbook
 from t2pbi.refine import pictures
-from t2pbi.refine.agent import build_brief, make_tools, run_agent, tableau_facts
+from t2pbi.refine.agent import (
+    build_brief,
+    build_project_brief,
+    make_tools,
+    run_agent,
+    tableau_facts,
+)
 from t2pbi.refine.model_files import ModelFiles, model_fingerprint, report_fingerprint
 from t2pbi.refine.report_files import ReportFileError, ReportFiles
 from t2pbi.refine.review import (
     ENGINE_CHECK,
     OPENS,
-    PROJECT,
     REFRESH_FAILED,
     derived_failures,
     engine_failures,
     failures,
+    is_engine_key,
     judge_verdict,
     report_errors,
     validator_failures,
 )
-from t2pbi.refine.worklist import RefineOutcome, build_work_list
+from t2pbi.refine.worklist import PROJECT, RefineOutcome, build_work_list, project_item
 from t2pbi.refine.workspace import Workspace
 from t2pbi.validate import tmdl_cli
 from t2pbi.validate.model_engine import engine_message
@@ -320,7 +327,8 @@ def open_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> d
     still be one Desktop won't load (a circular dependency, a duplicate name).
 
     - Desktop refuses the project: a fact about the files. An ERROR says what Desktop said, read
-      from its dialog (t2pbi.desktop.refusal), and the "opens in Desktop" check fails.
+      from its dialog (t2pbi.desktop.refusal), and the "opens in Desktop" check fails; with
+      --refine, making it open is the agent's first work item.
     - Desktop can't be used (not signed in, a hang, a crash): a fact about this machine. An ERROR
       says the project isn't verified.
     - The data doesn't load: a WARNING, since a source this machine can't reach does that too.
@@ -339,11 +347,6 @@ def open_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> d
             IssueSeverity.ERROR, "desktop", PROJECT,
             f"Power BI Desktop refuses to open the project: {refusal.summary}", detail=_refusal_detail(refusal),
         )
-        if runtime.context.refine:
-            report.add(
-                IssueSeverity.WARNING, "refine", "desktop",
-                "Refinement skipped: Power BI Desktop refuses the project, and its evidence is what refinement needs.",
-            )
         return {
             "desktop_status": "refused", "desktop_refusal": refusal, "model_facts": {OPENS: refusal.summary},
             **shown, "issues": report.issues,
@@ -409,6 +412,32 @@ def prepare_workspace(state: MigrationState, runtime: Runtime[MigrationContext])
             if len(references) < len(pages) else None,
         )
     return {"refine_baseline": baseline, "references": references, "issues": report.issues}
+
+
+def _desktop_probe(state: MigrationState, tries: int) -> Callable[[], str]:
+    """The agent's way to see whether its change makes Desktop open the project (about 40 s a
+    try): open it as it is now, then close it. ``tries`` per agent run."""
+
+    assert state.pbip_path is not None
+    pbip = Path(state.pbip_path).resolve()
+    evidence = _evidence_dir(state)
+    left = [tries]
+
+    def probe() -> str:
+        if left[0] <= 0:
+            return "No tries left in this run. Finish: the review opens the project itself."
+        left[0] -= 1
+        more = f"({left[0]} {'try' if left[0] == 1 else 'tries'} left)"
+        try:
+            pid = bridge.open_report(pbip, evidence_dir=evidence)
+        except bridge.ProjectRefused as exc:
+            return f"Desktop still refuses it: {describe_refusal(exc.title, exc.image, pbip.parent).summary} {more}"
+        except Exception as exc:  # noqa: BLE001 - reported to the agent; the review decides
+            return f"Desktop didn't open it ({exc}); that may be this machine rather than the change. {more}"
+        bridge.close(pid)
+        return f"Desktop opens the project now. {more}"
+
+    return probe
 
 
 def _evidence_dir(state: MigrationState) -> Path:
@@ -539,14 +568,34 @@ def sync_desktop(state: MigrationState) -> dict:
 
 def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     """Build the work list: what's wrong with each page, from checks derived from the workbook,
-    problems already in the report and — with Desktop open — the visual judge. No hand-written
-    expectations are needed."""
+    problems already in the report, Desktop's engine and the visual judge. No hand-written
+    expectations are needed. While Desktop refuses the project, the project is the only item:
+    there is no evidence about the pages until it opens, and then this runs again."""
 
     assert state.workbook is not None and state.pbip_path is not None
     project = read_project(Path(state.pbip_path).parent)
     expected = derive_expectations(state.workbook, Path(state.input_path).name)
     results = score_structural(expected, project)
     report = MigrationReport()
+    # How many were failing when refinement began: measured once, not again after the project
+    # was made to open.
+    at_start = state.failing_at_start if state.refine_picks else None
+
+    if state.desktop_status == "refused":
+        failing = {**failures(results), **validator_failures(state.pbip_path), **state.model_facts}
+        why = state.desktop_refusal.summary if state.desktop_refusal else "Power BI Desktop refuses to open it"
+        report.add(
+            IssueSeverity.INFO, "refine", PROJECT,
+            "To refine first: Power BI Desktop refuses the project. The pages are assessed once it opens.",
+            detail=why,
+        )
+        return {
+            "work_items": [project_item(why)],
+            "failing_checks": failing,
+            "failing_at_start": at_start if at_start is not None else len(failing),
+            "page_scores": {},
+            "issues": report.issues,
+        }
 
     scores: dict[str, int] = {}
     mismatches: dict[str, list[tuple[str, str]]] = {}
@@ -596,7 +645,7 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     return {
         "work_items": items,
         "failing_checks": failing,
-        "failing_at_start": len(failing),
+        "failing_at_start": at_start if at_start is not None else len(failing),
         "page_scores": scores,
         "issues": report.issues,
     }
@@ -616,31 +665,16 @@ def pick_item(state: MigrationState) -> dict:
 
 
 def fix_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
-    """Run the refinement agent on one page. It edits the report's PBIR files directly and the
-    model's measures and calculated columns one at a time, each save validated; the review
-    decides whether the change is kept."""
+    """Run the refinement agent on one work item: a page, or the project while Desktop refuses it.
+    It edits the report's PBIR files directly and the model's measures and calculated columns one
+    at a time, each save validated; the review decides whether the change is kept."""
 
     item = state.current_item
     assert item is not None and state.workbook is not None and state.pbip_path is not None
     workbook, pbip_path = state.workbook, state.pbip_path
     project_dir = Path(pbip_path).parent
     files = ReportFiles(project_dir)
-    try:
-        current: dict[str, Any] = files.overview(item.page)
-    except ReportFileError as exc:
-        current = {"error": str(exc)}
-
-    references = state.references.get(item.page, [])
-    images = [
-        (f"Image: the Tableau original{f' (view {n} of {len(references)})' if len(references) > 1 else ''}.", Path(p))
-        for n, p in enumerate(references, 1)
-    ]
-    page_id = _page_id(read_project(project_dir), item.page)
-    shot = pictures.shot_path(pictures.work_dir(state.out_dir), page_id) if page_id else None
-    if shot is not None and shot.is_file():
-        images.append(("Image: the Power BI page now.", shot))
-    brief = build_brief(item, tableau_facts(workbook, item.page), current, images)
-
+    model = ModelFiles(project_dir)
     workbook_file = Path(state.input_path).name
 
     def check_page() -> str:
@@ -652,9 +686,28 @@ def fix_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
             lines += ["Newly failing (the review will refuse the change until these pass again):", *broke]
         if item.page in state.page_scores:
             lines.append("The picture is judged against Tableau after you finish.")
+        if item.kind == "project":
+            lines.append("Whether Desktop opens the project: call open_in_desktop.")
         return "\n".join(lines)
 
-    model = ModelFiles(project_dir)
+    if item.kind == "project":
+        brief = build_project_brief(item, state.desktop_refusal, model)
+    else:
+        try:
+            current: dict[str, Any] = files.overview(item.page)
+        except ReportFileError as exc:
+            current = {"error": str(exc)}
+        references = state.references.get(item.page, [])
+        images = [
+            (f"Image: the Tableau original{f' (view {n} of {len(references)})' if len(references) > 1 else ''}.", Path(p))
+            for n, p in enumerate(references, 1)
+        ]
+        page_id = _page_id(read_project(project_dir), item.page)
+        shot = pictures.shot_path(pictures.work_dir(state.out_dir), page_id) if page_id else None
+        if shot is not None and shot.is_file():
+            images.append(("Image: the Power BI page now.", shot))
+        brief = build_brief(item, tableau_facts(workbook, item.page), current, images)
+
     workspace = Workspace(pbip_path)
     pid = state.desktop_pid
 
@@ -675,7 +728,8 @@ def fix_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
         return errors, None
 
     context = runtime.context
-    tools = make_tools(files, item.page, lambda: report_errors(pbip_path), check_page, model, model_errors)
+    probe = _desktop_probe(state, context.max_desktop_probes) if item.kind == "project" else None
+    tools = make_tools(files, item.page, lambda: report_errors(pbip_path), check_page, model, model_errors, probe)
     run = run_agent(context.chat_model, tools, brief, context.max_agent_steps)
     report = MigrationReport()
     if run.error:
@@ -727,7 +781,7 @@ def review_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
     data_before = {k: v for k, v in state.failing_checks.items() if _is_data_key(k)}
     data_after = dict(data_before)
     opened = state.desktop_status == "open" and state.desktop_pid is not None
-    if opened:
+    if opened and item.kind == "page":  # the project item's pages are assessed afresh once it opens
         pages = None if model_changed else [item.page]
         found, note = _data_facts(state.desktop_pid, project, pages)
         if note:
@@ -755,7 +809,12 @@ def review_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
         if judged.error:
             report.add(IssueSeverity.INFO, "refine", item.page, f"Change not judged: {judged.error}.")
 
-    verdict = judge_verdict(item, state.failing_checks, after, score_before, score_after)
+    gate = after
+    if item.kind == "project":
+        # Desktop never had the project open before: what its engine finds now couldn't fail
+        # before, so it doesn't count as newly failing. The pages are assessed afresh next.
+        gate = {k: v for k, v in after.items() if k in state.failing_checks or not is_engine_key(k)}
+    verdict = judge_verdict(item, state.failing_checks, gate, score_before, score_after)
     if verdict.accepted:
         commit = workspace.commit(_commit_message(item.page, summary, verdict.reasons))
         if page_id:
@@ -815,6 +874,12 @@ def finalize_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -
             IssueSeverity.INFO, "refine", "budget",
             f"Not attempted (budget of {runtime.context.max_refine_items} agent runs): "
             + ", ".join(item.page for item in state.work_items) + ".",
+        )
+    if state.desktop_status == "refused":
+        report.add(
+            IssueSeverity.WARNING, "refine", PROJECT,
+            "The pages weren't refined: Power BI Desktop still refuses the project, and the pages are "
+            "assessed only once it opens.",
         )
     return {"desktop_pid": None, "issues": report.issues}
 
@@ -899,7 +964,7 @@ DataRoute = Literal["packaged_data", "source_connections"]
 DesktopRoute = Literal["desktop", "skip"]
 WorkRoute = Literal["work", "done"]
 FixRoute = Literal["sync", "review"]
-ReviewRoute = Literal["sync", "work", "done"]
+ReviewRoute = Literal["sync", "reassess", "work", "done"]
 SyncRoute = Literal["review", "work", "done"]
 
 
@@ -942,10 +1007,11 @@ def route_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> 
 
 
 def route_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> RefineRoute:
-    """After Desktop opened the project: refine when the run asks for it. Refinement needs
-    Desktop's evidence, so not when Desktop couldn't be used or refused the project."""
+    """After Desktop opened the project: refine when the run asks for it. A project Desktop
+    refuses is refined too (making it open is the first work item); not when Desktop couldn't be
+    used, since refinement needs its evidence."""
 
-    return "refine" if runtime.context.refine and state.desktop_status == "open" else "done"
+    return "refine" if runtime.context.refine and state.desktop_status in ("open", "refused") else "done"
 
 
 def route_work(state: MigrationState, runtime: Runtime[MigrationContext]) -> WorkRoute:
@@ -969,11 +1035,17 @@ def route_after_fix(state: MigrationState) -> FixRoute:
 def route_after_review(state: MigrationState, runtime: Runtime[MigrationContext]) -> ReviewRoute:
     """After the review: reopen Desktop when it isn't showing the files (a refused model change
     was reverted, a change was refused by Desktop, a reload failed and the change still awaits
-    its review); otherwise on to the next page, or done."""
+    its review); assess the pages once a change made the project open; otherwise on to the next
+    item, or done."""
 
     if state.desktop_status == "unavailable":
         return "done"
-    return "sync" if _desktop_stale(state) else route_work(state, runtime)
+    if _desktop_stale(state):
+        return "sync"
+    last = state.refine_log[-1] if state.refine_log else None
+    if state.current_item is None and last is not None and last.page == PROJECT and last.outcome == "accepted":
+        return "reassess"  # the project opens now: measure the pages with Desktop's evidence
+    return route_work(state, runtime)
 
 
 def route_after_sync(state: MigrationState, runtime: Runtime[MigrationContext]) -> SyncRoute:

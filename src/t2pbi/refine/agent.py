@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from t2pbi.desktop.refusal import DesktopRefusal
 from t2pbi.fidelity.derived import field_spec
 from t2pbi.fidelity.visual import image_block
 from t2pbi.ir.tableau_ir import TableauWorkbook, strip_brackets
@@ -35,9 +36,10 @@ from t2pbi.validate.pbir_cli import run_report_author
 
 SYSTEM_PROMPT = """\
 You repair one page of a Power BI report that was migrated automatically from Tableau, so that it
-shows what the Tableau original shows. The report is in PBIR format: one page.json per page and
-one visual.json per visual. You read those files, change them, and save them whole. The semantic
-model is in TMDL: you can add, change or delete its measures and calculated columns, one at a time.
+shows what the Tableau original shows (or the project itself, when Power BI Desktop won't open
+it). The report is in PBIR format: one page.json per page and one visual.json per visual. You
+read those files, change them, and save them whole. The semantic model is in TMDL: you can add,
+change or delete its measures and calculated columns, one at a time.
 
 How to work:
 - Read before you write: read_visual (or read_page) gives you the file as it is now.
@@ -105,6 +107,20 @@ of Sales, "profit ratio:measure" a model measure, "Order Date:month" a date by m
 - Maps stay azureMap (Microsoft is retiring map and filledMap, and the validator refuses them).
 - A sheet hidden in Tableau has no page of its own: it's a visual on its dashboard's page.
   Problems named "visual '<sheet>': ..." are about that visual.
+
+When the work is the project itself ("(project)"): Power BI Desktop refuses to open it, so no page
+can be checked until it does. You get what Desktop said (its message, and an image of its dialog)
+and the TMDL of the objects it names. Make it open with the smallest change to those objects;
+call open_in_desktop to see whether it opens now (about 40 seconds, a few tries per run). What
+makes Desktop refuse a project that passes the validators:
+- A circular dependency. A calculated column whose DAX transitions context (CALCULATE, a measure
+  reference) or scans its own table (FILTER(ALL('T')), SUMMARIZE('T', ...)) depends on every
+  column of its table, the calculated ones included; two such columns in one table are a cycle.
+  Remove the row's other filters (CALCULATE(..., ALLEXCEPT('T', 'T'[Key]...)) or ALL('T')), compute
+  it from the row's own columns, or make it a measure if it is an aggregate.
+- A sort-by column computed from the column it sorts (sortByColumn plus the expression is a cycle).
+- A measure name used twice in the model, or a measure named like a column of its table.
+Keep what the calculation means; don't delete an object unless nothing else works, and say so.
 
 Finish with ONE line, which becomes the commit message:
 "CHANGED: <what you changed>" or "NO CHANGE: <why nothing could be done>".
@@ -189,6 +205,40 @@ def build_brief(
     return content
 
 
+def build_project_brief(item: WorkItem, refusal: DesktopRefusal | None, model: ModelFiles) -> list[dict[str, Any]]:
+    """The first user message when Desktop refuses the project: what it said, the TMDL of the
+    objects it names, the model's calculated objects, and the image of its dialog."""
+
+    named: dict[str, str] = {}
+    for ref in refusal.objects if refusal else []:
+        table, _, name = ref.partition("[")
+        try:
+            named[ref] = model.read_object(table.strip("'").replace("''", "'"), name.rstrip("]"))
+        except ModelFileError as exc:
+            named[ref] = f"(not readable: {exc})"
+    calculated = {
+        table: [f"{o['kind']} {o['name']}" for o in model.objects(table) if o["kind"] == "measure" or o["calculated"]]
+        for table in model.tables()
+    }
+    lines = [
+        "Power BI Desktop refuses to open this project. Make it open.",
+        "",
+        "What Desktop said:",
+        refusal.summary if refusal else "(nothing readable)",
+    ]
+    if named:
+        lines += ["", "The objects it names, as they are now:"]
+        for ref, tmdl in named.items():
+            lines += [f"{ref}:", tmdl, ""]
+    lines += ["The model's measures and calculated columns, per table:", json.dumps(calculated, indent=1, ensure_ascii=False)]
+    if item.feedback:
+        lines += ["", "An earlier attempt was refused by the review:", *[f"- {f}" for f in item.feedback]]
+    content: list[dict[str, Any]] = [{"type": "text", "text": "\n".join(lines)}]
+    if refusal and refusal.image and Path(refusal.image).is_file():
+        content += [{"type": "text", "text": "Image: Desktop's dialog."}, image_block(Path(refusal.image))]
+    return content
+
+
 # Lookup answers longer than this are cut (a formatting search can run to several KB).
 _LOOKUP_LIMIT = 6000
 
@@ -200,12 +250,14 @@ def make_tools(
     run_checks: Callable[[], str],
     model: ModelFiles | None = None,
     validate_model: Callable[[], tuple[list[str], str | None]] | None = None,
+    try_in_desktop: Callable[[], str] | None = None,
 ) -> list:
     """The agent's tools. Reads and writes default to its own page but may name another (a
     viz-in-tooltip link is set on the host page's visual). Every report save is followed by
     ``validate`` and every model save by ``validate_model`` (its errors, and a note when the
     model engine couldn't check the DAX); the errors are returned with the save. Refusals come
-    back as text. Without ``model``, the agent has no model tools.
+    back as text. Without ``model``, the agent has no model tools; with ``try_in_desktop`` (while
+    Desktop refuses the project) it can open the project to see whether a change made it open.
 
     One lock serializes the tools: when the model asks for several tool calls in one message, the
     agent's tool node runs them on parallel threads, and two saves of one file would otherwise
@@ -323,10 +375,18 @@ def make_tools(
         assert model is not None
         return saved_model(model.delete_object(table, name))
 
+    def open_in_desktop() -> str:
+        """Open the project as it is now in Power BI Desktop (about 40 seconds; a few tries per
+        run): whether it opens, or what Desktop says when it still refuses it."""
+        assert try_in_desktop is not None
+        return try_in_desktop()
+
     tools = [list_pages, read_page, read_visual, write_page, write_visual, list_model_fields,
              lookup_visual_type, lookup_formatting, encode_literal, check_page]
     if model is not None and validate_model is not None:
         tools += [list_model_objects, read_model_object, write_model_object, delete_model_object]
+    if try_in_desktop is not None:
+        tools.append(open_in_desktop)
     return [StructuredTool.from_function(guarded(fn), name=fn.__name__, description=fn.__doc__) for fn in tools]
 
 
