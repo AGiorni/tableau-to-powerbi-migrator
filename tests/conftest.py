@@ -54,6 +54,97 @@ def pytest_runtest_setup(item):
     pytest.skip(message)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_desktop(monkeypatch):
+    """No test launches a real Power BI Desktop: every run now opens one after validation, so a
+    test that validates must pass ``use_desktop=False`` or fake Desktop (``fake_desktop``). A test
+    that fakes the Bridge itself patches ``_run`` and overrides this."""
+
+    from t2pbi.desktop import bridge
+
+    def refuse(*args: str, **kwargs: Any) -> dict:
+        pytest.fail(
+            f"this test reached the real Desktop Bridge ({' '.join(args)}): pass use_desktop=False, "
+            "or use the fake_desktop fixture"
+        )
+
+    monkeypatch.setattr(bridge, "_run", refuse)
+
+
+class FakeDesktop:
+    """Power BI Desktop, faked for the graph: each open gets a new pid from 100.
+
+    Set ``refuses`` (project folder -> a dialog title, or None) to have Desktop refuse the files it
+    is given, ``unavailable`` (project folder -> an error, or None) to have it fail for this
+    machine's reasons, ``reload_error`` for reloads, ``load_error`` for the data refresh, and
+    ``broken`` (measure -> error) for the engine's measure check.
+    """
+
+    def __init__(self) -> None:
+        self.opened: list[int] = []
+        self.closed: list[int] = []
+        self.reloads: list[int] = []
+        self.refuses: Callable[[Path], str | None] = lambda _dir: None
+        self.unavailable: Callable[[Path], str | None] = lambda _dir: None
+        self.reload_error: Callable[[int], str | None] = lambda _pid: None
+        self.load_error: Callable[[Path], str | None] = lambda _dir: None
+        self.broken: dict[str, str] = {}
+        self.project_dir: Path | None = None
+        self._next = 100
+
+    def open_report(self, pbip: Path, timeout: float = 300.0, evidence_dir: Path | None = None) -> int:
+        from t2pbi.desktop import bridge
+
+        self.project_dir = Path(pbip).parent
+        title = self.refuses(self.project_dir)
+        if title:
+            raise bridge.ProjectRefused(f"Desktop refused {Path(pbip).name}: it showed '{title}'", title=title)
+        error = self.unavailable(self.project_dir)
+        if error:
+            raise bridge.BridgeError(error)
+        pid, self._next = self._next, self._next + 1
+        self.opened.append(pid)
+        return pid
+
+    def reload(self, pid: int) -> None:
+        from t2pbi.desktop import bridge
+
+        self.reloads.append(pid)
+        error = self.reload_error(pid)
+        if error:
+            raise bridge.BridgeError(error)
+
+    def close(self, pid: int) -> None:
+        self.closed.append(pid)
+
+    async def load_data(self, _pid: int) -> None:
+        from t2pbi.desktop.modeling import ModelingError
+
+        error = self.load_error(self.project_dir) if self.project_dir else None
+        if error:
+            raise ModelingError(error)
+
+    async def broken_measures(self, _pid: int, _measures: dict[str, str]) -> dict[str, str]:
+        return dict(self.broken)
+
+
+@pytest.fixture
+def fake_desktop(monkeypatch) -> FakeDesktop:
+    """Power BI Desktop faked for the graph (see :class:`FakeDesktop`); the data facts are empty
+    and the visual judge isn't asked unless a test patches them."""
+
+    from t2pbi.desktop import bridge
+    from t2pbi.graph import nodes
+
+    fake = FakeDesktop()
+    for name in ("open_report", "reload", "close"):
+        monkeypatch.setattr(bridge, name, getattr(fake, name))
+    monkeypatch.setattr(nodes, "load_data", fake.load_data)
+    monkeypatch.setattr(nodes, "broken_measures", fake.broken_measures)
+    monkeypatch.setattr(nodes, "_data_facts", lambda _pid, _project, pages=None: ({}, None))
+    return fake
+
+
 @pytest.fixture
 def superstore_twb() -> Path:
     return SAMPLES / "superstore" / "superstore.twb"

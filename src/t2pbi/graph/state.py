@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from t2pbi.desktop.refusal import DesktopRefusal
 from t2pbi.ingest.extracts import ExportedTable
 from t2pbi.ir.powerbi_ir import PBIModel, PBIReportPage
 from t2pbi.ir.tableau_ir import TableauCalculatedField, TableauWorkbook
@@ -61,21 +62,30 @@ class MigrationState(BaseModel):
     # assemble
     pbip_path: str | None = None
 
-    # Refinement (only with MigrationContext.refine).
-    # prepare_workspace: the project's git baseline commit.
-    refine_baseline: str | None = None
-    # open_desktop: the Power BI Desktop process showing the project (None = no pictures), and the
-    # user's Tableau screenshots per page name (pages without any aren't judged).
+    # open_desktop, then sync_desktop: Power BI Desktop on the project. Every run proves the
+    # project opens in it. Status: "open" (desktop_pid shows it), "refused" (Desktop wouldn't load
+    # these files: a fact about the project, with desktop_refusal saying why) or "unavailable"
+    # (Desktop couldn't be used on this machine: the project isn't verified).
+    desktop_status: Literal["open", "refused", "unavailable"] | None = None
     desktop_pid: int | None = None
-    references: dict[str, list[str]] = Field(default_factory=dict)
-    # open_desktop / sync_desktop: the fingerprint of the model Desktop loaded (Desktop reloads the
-    # report from disk, never the model, so a model change means reopening it), and what its engine
-    # found wrong with that model ("(model)::validator: engine: ..." -> detail).
+    desktop_refusal: DesktopRefusal | None = None
+    # The fingerprints of the model and the report Desktop was given (Desktop reloads the report
+    # from disk, never the model, so a model change means reopening it), and what Desktop found
+    # wrong with that project: "(project)::opens in Desktop" when it refused it, else its engine's
+    # findings ("(model)::validator: engine: ..." -> detail).
     desktop_model: str | None = None
+    desktop_report: str | None = None
     model_facts: dict[str, str] = Field(default_factory=dict)
-    # assess, then kept current by review_item: pages still to work on (one item per page), the
-    # failing derived checks and validator errors ("<page>::<check>" -> detail; a validator
-    # error's check starts "validator: ") and the judge's score per page.
+
+    # Refinement (only with MigrationContext.refine).
+    # prepare_workspace: the project's git baseline commit, and the user's Tableau screenshots per
+    # page name (pages without any aren't judged).
+    refine_baseline: str | None = None
+    references: dict[str, list[str]] = Field(default_factory=dict)
+    # assess, then kept current by review_item: what's still to work on (one item per page, or the
+    # project itself while Desktop refuses it), the failing derived checks and validator errors
+    # ("<page>::<check>" -> detail; a validator error's check starts "validator: ") and the
+    # judge's score per page.
     work_items: list[WorkItem] = Field(default_factory=list)
     failing_checks: dict[str, str] = Field(default_factory=dict)
     failing_at_start: int = 0
@@ -108,14 +118,18 @@ class MigrationContext:
     # Translate passes per calculated field: the first attempt plus repairs.
     max_translation_attempts: int = 2
     # After validation, let the refinement agent fix what the first pass got wrong (needs
-    # validation on; Power BI Desktop for the review). Off by default.
+    # validation and Power BI Desktop on). Off by default.
     refine: bool = False
     # Agent runs in one refinement (a retry of a refused page counts), and model calls per run.
     max_refine_items: int = 10
     max_agent_steps: int = 25
-    # Open Power BI Desktop during refinement: its model engine checks the agent's DAX and finds
-    # visuals with no data, and pages with Tableau screenshots are compared with them. Off (or
-    # Desktop missing), the review uses the checks alone.
+    # Times one agent run may open the project in Desktop to test it (about 40 s each): while
+    # Desktop refuses the project, that is the agent's only way to see whether a change helps.
+    max_desktop_probes: int = 4
+    # Open the project in Power BI Desktop after validation: every run proves the project opens,
+    # with its data loaded and its measures checked by the engine. Required: the CLI won't start
+    # without Desktop's tools and always opens it. Off only in tests and offline scoring (no
+    # Desktop there); refinement needs it, so ingest refuses refine without it.
     use_desktop: bool = True
     # The user's Tableau screenshots: one subfolder per sheet, named after it, with one or more
     # images (t2pbi.fidelity.references). Only pages with some are compared with a picture.

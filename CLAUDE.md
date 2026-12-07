@@ -100,12 +100,15 @@ Microsoft's Power BI tools are pinned in `tools/package.json`; install them with
 `dotnet publish tools/tmdl-validate -c Release -o tools/tmdl-validate/bin/publish` (set
 `DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1` first, or the `dotnet` CLI can hang after the build
 on a background workload check). `t2pbi/toolchain.py` finds the pinned copies before anything on
-PATH. The two validators (TMDL and PBIR) are **required** (the user's decision, 2026-12-07): the
-CLI won't start without them and has no flag to skip validation; `run_output_validation=False`
-is for tests and offline scoring only. Every other caller treats a missing tool as "skip this
-step". Tests that need a tool are
+PATH. The two validators (TMDL and PBIR) and Power BI Desktop are **required** (the user's
+decisions, 2026-12-07): every run validates the project and proves it opens in Desktop, and the
+CLI won't start without their tools and has no flag to skip them. `run_output_validation=False`
+and `use_desktop=False` are for tests and offline scoring only. Every other caller treats a
+missing tool as "skip this step". Tests that need a tool are
 marked `@pytest.mark.external("<tool>")` and skipped without it; `T2PBI_REQUIRE_TOOLS=1` (set in
-CI) makes them fail instead.
+CI) makes them fail instead. **No test launches a real Desktop**: an autouse guard in
+`tests/conftest.py` fails any test that reaches the Bridge; fake it with the `fake_desktop`
+fixture, or pass `use_desktop=False`.
 
 CI (`.github/workflows/ci.yml`, GitHub Actions on Windows) installs every tool and runs the
 checks above. It runs only when started by hand (`gh workflow run ci.yml`, or the Actions tab):

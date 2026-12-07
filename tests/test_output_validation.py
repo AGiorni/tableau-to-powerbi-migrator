@@ -21,7 +21,7 @@ _VALIDATOR_STAGES = ("tmdl", "pbir")
 @pytest.mark.external("tmdl-validate", "powerbi-report-author")
 @pytest.mark.parametrize("workbook", _SAMPLES, ids=lambda p: p.stem)
 def test_sample_passes_both_validators(workbook, tmp_path):
-    result = migrate(workbook, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=True))
+    result = migrate(workbook, tmp_path, MigrationContext(chat_model=NoAnswerChat(), use_desktop=False))
 
     issues = [i for i in result.report.issues if i.stage in _VALIDATOR_STAGES]
     errors = [f"{i.stage} {i.object_name}: {i.message}" for i in issues if i.severity is IssueSeverity.ERROR]

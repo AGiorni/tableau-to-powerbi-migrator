@@ -24,11 +24,12 @@ graph TD
     assemble -.->|validate| validate_tmdl
     assemble -.->|skip| END([end])
     validate_tmdl --> validate_pbir
-    validate_pbir -.->|refine| prepare_workspace
-    validate_pbir -.->|done| END
-    prepare_workspace -.->|desktop| open_desktop
-    prepare_workspace -.->|checks_only| assess
-    open_desktop --> assess
+    validate_pbir -.->|desktop| open_desktop
+    validate_pbir -.->|skip| END
+    open_desktop -.->|refine| prepare_workspace
+    open_desktop -.->|done| close_desktop
+    close_desktop --> END
+    prepare_workspace --> assess
     assess -.->|work| pick_item
     assess -.->|done| finalize_refine
     pick_item --> fix_item
@@ -95,14 +96,29 @@ pytest
 Settings and secrets live in `.env` (gitignored); `.env.example` lists them all. Real
 environment variables take precedence over the file.
 
-Required: every written project is validated, and `t2pbi migrate` won't start without both
-validators: Microsoft's pinned Power BI tools, with `powerbi-report-author` for the report (needs
-Node.js), and the TMDL validator for the model (needs a .NET 8 or later SDK).
+Required: every written project is validated and then opened in Power BI Desktop, and
+`t2pbi migrate` won't start without the tools for both:
+- Microsoft's pinned Power BI tools (`npm ci` in `tools/`, needs Node.js): `powerbi-report-author`
+  validates the report, the Desktop Bridge opens Desktop, and the Authoring MCP server loads the
+  data and checks the measures.
+- The TMDL validator for the model (needs a .NET 8 or later SDK).
+- Power BI Desktop on Windows, signed in once. For the Microsoft Store version, set
+  `PBI_DESKTOP_PATH` in `.env` to its `PBIDesktop.exe`.
+- Your acceptance of the Authoring MCP server's EULA
+  (https://go.microsoft.com/fwlink/?LinkId=2381247): set `PBI_MODELING_MCP_ACCEPT_EULA=true` in
+  `.env`. t2pbi never accepts it for you.
 
 ```powershell
 cd tools; npm ci; cd ..
 dotnet publish tools\tmdl-validate -c Release -o tools\tmdl-validate\bin\publish
 ```
+
+Every run proves the project opens: Desktop opens it, loads its data and has its engine check
+every measure (about a minute on Book1). A project Desktop refuses is an error in the report,
+with what Desktop said: its dialog's message, read from an image of it, names the objects at
+fault (for example a circular dependency between two calculated columns). If Desktop can't be
+used on the machine (not signed in, a hang), the project is written but reported as not
+verified.
 
 Run a migration (needs Azure OpenAI: `T2PBI_AZURE_OPENAI_*` in `.env`, see `.env.example`):
 
@@ -150,9 +166,7 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
   validator error fixed); otherwise it's reverted and the page gets one retry with the reasons.
 - The project is always written. The CLI exits with 1 when errors remain in it at the end (after
   refinement, the validators' verdict on the final files counts), so scripts and CI can tell.
-- Desktop needs the Desktop Bridge (`npm ci` in `tools/`) and the Authoring MCP's EULA accepted
-  by you (`PBI_MODELING_MCP_ACCEPT_EULA=true`) to load the data; without them, or with
-  `--no-desktop`, the review uses the checks alone.
+- Refinement needs Power BI Desktop's evidence, so it runs only on a project Desktop opened.
 
 ### Watching a run
 

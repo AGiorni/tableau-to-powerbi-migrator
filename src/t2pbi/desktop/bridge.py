@@ -23,6 +23,7 @@ import sys
 import time
 from pathlib import Path
 
+from t2pbi.desktop.refusal import capture_dialog
 from t2pbi.toolchain import command, find_node_tool, run_tool
 
 _CLI = "powerbi-desktop"
@@ -33,7 +34,8 @@ _POLL_SECONDS = 3.0
 _LAUNCHED: set[int] = set()
 # Dialog titles meaning Desktop refused the project: it will never open it. "Issues were found"
 # is the load check of a PBIP's definition (a circular dependency between measures, a duplicate
-# name, ...); its text is web content UI Automation can't read, only the title.
+# name, ...); its text is web content UI Automation can't read, so the dialog's window is captured
+# as an image before it is closed (t2pbi.desktop.refusal).
 _REFUSALS = ("Issues were found",)
 # Another dialog (a sign-in, a prompt) holding the load this long with no file open is reported
 # instead of waiting out the whole timeout.
@@ -54,6 +56,16 @@ foreach ($main in $AE::RootElement.FindAll($scope::Children, $byPid)) {{
 
 class BridgeError(RuntimeError):
     """The Desktop Bridge CLI failed or Desktop never became ready."""
+
+
+class ProjectRefused(BridgeError):
+    """Desktop refused the project: a fact about the files, not about this machine. ``image`` is
+    the refusal dialog's window, when it could be captured."""
+
+    def __init__(self, message: str, title: str, image: Path | None = None) -> None:
+        super().__init__(message)
+        self.title = title
+        self.image = image
 
 
 def available() -> bool:
@@ -121,13 +133,15 @@ def _same_file(a: str | Path, b: str | Path) -> bool:
     return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
 
 
-def open_report(pbip: Path, timeout: float = 300.0) -> int:
+def open_report(pbip: Path, timeout: float = 300.0, evidence_dir: Path | None = None) -> int:
     """Launch a Desktop on ``pbip`` and wait until it has the project open and accepts operations;
     returns that Desktop's process id.
 
     The Desktop is the one with a new pipe (not there before the launch) and ``pbip`` open: never
     a Desktop another run (or the user) had open, even one showing a file of the same name. If
-    none shows up in time, the launched process is closed.
+    none shows up in time, the launched process is closed. Raises :class:`ProjectRefused` when
+    Desktop refuses the project (its dialog's image saved in ``evidence_dir``, if given), and
+    :class:`BridgeError` for anything else.
     """
 
     pbip = Path(pbip).resolve()
@@ -155,7 +169,7 @@ def open_report(pbip: Path, timeout: float = 300.0) -> int:
                 _LAUNCHED.add(pid)
                 return pid
             if not opened:
-                _check_dialogs(pid, pbip, launched, shown)
+                _check_dialogs(pid, pbip, launched, shown, evidence_dir)
         time.sleep(_POLL_SECONDS)
     if launched:
         close(launched)
@@ -168,24 +182,28 @@ def open_report(pbip: Path, timeout: float = 300.0) -> int:
     )
 
 
-def _check_dialogs(pid: int, pbip: Path, launched: int | None, shown: dict[tuple[int, str], float]) -> None:
+def _check_dialogs(
+    pid: int, pbip: Path, launched: int | None, shown: dict[tuple[int, str], float], evidence_dir: Path | None = None
+) -> None:
     """Fail fast when a new Desktop, still without a file, shows a dialog: at once for one meaning
     Desktop refused the project, after a grace period for any other (sign-in, prompt).
 
-    A refused Desktop is closed: it never becomes usable, and left open it piles up across runs
-    (with no file open it can't be told apart from another run's by its project, but it is dead
-    for any run)."""
+    A refused Desktop is closed, after its dialog is captured: it never becomes usable, and left
+    open it piles up across runs (with no file open it can't be told apart from another run's by
+    its project, but it is dead for any run)."""
 
     now = time.monotonic()
     for title in dialogs(pid):
         if title in _REFUSALS:
+            image = capture_dialog(pid, title, evidence_dir / f"refused-{pid}.png") if evidence_dir else None
             close(pid)
             if launched:
                 close(launched)
-            raise BridgeError(
+            raise ProjectRefused(
                 f"Desktop refused {pbip.name}: it showed '{title}' (a problem in the project's "
                 "definition, such as a circular dependency between measures or calculated columns, or "
-                "a duplicate name; Desktop shows the details but doesn't expose them to automation)."
+                "a duplicate name)",
+                title=title, image=image,
             )
         first = shown.setdefault((pid, title), now)
         if now - first >= _DIALOG_GRACE_SECONDS:

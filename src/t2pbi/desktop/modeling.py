@@ -20,8 +20,8 @@ from typing import Any, Self
 from t2pbi.desktop.bridge import child_processes
 from t2pbi.toolchain import find_node_tool
 
-_SERVER = "powerbi-modeling-mcp-win32-x64"  # the platform binary the npm package installs
-_EULA_VARIABLE = "PBI_MODELING_MCP_ACCEPT_EULA"
+SERVER = "powerbi-modeling-mcp-win32-x64"  # the platform binary the npm package installs
+EULA_VARIABLE = "PBI_MODELING_MCP_ACCEPT_EULA"
 
 
 class ModelingError(RuntimeError):
@@ -29,7 +29,7 @@ class ModelingError(RuntimeError):
 
 
 def eula_accepted() -> bool:
-    return os.getenv(_EULA_VARIABLE, "").strip().lower() in ("1", "true", "yes")
+    return os.getenv(EULA_VARIABLE, "").strip().lower() in ("1", "true", "yes")
 
 
 class ModelingServer:
@@ -49,9 +49,9 @@ class ModelingServer:
         if not eula_accepted():
             raise ModelingError(
                 f"The Power BI Authoring MCP server needs its EULA accepted by you: review "
-                f"https://go.microsoft.com/fwlink/?LinkId=2381247, then set {_EULA_VARIABLE}=true."
+                f"https://go.microsoft.com/fwlink/?LinkId=2381247, then set {EULA_VARIABLE}=true."
             )
-        exe = find_node_tool(_SERVER)
+        exe = find_node_tool(SERVER)
         if exe is None:
             raise ModelingError("powerbi-modeling-mcp not installed (npm ci in tools/)")
         params = StdioServerParameters(command="cmd", args=["/c", exe, self._mode], env=dict(os.environ))

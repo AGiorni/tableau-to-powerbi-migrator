@@ -20,7 +20,7 @@ def _retitle(results: list[str]) -> dict:
 
 
 def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat,
-                                                              first_pass_without):
+                                                              first_pass_without, fake_desktop):
     first_pass_without(titles=[KPI])  # a problem for the agent to fix
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
@@ -31,7 +31,7 @@ def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_sheets_twb, 
     ]])
     out = io.StringIO()
     context = MigrationContext(
-        chat_model=chat, refine=True, use_desktop=False, max_refine_items=1, max_translation_attempts=1,
+        chat_model=chat, refine=True, max_refine_items=1, max_translation_attempts=1,
         callbacks=(LiveLog(stream=out, max_agent_steps=25),),
     )
 

@@ -335,7 +335,8 @@ html { scroll-behavior: smooth; }
     {"label": "Translate calculations", "note": "first pass", "rows": [4, 5]},
     {"label": "Write the project", "note": "first pass", "rows": [6, 7]},
     {"label": "Validate the files", "note": "first pass", "rows": [8, 9]},
-    {"label": "Refine", "note": "opt-in: --refine", "rows": [10, 16]}
+    {"label": "Open in Desktop", "note": "every run", "rows": [10, 10]},
+    {"label": "Refine", "note": "opt-in: --refine", "rows": [11, 16]}
   ],
   "tools": {
     "llm": {"short": "LLM", "name": "Azure OpenAI", "family": "llm", "what": "The chat model in MigrationContext.chat_model. Required; an unusable answer takes the step's failure path, which is reported."},
@@ -354,6 +355,7 @@ html { scroll-behavior: smooth; }
     "local": "local"
   },
   "changes": [
+    {"date": "7 Dec", "text": "Every run proves the project opens in Desktop (open_desktop moved into the first pass, then close_desktop). A refused project is an ERROR with what Desktop said, read from its dialog; Desktop that can't be used leaves the project unverified. --no-desktop and the checks-only route are gone.", "nodes": ["open_desktop", "close_desktop", "prepare_workspace", "validate_pbir"]},
     {"date": "7 Dec", "text": "validate_model is gone: TOM (validate_tmdl) catches its duplicate-table and relationship checks. Both validators are required, and --no-validate is gone.", "nodes": ["assemble", "validate_tmdl", "validate_pbir"]},
     {"date": "1 Dec", "text": "The LLM is required: the no-LLM route (flag_untranslated) and --no-llm are gone; a model that can't help takes each step's failure path.", "nodes": ["__start__", "ingest", "map_model", "translate_expressions"]},
     {"date": "1 Dec", "text": "The agent edits the model (measures, calculated columns); sync_desktop reopens Desktop after a model change, or when it stops answering; Desktop opens without screenshots too.", "nodes": ["fix_item", "sync_desktop", "review_item", "open_desktop"]},
@@ -373,11 +375,14 @@ html { scroll-behavior: smooth; }
     "pages": "The Power BI IR report: pages, visuals, their fields and roles.",
     "extracts": "A .twbx's packaged data, exported to CSV (datasource -> table -> file).",
     "pbip_path": "The written <name>.pbip; from here on, the files on disk are what the graph works on.",
+    "desktop_status": "Whether Desktop opens the project: open, refused (a fact about the files) or unavailable (this machine couldn't run it: the project isn't verified).",
+    "desktop_pid": "The Power BI Desktop showing the project, while one is open.",
+    "desktop_refusal": "What Desktop said when it refused the project: the dialog's title, its message read from an image of it, the objects it names, the image.",
+    "desktop_model": "Fingerprint of the model Desktop was given; differs from the files' after a model change (None = reopen it).",
+    "desktop_report": "Fingerprint of the report Desktop was given; a reload brings it up to date.",
+    "model_facts": "What Desktop found wrong with the project: that it refuses it, or its engine's findings (broken measures, a refresh that failed).",
     "refine_baseline": "The git commit of the first pass.",
-    "desktop_pid": "The Power BI Desktop showing the project (None = checks only).",
     "references": "The user's Tableau screenshots per page name.",
-    "desktop_model": "Fingerprint of the model Desktop loaded; differs from the files' after a model change (None = reopen it).",
-    "model_facts": "What Desktop's engine found wrong with the model: broken measures, a refresh that failed.",
     "work_items": "Pages still to work on, one item per page, with their problems.",
     "failing_checks": "Every failing check, validator error and data fact, \"<page>::<check>\" -> detail; what the review compares with.",
     "failing_at_start": "How many were failing when refinement began.",
@@ -396,21 +401,22 @@ html { scroll-behavior: smooth; }
     "refine": "Run the refinement stage (--refine).",
     "max_refine_items": "Agent runs in one refinement, retries included (default 10).",
     "max_agent_steps": "Model calls per agent run (default 25).",
-    "use_desktop": "Open Power BI Desktop during refinement (--no-desktop turns it off).",
+    "max_desktop_probes": "Times one agent run may open the project in Desktop to test it (default 4).",
+    "use_desktop": "Open the project in Power BI Desktop after validation. Always on from the CLI (Desktop's tools are required); off only in tests and offline scoring. Refinement needs it.",
     "reference_images": "Folder of the user's Tableau screenshots, one subfolder per sheet (--reference-images).",
     "use_packaged_data": "Load a .twbx's packaged extract instead of its live connections (--use-packaged-data).",
     "callbacks": "LangChain callback handlers watching the run (the live log); every node's events go to them."
   },
   "nodes": [
     {"id": "__start__", "label": "START", "row": 0, "col": 1, "kind": "terminal", "card": "t2pbi migrate · tests → migrate()",
-     "does": "The CLI (or a test) builds a MigrationContext and invokes the graph with the two inputs. There is no other way to run a migration. The chat model is required: the CLI stops when Azure OpenAI isn't configured, and ingest refuses a context without one. So are both validators: the CLI stops when either isn't installed.",
+     "does": "The CLI (or a test) builds a MigrationContext and invokes the graph with the two inputs. There is no other way to run a migration. The chat model is required: the CLI stops when Azure OpenAI isn't configured, and ingest refuses a context without one. So are both validators and Desktop's tools (the Bridge, the Authoring MCP and its accepted EULA): the CLI stops when any is missing.",
      "reads": [], "writes": ["input_path", "out_dir"], "context": ["callbacks"], "tools": [],
      "code": ["cli.py", "graph/pipeline.py migrate()"]},
     {"id": "ingest", "row": 1, "col": 1, "card": "read .twb / .twbx → Tableau IR",
      "does": "Opens the .twb, or the .twb inside a .twbx, and parses it into the Tableau IR: datasources, columns, calculations (LOD flagged), joins, parameters, worksheets with their shelves, hidden sheets, dashboard zones.",
-     "reads": ["input_path"], "writes": ["workbook", "issues"], "context": [], "tools": [],
+     "reads": ["input_path"], "writes": ["workbook", "issues"], "context": ["chat_model", "refine", "run_output_validation", "use_desktop", "use_packaged_data"], "tools": [],
      "code": ["ingest/loader.py", "parse/tableau_parser.py", "ir/tableau_ir.py"],
-     "fails": "A missing or malformed workbook, or a context without a chat model, raises here and stops the run: the only node that does."},
+     "fails": "A missing or malformed workbook, a context without a chat model, or refinement without the validators or Desktop raises here and stops the run: the only node that does."},
     {"id": "unpack_extracts", "row": 2, "col": 2, "card": ".twbx extract → CSV (opt-in)", "changed": "27 Nov",
      "does": "Exports every table of the .twbx's Hyper extracts to <out>/data/*.csv, so the model loads the packaged data instead of the workbook's own connections. For previews and the local corpus; a real migration keeps the live source.",
      "reads": ["input_path", "out_dir", "workbook"], "writes": ["extracts", "issues"], "context": [],
@@ -453,16 +459,20 @@ html { scroll-behavior: smooth; }
      "reads": ["pbip_path"], "writes": ["issues"], "context": [], "tools": [["author", "validates the report files"]],
      "code": ["validate/pbir_cli.py", "validate/report_refs.py"],
      "fails": "Required: the CLI won't start without it. If it doesn't run anyway, a WARNING says the report wasn't validated (the reference check still runs)."},
-    {"id": "prepare_workspace", "row": 10, "col": 1, "card": "output folder → git, baseline",
-     "does": "Makes the output folder a git repository and commits the first pass as the baseline. Every kept change will be one commit on top; a refused one is reset.",
-     "reads": ["pbip_path"], "writes": ["refine_baseline", "issues"], "context": [], "tools": [["git", "init and the baseline commit"]],
-     "code": ["refine/workspace.py"]},
-    {"id": "open_desktop", "row": 11, "col": 1, "card": "own Desktop, data, engine check", "changed": "1 Dec",
-     "does": "Matches the user's Tableau screenshots to pages, opens the project in a Power BI Desktop of its own, loads the data through the model engine, records a fingerprint of the model it loaded and checks every measure with the engine. Opens even without screenshots: the engine is evidence of its own.",
-     "reads": ["pbip_path", "workbook"], "writes": ["desktop_pid", "desktop_model", "model_facts", "references", "issues"], "context": ["reference_images"],
-     "tools": [["bridge", "opens the project and finds its own Desktop"], ["mcp", "loads the data; checks every measure"]],
-     "code": ["desktop/bridge.py", "desktop/session.py", "validate/model_engine.py", "fidelity/references.py"],
-     "fails": "No Bridge, no EULA or Desktop trouble: refinement goes on with checks only."},
+    {"id": "open_desktop", "row": 10, "col": 1, "card": "prove it opens: data, measures", "changed": "7 Dec",
+     "does": "Every run opens the project in a Power BI Desktop of its own, loads the data and has the model engine check every measure: a project the validators pass can still be one Desktop won't load. A broken measure is an ERROR, data that doesn't load a WARNING (a source this machine can't reach does that too). Records fingerprints of the model and report Desktop was given.",
+     "reads": ["pbip_path", "out_dir"], "writes": ["desktop_status", "desktop_pid", "desktop_refusal", "desktop_model", "desktop_report", "model_facts", "issues"], "context": ["refine"],
+     "tools": [["bridge", "opens the project, finds its own Desktop, captures a refusal dialog"], ["mcp", "loads the data; checks every measure"]],
+     "code": ["desktop/bridge.py", "desktop/refusal.py", "desktop/session.py", "validate/model_engine.py"],
+     "fails": "Desktop refuses the project: an ERROR with what it said, read from an image of its dialog (Windows' OCR), and the objects it names. Desktop can't be used (sign-in, hang): an ERROR that the project isn't verified. Either way, no refinement."},
+    {"id": "close_desktop", "row": 10, "col": 2, "card": "close Desktop", "changed": "7 Dec",
+     "does": "Closes the Desktop the run opened when no refinement follows.",
+     "reads": ["desktop_pid"], "writes": ["desktop_pid"], "context": [], "tools": [["bridge", "closes Desktop"]],
+     "code": ["graph/nodes.py"]},
+    {"id": "prepare_workspace", "row": 11, "col": 1, "card": "git baseline, screenshots", "changed": "7 Dec",
+     "does": "Makes the output folder a git repository and commits the first pass as the baseline: every kept change will be one commit on top, a refused one is reset. Matches the user's Tableau screenshots to pages, for the judge.",
+     "reads": ["pbip_path", "workbook"], "writes": ["refine_baseline", "references", "issues"], "context": ["reference_images"], "tools": [["git", "init and the baseline commit"]],
+     "code": ["refine/workspace.py", "fidelity/references.py"]},
     {"id": "assess", "row": 12, "col": 1, "card": "work list: what's wrong per page", "changed": "30 Nov",
      "does": "Builds the work list, one item per page, from checks derived from the workbook, validator errors, problems in the report, the engine (visuals with no data) and, for pages with screenshots, the judge comparing Desktop's settled screenshot with Tableau's. Records every failing check: the baseline the review compares with.",
      "reads": ["workbook", "input_path", "pbip_path", "out_dir", "issues", "desktop_pid", "references", "model_facts"], "writes": ["work_items", "failing_checks", "failing_at_start", "page_scores", "issues"],
@@ -518,11 +528,12 @@ html { scroll-behavior: smooth; }
     {"from": "assemble", "to": "validate_tmdl", "route": "validate", "when": "always, from the CLI", "ctx": ["run_output_validation"], "shape": ["down"]},
     {"from": "assemble", "to": "__end__", "route": "skip", "when": "tests and offline scoring only; the CLI always validates", "ctx": ["run_output_validation"], "shape": ["stub", 35]},
     {"from": "validate_tmdl", "to": "validate_pbir", "shape": ["down"]},
-    {"from": "validate_pbir", "to": "prepare_workspace", "route": "refine", "when": "--refine", "ctx": ["refine"], "shape": ["down"]},
-    {"from": "validate_pbir", "to": "__end__", "route": "done", "when": "otherwise", "ctx": ["refine"], "shape": ["stub", 35]},
-    {"from": "prepare_workspace", "to": "open_desktop", "route": "desktop", "when": "Desktop allowed (the default)", "ctx": ["use_desktop"], "shape": ["down"]},
-    {"from": "prepare_workspace", "to": "assess", "route": "checks_only", "when": "--no-desktop", "ctx": ["use_desktop"], "shape": ["chanL", 316, 35, 22, 10]},
-    {"from": "open_desktop", "to": "assess", "shape": ["down"]},
+    {"from": "validate_pbir", "to": "open_desktop", "route": "desktop", "when": "always, from the CLI", "ctx": ["use_desktop"], "shape": ["down"]},
+    {"from": "validate_pbir", "to": "__end__", "route": "skip", "when": "tests and offline scoring only", "ctx": ["use_desktop"], "shape": ["stub", 35]},
+    {"from": "open_desktop", "to": "prepare_workspace", "route": "refine", "when": "--refine, and Desktop opened the project", "ctx": ["refine"], "shape": ["down"]},
+    {"from": "open_desktop", "to": "close_desktop", "route": "done", "when": "no --refine, or Desktop refused the project or couldn't be used", "ctx": ["refine"], "shape": ["right", 35]},
+    {"from": "close_desktop", "to": "__end__", "shape": ["stubDown", 14]},
+    {"from": "prepare_workspace", "to": "assess", "shape": ["down"]},
     {"from": "assess", "to": "pick_item", "route": "work", "when": "pages on the list, and agent runs left", "ctx": ["max_refine_items"], "shape": ["down"]},
     {"from": "assess", "to": "finalize_refine", "route": "done", "when": "nothing to do, or no budget", "ctx": ["max_refine_items"], "shape": ["chanL", 256, 52, 35, 13]},
     {"from": "pick_item", "to": "fix_item", "shape": ["down"]},
@@ -577,6 +588,10 @@ html { scroll-behavior: smooth; }
     if (s[0] === "stub") {
       const ex = COLX[2], yy = a.y + s[1];
       return { pts: [[a.x + a.w, yy], [ex, yy]], lab: [(a.x + a.w + ex) / 2, yy], end: [ex, yy] };
+    }
+    if (s[0] === "stubDown") {
+      const yy = a.y + a.h + s[1];
+      return { pts: [[a.cx, a.y + a.h], [a.cx, yy]], lab: null, end: [a.cx - 26, yy + 11] };
     }
     const b = box(nodes.get(e.to));
     switch (s[0]) {
@@ -976,7 +991,7 @@ html { scroll-behavior: smooth; }
     <table>
       <thead><tr><th>src/t2pbi/…</th><th>Job</th></tr></thead>
       <tbody>
-        <tr><td>cli.py</td><td>Flags <code>--out</code>, <code>--report</code>, <code>--refine</code>, <code>--reference-images</code>, <code>--no-desktop</code>, <code>--use-packaged-data</code>, <code>--quiet</code> → a <code>MigrationContext</code>; refuses to start (exit 2) without Azure OpenAI or either validator; prints counts and the live log; exits 1 when errors remain.</td></tr>
+        <tr><td>cli.py</td><td>Flags <code>--out</code>, <code>--report</code>, <code>--refine</code>, <code>--reference-images</code>, <code>--use-packaged-data</code>, <code>--quiet</code> → a <code>MigrationContext</code>; refuses to start (exit 2) without Azure OpenAI, either validator, or Desktop's tools (Bridge, Authoring MCP, its accepted EULA); prints counts and the live log; exits 1 when errors remain.</td></tr>
         <tr><td>graph/pipeline.py</td><td><code>build_graph()</code>: the topology, the only runner. <code>migrate()</code> invokes it. Start here.</td></tr>
         <tr><td>graph/nodes.py</td><td>Every node (thin: delegates, returns a partial update) and every router. The graph above lists them with what each reads and writes.</td></tr>
         <tr><td>graph/state.py</td><td><code>MigrationState</code> (data, serializable) and <code>MigrationContext</code> (chat model, flags, budgets).</td></tr>

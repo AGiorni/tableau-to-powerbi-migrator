@@ -102,21 +102,35 @@ def test_a_project_desktop_refuses_fails_at_once_and_its_desktop_is_closed(fake,
     fb.shown[300] = ["Issues were found"]
     started = bridge.time.monotonic()
 
-    with pytest.raises(bridge.BridgeError, match="refused web_traffic.pbip: it showed 'Issues were found'"):
-        bridge.open_report(ours, timeout=300)
+    captured: list[tuple[int, str, Path]] = []
+
+    def capture(pid, title, out):
+        captured.append((pid, title, out))
+        return out
+
+    monkeypatch.setattr(bridge, "capture_dialog", capture)
+
+    with pytest.raises(bridge.ProjectRefused, match="refused web_traffic.pbip: it showed 'Issues were found'") as error:
+        bridge.open_report(ours, timeout=300, evidence_dir=tmp_path / "evidence")
     assert bridge.time.monotonic() - started < 5
     assert sorted(fb.closed) == [250, 300]  # the refused Desktop too: it would never be usable
+    # Its dialog was captured before it was closed: the message is only readable from the image.
+    assert captured == [(300, "Issues were found", tmp_path / "evidence" / "refused-300.png")]
+    assert error.value.title == "Issues were found" and error.value.image == tmp_path / "evidence" / "refused-300.png"
 
 
 def test_another_dialog_is_reported_after_a_grace_period(fake, tmp_path, monkeypatch):
+    """A sign-in or a prompt is this machine's trouble, not a refusal of the project."""
+
     ours = tmp_path / "Book1.pbip"
     ours.write_text("{}")
     fb = fake(before=set(), after={300}, states={300: [None]}, launched=300, open_reports=300)
     fb.shown[300] = ["Sign in"]
     monkeypatch.setattr(bridge, "_DIALOG_GRACE_SECONDS", 0.05)
 
-    with pytest.raises(bridge.BridgeError, match="shown the dialog 'Sign in'"):
+    with pytest.raises(bridge.BridgeError, match="shown the dialog 'Sign in'") as error:
         bridge.open_report(ours, timeout=300)
+    assert not isinstance(error.value, bridge.ProjectRefused)
     assert fb.closed == [300]
 
 

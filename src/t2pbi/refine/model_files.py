@@ -265,9 +265,19 @@ def object_expression(text: str) -> str:
 def model_fingerprint(project_dir: str | Path) -> str:
     """A hash of the model's definition files: equal fingerprints, the same model."""
 
+    return _fingerprint(project_dir, "*.SemanticModel")
+
+
+def report_fingerprint(project_dir: str | Path) -> str:
+    """A hash of the report's definition files: equal fingerprints, the same report."""
+
+    return _fingerprint(project_dir, "*.Report")
+
+
+def _fingerprint(project_dir: str | Path, folders: str) -> str:
     digest = hashlib.sha256()
-    for model in sorted(Path(project_dir).glob("*.SemanticModel")):
-        definition = model / "definition"
+    for folder in sorted(Path(project_dir).glob(folders)):
+        definition = folder / "definition"
         for path in sorted(p for p in definition.rglob("*") if p.is_file()):
             digest.update(path.relative_to(definition).as_posix().encode())
             digest.update(b"\0")

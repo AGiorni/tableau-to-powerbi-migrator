@@ -12,24 +12,28 @@
            [nothing_to_translate] -> map_visuals
       -> map_visuals -> assemble
            [validate] -> validate_tmdl -> validate_pbir
-                            [refine] -> prepare_workspace
-                                          [desktop]     -> open_desktop -> assess
-                                          [checks_only] -> assess
-                                        assess
-                                          [work] -> pick_item -> fix_item
-                                                                   [sync]   -> sync_desktop
-                                                                   [review] -> review_item
-                                                                review_item
-                                                                   [sync] -> sync_desktop
-                                                                   [work] -> pick_item
-                                                                   [done] -> finalize_refine
-                                                                sync_desktop
-                                                                   [review] -> review_item
-                                                                   [work]   -> pick_item
-                                                                   [done]   -> finalize_refine
-                                          [done] -> finalize_refine -> END
-                            [done]   -> END
+                            [desktop] -> open_desktop
+                                           [refine] -> prepare_workspace -> assess
+                                           [done]   -> close_desktop -> END
+                            [skip]    -> END
            [skip]     -> END
+    assess
+      [work] -> pick_item -> fix_item
+                               [sync]   -> sync_desktop
+                               [review] -> review_item
+                            review_item
+                               [sync] -> sync_desktop
+                               [work] -> pick_item
+                               [done] -> finalize_refine
+                            sync_desktop
+                               [review] -> review_item
+                               [work]   -> pick_item
+                               [done]   -> finalize_refine
+      [done] -> finalize_refine -> END
+
+Every run proves the project opens in Power BI Desktop (``open_desktop``): a project the
+validators pass can still be one Desktop won't load. The ``skip`` routes are for tests and
+offline scoring only; the CLI always validates and always opens Desktop.
 
 Refinement (``--refine``): ``assess`` builds the work list (one item per page); the loop gives
 each page to the agent (``fix_item``), and ``review_item`` keeps its change as a git commit or
@@ -56,10 +60,11 @@ from t2pbi.graph import nodes
 from t2pbi.graph.state import MigrationContext, MigrationState
 from t2pbi.ir.powerbi_ir import PBIModel
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
-from t2pbi.refine.review import VALIDATOR_CHECK
+from t2pbi.refine.review import OPENS, VALIDATOR_CHECK
 
-# Report stages of the validators, whose first-pass errors refinement re-measures.
-_VALIDATOR_STAGES = {"tmdl", "pbir"}
+# Report stages whose first-pass errors refinement re-measures: the validators, and Desktop (does
+# it open the project, which measures its engine finds broken).
+_REMEASURED_STAGES = {"tmdl", "pbir", "desktop"}
 
 
 @dataclass
@@ -92,8 +97,9 @@ def build_graph() -> MigrationGraph:
     graph.add_node("assemble", nodes.assemble)
     graph.add_node("validate_tmdl", nodes.validate_tmdl)
     graph.add_node("validate_pbir", nodes.validate_pbir)
-    graph.add_node("prepare_workspace", nodes.prepare_workspace)
     graph.add_node("open_desktop", nodes.open_desktop)
+    graph.add_node("close_desktop", nodes.close_desktop)
+    graph.add_node("prepare_workspace", nodes.prepare_workspace)
     graph.add_node("assess", nodes.assess)
     graph.add_node("pick_item", nodes.pick_item)
     graph.add_node("fix_item", nodes.fix_item)
@@ -131,15 +137,16 @@ def build_graph() -> MigrationGraph:
     graph.add_edge("validate_tmdl", "validate_pbir")
     graph.add_conditional_edges(
         "validate_pbir",
-        nodes.route_refine,
-        {"refine": "prepare_workspace", "done": END},
+        nodes.route_desktop,
+        {"desktop": "open_desktop", "skip": END},
     )
     graph.add_conditional_edges(
-        "prepare_workspace",
-        nodes.route_desktop,
-        {"desktop": "open_desktop", "checks_only": "assess"},
+        "open_desktop",
+        nodes.route_refine,
+        {"refine": "prepare_workspace", "done": "close_desktop"},
     )
-    graph.add_edge("open_desktop", "assess")
+    graph.add_edge("close_desktop", END)
+    graph.add_edge("prepare_workspace", "assess")
     work_routes = {"work": "pick_item", "done": "finalize_refine"}
     graph.add_conditional_edges("assess", nodes.route_work, work_routes)
     graph.add_edge("pick_item", "fix_item")
@@ -189,8 +196,11 @@ def _remaining_errors(state: MigrationState) -> list[str]:
     errors = [
         f"{i.stage} {i.object_name}: {i.message}"
         for i in state.issues
-        if i.severity is IssueSeverity.ERROR and not (refined and i.stage in _VALIDATOR_STAGES)
+        if i.severity is IssueSeverity.ERROR and not (refined and i.stage in _REMEASURED_STAGES)
     ]
     if refined:  # failing_checks is current after every review: these are the final files' errors
-        errors += [key for key in state.failing_checks if key.split("::", 1)[-1].startswith(VALIDATOR_CHECK)]
+        errors += [
+            key for key in state.failing_checks
+            if key == OPENS or key.split("::", 1)[-1].startswith(VALIDATOR_CHECK)
+        ]
     return errors

@@ -78,6 +78,22 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        catches a broken result).
      - Data columns, relationships, tables (a date table) and partitions stay out of the agent's
        reach; widen only when a real gap needs one.
+   - [ ] *4.6 A project that doesn't open in Desktop* (from the architecture review, 2026-12-07;
+     plan and decisions in DEVLOG 2026-12-07):
+     - [x] *Phase 1, every run proves the project opens* *(done 2026-12-07)*. Implemented:
+       - `open_desktop` runs in the first pass;
+       - a refusal is an ERROR with Desktop's own message, read from its dialog;
+       - an unusable Desktop leaves the project "not verified";
+       - Desktop's tools are required, and `--no-desktop` and checks-only are gone.
+
+       Verified with the real Desktop: Book1 opens, and Book1 with a cycle is refused with the
+       culprits named.
+     - [ ] *Phase 2, the gate protects opening*: a change Desktop refuses (at `sync_desktop` or a
+       failed reload) fails `(project)::opens in Desktop` and is reverted. A review never
+       decides without a Desktop showing the current files.
+     - [ ] *Phase 3, a refused project is the agent's first work item*: a `project` item with
+       Desktop's message and dialog image, an `open_in_desktop` tool to test a fix, and
+       `assess` again once it opens.
 
    Original description: A tool-using agent inside the graph that works through
    report issues and fidelity gaps on the baseline `.pbip`. Tools: edit PBIR/TMDL files, the

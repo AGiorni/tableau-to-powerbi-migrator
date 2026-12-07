@@ -70,6 +70,11 @@ def report_errors(pbip_path: str | Path) -> list[str]:
 VALIDATOR_CHECK = "validator: "
 # Where an error that isn't on any page is keyed: the model (TMDL) or another report file.
 MODEL, REPORT = "(model)", "(report)"
+# Whether Power BI Desktop opens the project: failing when it refused the files Desktop was last
+# given (open_desktop, sync_desktop). Like any check, a change that makes it fail is refused.
+PROJECT = "(project)"
+OPENS_CHECK = "opens in Desktop"
+OPENS = f"{PROJECT}::{OPENS_CHECK}"
 
 
 def validator_failures(pbip_path: str | Path) -> dict[str, str]:

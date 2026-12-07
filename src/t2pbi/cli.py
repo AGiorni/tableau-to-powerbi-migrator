@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from t2pbi.config import load_env_file
+from t2pbi.desktop import missing_desktop
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.llm import build_chat_model
 from t2pbi.mapping.report import IssueSeverity
@@ -45,11 +46,6 @@ def main(argv: list[str] | None = None) -> int:
         "model and the data).",
     )
     migrate_cmd.add_argument(
-        "--no-desktop",
-        action="store_true",
-        help="With --refine: don't open Power BI Desktop; review changes with the checks alone.",
-    )
-    migrate_cmd.add_argument(
         "--use-packaged-data",
         action="store_true",
         help="For a .twbx: load the data packaged in it (its Tableau extract, unpacked to CSV in "
@@ -67,11 +63,15 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_migrate(args: argparse.Namespace) -> int:
-    # Every written project is validated (TMDL with TOM, PBIR with powerbi-report-author), so
-    # both validators are required, as the LLM is.
+    # Every written project is validated (TMDL with TOM, PBIR with powerbi-report-author) and
+    # opened in Power BI Desktop, so the validators and Desktop's tools are required, as the LLM is.
     missing = missing_validators()
     if missing:
         print("t2pbi needs its validators; install " + "; and ".join(missing) + ".", file=sys.stderr)
+        return 2
+    missing = missing_desktop()
+    if missing:
+        print("t2pbi opens every project in Power BI Desktop; it needs " + "; and ".join(missing) + ".", file=sys.stderr)
         return 2
     chat_model = build_chat_model()
     if chat_model is None:
@@ -85,7 +85,6 @@ def _run_migrate(args: argparse.Namespace) -> int:
     context = MigrationContext(
         chat_model=chat_model,
         refine=args.refine,
-        use_desktop=not args.no_desktop,
         reference_images=args.reference_images,
         use_packaged_data=args.use_packaged_data,
         callbacks=() if args.quiet else (LiveLog(max_agent_steps=MigrationContext.max_agent_steps),),

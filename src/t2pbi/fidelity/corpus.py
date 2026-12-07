@@ -47,6 +47,7 @@ def first_pass_context(chat_model: Any | None, callbacks: tuple[Any, ...] = ()) 
         chat_model=chat_model,
         refine=False,
         run_output_validation=True,
+        use_desktop=False,  # scoring is offline; --render opens each project in Desktop itself
         use_packaged_data=True,  # Tableau Public sources are unreachable: the extract is the data
         callbacks=callbacks,
     )

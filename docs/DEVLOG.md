@@ -9,6 +9,69 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-07 — Every run proves the project opens in Power BI Desktop
+
+**Why.** The architecture review found that "the project opens in Desktop" was a check nowhere.
+- The first pass never opened Desktop, so a project Desktop refuses could leave with exit code 0.
+  The validators don't catch it: a circular dependency through context transition passes both
+  (see the 2026-12-03 entry).
+- In refinement, a refused project, a missing Desktop and a sign-in dialog all became
+  `desktop_pid = None`, and the run went on with checks only.
+
+**The owner's decisions:**
+- Every run must prove the project opens.
+- Desktop evidence is required for refinement.
+- The first pass opens the project, loads the data and checks the measures.
+- A refused project is recorded with as much of Desktop's own feedback as possible, and is then
+  handled by the refinement agent. Nothing is blanked automatically: the owner judged that fixing
+  a refusal needs reasoning.
+
+**What Desktop says when it refuses a project: experiments, not assumptions.** A Book1 copy was
+given two calculated columns in `Orders`, each with `CALCULATE(SUM(...))`. That is two context
+transitions in one table, so a cycle. The real Desktop (2.160, Store) showed "Issues were found".
+- **UI Automation** sees the dialog as empty panes: its content is web content, and nothing reads
+  its text.
+- **Desktop's trace log** for that process was empty: tracing is off unless the user turns it on
+  in Desktop's options, and that isn't ours to change.
+- **"Copy details to clipboard"** would overwrite the user's clipboard, so it isn't used.
+- **An image of the dialog's window** (PrintWindow on its handle: that window only, never the
+  screen) holds everything: "There's a problem with the definition content in your Power BI
+  Project. A circular dependency was detected: Orders[Cycle B], Orders[Cycle A], Orders[Cycle B]."
+  Desktop names the culprits.
+- **Windows' own OCR** (`Windows.Media.Ocr`, from Windows PowerShell 5.1's WinRT projection; local,
+  about 2 s) read the raw image with two errors: "Power 81", and "Cyde B" for "Cycle B". It read
+  the cycle exactly from a copy three times larger with the dark theme inverted (only "Power Bl"
+  remained, fixed by a one-word rule). As a safety net, each `Table[Name]` in the text is matched
+  to the model's real names. A misread letter maps to the one object it can be; a name as close
+  to two objects as to one is left as read.
+
+**What was built (phase 1 of 3):**
+- `open_desktop` moved into the first pass, after `validate_pbir`, followed by `close_desktop` when
+  no refinement follows.
+- `bridge.ProjectRefused` is raised for a refusal dialog, with the dialog's image captured before
+  the dead Desktop is closed. Any other failure stays a plain `BridgeError`: this machine's
+  trouble, not the project's.
+- `desktop/refusal.py` turns the image into a `DesktopRefusal`: title, message, named objects,
+  image.
+- State: `desktop_status` (open, refused or unavailable), `desktop_refusal` and `desktop_report`.
+- What the run reports:
+  - refused: an ERROR with Desktop's message, the objects and the image path;
+  - unavailable: an ERROR, "not verified";
+  - a broken measure: an ERROR;
+  - data that doesn't load: a WARNING, since a source this machine can't reach does that too.
+- The CLI won't start without Desktop's tools (Bridge, Authoring MCP, the accepted EULA), and
+  `--no-desktop` is gone. `use_desktop` stays for tests and offline scoring only. `ingest`
+  refuses refinement without it.
+- Tests: an autouse guard fails any test that reaches the real Bridge. It was added after the
+  first test run under the new graph launched a real Desktop from a test that validated without
+  turning Desktop off. Desktop is faked with `fake_desktop`.
+
+**Next:**
+- Phase 2: the refinement gate protects opening, so a change Desktop refuses is reverted.
+- Phase 3: a refused project becomes the agent's first work item.
+
+---
+
 ## 2026-12-07 — `validate_model` removed; both validators required
 
 **Decision (the user's).** The `validate_model` node is gone, and the two output validators (TMDL

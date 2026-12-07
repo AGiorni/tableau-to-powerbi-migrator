@@ -17,7 +17,7 @@ from typing import Any, Literal
 from langgraph.runtime import Runtime
 
 from t2pbi.desktop import bridge
-from t2pbi.desktop.modeling import eula_accepted
+from t2pbi.desktop.refusal import DesktopRefusal, describe_refusal
 from t2pbi.desktop.session import broken_measures, check_model_dax, load_data, query_data_facts
 from t2pbi.emit import assemble_pbip
 from t2pbi.fidelity import read_project, score_structural
@@ -35,9 +35,12 @@ from t2pbi.mapping.visual_router_llm import LLMVisualRouter
 from t2pbi.parse import parse_workbook
 from t2pbi.refine import pictures
 from t2pbi.refine.agent import build_brief, make_tools, run_agent, tableau_facts
-from t2pbi.refine.model_files import ModelFiles, model_fingerprint
+from t2pbi.refine.model_files import ModelFiles, model_fingerprint, report_fingerprint
 from t2pbi.refine.report_files import ReportFileError, ReportFiles
 from t2pbi.refine.review import (
+    ENGINE_CHECK,
+    OPENS,
+    PROJECT,
     REFRESH_FAILED,
     derived_failures,
     engine_failures,
@@ -63,14 +66,18 @@ def ingest(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     """Read the .twb/.twbx and parse it into the Tableau IR.
 
     The graph's entry, so it also enforces what every run needs: a chat model. t2pbi has no
-    no-LLM mode; tests and offline scoring pass ``t2pbi.llm.NoAnswerChat``.
+    no-LLM mode; tests and offline scoring pass ``t2pbi.llm.NoAnswerChat``. Refinement also needs
+    the validators and Power BI Desktop, whose evidence decides what is kept.
     """
 
-    if runtime.context.chat_model is None:
+    context = runtime.context
+    if context.chat_model is None:
         raise ValueError(
             "t2pbi needs an LLM: configure Azure OpenAI (T2PBI_AZURE_OPENAI_ENDPOINT and "
             "T2PBI_AZURE_OPENAI_DEPLOYMENT in .env)."
         )
+    if context.refine and not (context.run_output_validation and context.use_desktop):
+        raise ValueError("Refinement needs the validators and Power BI Desktop: their evidence decides what is kept.")
     workbook = parse_workbook(load_workbook(state.input_path))
     report = MigrationReport()
     if not runtime.context.use_packaged_data and extracts.packaged_extracts(workbook, state.input_path):
@@ -308,9 +315,83 @@ def validate_pbir(state: MigrationState) -> dict:
     return {"issues": report.issues}
 
 
-def prepare_workspace(state: MigrationState) -> dict:
+def open_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
+    """Prove the project opens in Power BI Desktop: open it, load its data, and have the model
+    engine check every measure. Every run does this; a project that passes the validators can
+    still be one Desktop won't load (a circular dependency, a duplicate name).
+
+    - Desktop refuses the project: a fact about the files. An ERROR says what Desktop said, read
+      from its dialog (t2pbi.desktop.refusal), and the "opens in Desktop" check fails.
+    - Desktop can't be used (not signed in, a hang, a crash): a fact about this machine. An ERROR
+      says the project isn't verified.
+    - The data doesn't load: a WARNING, since a source this machine can't reach does that too.
+      A measure the engine finds broken is an ERROR.
+    """
+
+    assert state.pbip_path is not None
+    report = MigrationReport()
+    pbip = Path(state.pbip_path).resolve()
+    shown = {"desktop_model": model_fingerprint(pbip.parent), "desktop_report": report_fingerprint(pbip.parent)}
+    try:
+        pid = bridge.open_report(pbip, evidence_dir=_evidence_dir(state))
+    except bridge.ProjectRefused as exc:
+        refusal = describe_refusal(exc.title, exc.image, pbip.parent)
+        report.add(
+            IssueSeverity.ERROR, "desktop", PROJECT,
+            f"Power BI Desktop refuses to open the project: {refusal.summary}", detail=_refusal_detail(refusal),
+        )
+        if runtime.context.refine:
+            report.add(
+                IssueSeverity.WARNING, "refine", "desktop",
+                "Refinement skipped: Power BI Desktop refuses the project, and its evidence is what refinement needs.",
+            )
+        return {
+            "desktop_status": "refused", "desktop_refusal": refusal, "model_facts": {OPENS: refusal.summary},
+            **shown, "issues": report.issues,
+        }
+    except Exception as exc:  # noqa: BLE001 - this machine's Desktop, not the project
+        report.add(IssueSeverity.ERROR, "desktop", PROJECT, f"The project wasn't verified in Power BI Desktop: {exc}.")
+        if runtime.context.refine:
+            report.add(IssueSeverity.WARNING, "refine", "desktop", "Refinement skipped: it needs Power BI Desktop.")
+        return {"desktop_status": "unavailable", "issues": report.issues}
+
+    refresh_error = None
+    try:
+        asyncio.run(load_data(pid))
+    except Exception as exc:  # noqa: BLE001 - recorded as what Desktop found
+        refresh_error = engine_message(str(exc))
+    engine, note = _engine_facts(pid, pbip.parent, refresh_error)
+    for key, detail in engine.items():
+        if key == REFRESH_FAILED:
+            report.add(
+                IssueSeverity.WARNING, "desktop", "data",
+                f"The data didn't load in Power BI Desktop: {refresh_error}. A source this machine can't "
+                "reach (a server, a file elsewhere) does this too.",
+            )
+        else:
+            what = key.split("::", 1)[-1].removeprefix(ENGINE_CHECK)
+            report.add(IssueSeverity.ERROR, "desktop", what, f"The model engine finds it broken: {detail}")
+    if note:
+        report.add(IssueSeverity.INFO, "desktop", "engine", note)
+    report.add(
+        IssueSeverity.INFO, "desktop", PROJECT,
+        f"Opened in Power BI Desktop (pid {pid}){', data loaded' if refresh_error is None else ''}.",
+    )
+    return {"desktop_status": "open", "desktop_pid": pid, "model_facts": engine, **shown, "issues": report.issues}
+
+
+def close_desktop(state: MigrationState) -> dict:
+    """Close the Desktop this run opened, when no refinement follows."""
+
+    if state.desktop_pid is not None:
+        bridge.close(state.desktop_pid)
+    return {"desktop_pid": None}
+
+
+def prepare_workspace(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     """Turn the written project into a git repository with the first pass as its baseline commit,
-    so every refinement is a reviewable, reversible commit on top."""
+    so every refinement is a reviewable, reversible commit on top; and match the user's Tableau
+    screenshots to the pages, for the visual judge."""
 
     assert state.pbip_path is not None
     baseline = Workspace(state.pbip_path).init()
@@ -319,64 +400,32 @@ def prepare_workspace(state: MigrationState) -> dict:
         IssueSeverity.INFO, "refine", "workspace",
         f"Project is a git repository; first-pass baseline is commit {baseline}.",
     )
-    return {"refine_baseline": baseline, "issues": report.issues}
-
-
-def open_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
-    """Open the project in Power BI Desktop with its data loaded, for evidence the files alone
-    can't give: the model engine (it checks DAX, and finds measures that are broken and visuals
-    with no data) and, for pages the user gave a Tableau screenshot of, a picture to compare.
-
-    Desktop is an extra signal, never a requirement. Without the Desktop Bridge, the Authoring
-    MCP's EULA (needed to load the data) or a working Desktop, refinement goes on with the checks
-    alone.
-    """
-
-    assert state.pbip_path is not None and state.workbook is not None
-    report = MigrationReport()
-
-    def checks_only(why: str, severity: IssueSeverity = IssueSeverity.INFO) -> dict:
-        report.add(severity, "refine", "desktop", f"Reviewing with checks only: {why}.")
-        return {"issues": report.issues}
-
     pages = [p.display_name for p in read_project(Path(state.pbip_path).parent).pages]
     references = _screenshots(state, runtime.context.reference_images, pages, report)
-    if not bridge.available():
-        return checks_only("the Desktop Bridge CLI isn't installed (npm ci in tools/)")
-    if not eula_accepted():
-        return checks_only(
-            "the Authoring MCP's EULA isn't accepted (PBI_MODELING_MCP_ACCEPT_EULA), so data can't be loaded"
+    if references:
+        report.add(
+            IssueSeverity.INFO, "refine", "desktop",
+            f"{len(references)} of {len(pages)} page(s) have Tableau screenshots to be compared with.",
+            detail="Not compared: " + ", ".join(p for p in pages if p not in references)
+            if len(references) < len(pages) else None,
         )
+    return {"refine_baseline": baseline, "references": references, "issues": report.issues}
 
-    pbip = Path(state.pbip_path).resolve()
-    pid = None
-    try:
-        pid = bridge.open_report(pbip)
-        asyncio.run(load_data(pid))
-    except Exception as exc:  # noqa: BLE001 - Desktop trouble degrades to checks only
-        if pid is not None:
-            bridge.close(pid)
-        return checks_only(f"Power BI Desktop couldn't show the project ({exc})", IssueSeverity.WARNING)
-    engine, note = _engine_facts(pid, pbip.parent)
-    if note:
-        report.add(IssueSeverity.INFO, "refine", "desktop", note)
-    pictures_note = (
-        f"{len(references)} of {len(pages)} page(s) have Tableau screenshots to be compared with"
-        if references else "no page has Tableau screenshots, so pages are reviewed without pictures"
-    )
-    report.add(
-        IssueSeverity.INFO, "refine", "desktop",
-        f"Opened in Power BI Desktop (pid {pid}) with data loaded; {pictures_note}.",
-        detail="Not compared: " + ", ".join(p for p in pages if p not in references)
-        if references and len(references) < len(pages) else None,
-    )
-    return {
-        "desktop_pid": pid,
-        "desktop_model": model_fingerprint(pbip.parent),
-        "model_facts": engine,
-        "references": references,
-        "issues": report.issues,
-    }
+
+def _evidence_dir(state: MigrationState) -> Path:
+    """Where Desktop's evidence is kept (the image of a refusal dialog): beside the project, never
+    in the files git tracks."""
+
+    return Path(state.out_dir) / ".desktop"
+
+
+def _refusal_detail(refusal: DesktopRefusal) -> str | None:
+    parts = []
+    if refusal.objects:
+        parts.append("It names: " + ", ".join(refusal.objects) + ".")
+    if refusal.image:
+        parts.append(f"Image of Desktop's dialog: {refusal.image}")
+    return " ".join(parts) or None
 
 
 def _screenshots(state: MigrationState, folder: str | None, pages: list[str], report: MigrationReport) -> dict:
@@ -820,7 +869,7 @@ RepairRoute = Literal["repair", "done"]
 OutputValidationRoute = Literal["validate", "skip"]
 RefineRoute = Literal["refine", "done"]
 DataRoute = Literal["packaged_data", "source_connections"]
-DesktopRoute = Literal["desktop", "checks_only"]
+DesktopRoute = Literal["desktop", "skip"]
 WorkRoute = Literal["work", "done"]
 FixRoute = Literal["sync", "review"]
 ReviewRoute = Literal["sync", "work", "done"]
@@ -858,16 +907,18 @@ def route_packaged_data(state: MigrationState, runtime: Runtime[MigrationContext
     return "packaged_data" if runtime.context.use_packaged_data else "source_connections"
 
 
-def route_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> RefineRoute:
-    """After validation: refine only when the run asks for it."""
-
-    return "refine" if runtime.context.refine else "done"
-
-
 def route_desktop(state: MigrationState, runtime: Runtime[MigrationContext]) -> DesktopRoute:
-    """Before assessing: open Power BI Desktop for pictures, unless the run turned that off."""
+    """After validation: prove the project opens in Power BI Desktop. Always, from the CLI;
+    ``skip`` is for tests and offline scoring only."""
 
-    return "desktop" if runtime.context.use_desktop else "checks_only"
+    return "desktop" if runtime.context.use_desktop else "skip"
+
+
+def route_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> RefineRoute:
+    """After Desktop opened the project: refine when the run asks for it. Refinement needs
+    Desktop's evidence, so not when Desktop couldn't be used or refused the project."""
+
+    return "refine" if runtime.context.refine and state.desktop_status == "open" else "done"
 
 
 def route_work(state: MigrationState, runtime: Runtime[MigrationContext]) -> WorkRoute:

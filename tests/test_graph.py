@@ -58,8 +58,9 @@ def test_graph_shape():
         "assemble",
         "validate_tmdl",
         "validate_pbir",
-        "prepare_workspace",
         "open_desktop",
+        "close_desktop",
+        "prepare_workspace",
         "assess",
         "pick_item",
         "fix_item",
@@ -81,11 +82,13 @@ def test_graph_shape():
     assert ("assemble", "validate_tmdl", "validate", True) in edges
     assert ("assemble", "__end__", "skip", True) in edges
     assert ("validate_tmdl", "validate_pbir", None, False) in edges
-    assert ("validate_pbir", "prepare_workspace", "refine", True) in edges
-    assert ("validate_pbir", "__end__", "done", True) in edges
-    assert ("prepare_workspace", "open_desktop", "desktop", True) in edges
-    assert ("prepare_workspace", "assess", "checks_only", True) in edges
-    assert ("open_desktop", "assess", None, False) in edges
+    # Every run proves the project opens in Desktop; skipping it is for tests and scoring only.
+    assert ("validate_pbir", "open_desktop", "desktop", True) in edges
+    assert ("validate_pbir", "__end__", "skip", True) in edges
+    assert ("open_desktop", "prepare_workspace", "refine", True) in edges
+    assert ("open_desktop", "close_desktop", "done", True) in edges
+    assert ("close_desktop", "__end__", None, False) in edges
+    assert ("prepare_workspace", "assess", None, False) in edges
     # The refinement loop: the agent (fix_item) proposes, review_item keeps or reverts.
     assert ("assess", "pick_item", "work", True) in edges
     assert ("assess", "finalize_refine", "done", True) in edges
@@ -176,7 +179,7 @@ def test_output_validation_runs_both_validators_when_enabled(superstore_twb, tmp
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: pbir)
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda path: seen_paths.append(path) or tmdl)
 
-    visited, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=True))
+    visited, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), use_desktop=False))
 
     assert visited[-2:] == ["validate_tmdl", "validate_pbir"]
     assert seen_paths == [tmp_path / "superstore.SemanticModel" / "definition"]
@@ -194,7 +197,7 @@ def test_a_validator_that_doesnt_run_is_a_warning_the_project_wasnt_validated(su
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
 
-    _, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=True))
+    _, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), use_desktop=False))
 
     validator_issues = [i for i in state.issues if i.stage in ("tmdl", "pbir") and i.object_name == "validator"]
     assert {(i.stage, i.severity) for i in validator_issues if "wasn't validated" in i.message} == {
@@ -214,23 +217,34 @@ def test_route_expressions():
 
 
 def test_route_refine():
-    state = MigrationState(input_path="x", out_dir="y")
-    assert nodes.route_refine(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat()))) == "done"
+    """Refinement needs Desktop's evidence: only on a project Desktop opened."""
+
+    opened = MigrationState(input_path="x", out_dir="y", desktop_status="open")
     asked = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), refine=True))
-    assert nodes.route_refine(state, asked) == "refine"
+    assert nodes.route_refine(opened, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat()))) == "done"
+    assert nodes.route_refine(opened, asked) == "refine"
+    for status in ("unavailable", "refused"):
+        assert nodes.route_refine(opened.model_copy(update={"desktop_status": status}), asked) == "done"
 
 
-def test_refine_builds_a_workspace_and_a_work_list(book1_twb, tmp_path, monkeypatch, fake_chat):
+def test_refinement_without_desktop_or_validation_is_refused(superstore_twb, tmp_path):
+    import pytest
+
+    for off in ({"use_desktop": False}, {"run_output_validation": False}):
+        with pytest.raises(ValueError, match="Refinement needs the validators and Power BI Desktop"):
+            migrate(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), refine=True, **off))
+
+
+def test_refine_builds_a_workspace_and_a_work_list(book1_twb, tmp_path, monkeypatch, fake_chat, fake_desktop):
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
     context = MigrationContext(
-        chat_model=fake_chat("BLANK()"), refine=True, max_translation_attempts=1,
-        use_desktop=False, max_refine_items=0,
+        chat_model=fake_chat("BLANK()"), refine=True, max_translation_attempts=1, max_refine_items=0,
     )
 
     visited, state = _run(book1_twb, tmp_path, context)
 
-    assert visited[-3:] == ["prepare_workspace", "assess", "finalize_refine"]
+    assert visited[-4:] == ["open_desktop", "prepare_workspace", "assess", "finalize_refine"]
     assert (tmp_path / ".git").is_dir() and state.refine_baseline
     pages = {item.page: item for item in state.work_items}
     # From the workbook alone (no oracle). The first pass now binds every field Book1's sheets
@@ -254,49 +268,96 @@ def test_packaged_data_is_opt_in():
 def test_route_desktop_and_route_work():
     state = MigrationState(input_path="x", out_dir="y", work_items=[WorkItem(page="A"), WorkItem(page="B")])
     assert nodes.route_desktop(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat()))) == "desktop"
-    assert nodes.route_desktop(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), use_desktop=False))) == "checks_only"
+    assert nodes.route_desktop(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), use_desktop=False))) == "skip"
     budget = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), max_refine_items=2))
     assert nodes.route_work(state, budget) == "work"
     assert nodes.route_work(state.model_copy(update={"refine_picks": 2}), budget) == "done"
     assert nodes.route_work(state.model_copy(update={"work_items": []}), budget) == "done"
 
 
-def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_sheets_twb, tmp_path, monkeypatch):
-    """No thumbnail fallback: only pages with a user screenshot get a picture to be judged
-    against. Desktop opens without any too: its model engine is evidence of its own."""
+def _written(twb: Path, tmp_path: Path) -> MigrationState:
+    """A first pass written to ``tmp_path / "project"``, as the state the Desktop nodes see."""
 
-    opened: list = []
-
-    async def no_data(_pbip):
-        return None
-
-    async def one_broken(_pid, measures):
-        return {"profit ratio": "Column 'Proffit' cannot be found"} if "profit ratio" in measures else {}
-
-    monkeypatch.setattr(nodes.bridge, "available", lambda: True)
-    monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
-    monkeypatch.setattr(nodes.bridge, "open_report", lambda pbip: opened.append(pbip) or 4242)
-    monkeypatch.setattr(nodes, "load_data", no_data)
-    monkeypatch.setattr(nodes, "broken_measures", one_broken)
-    project = migrate(book1_sheets_twb, tmp_path / "project", MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
-    state = MigrationState(
-        input_path=str(book1_sheets_twb), out_dir=str(tmp_path), pbip_path=str(project.pbip_path),
-        workbook=parse_workbook(load_workbook(book1_sheets_twb)),
+    project = migrate(twb, tmp_path / "project", MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
+    return MigrationState(
+        input_path=str(twb), out_dir=str(tmp_path), pbip_path=str(project.pbip_path),
+        workbook=parse_workbook(load_workbook(twb)),
     )
 
-    def open_with(folder):
-        return nodes.open_desktop(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), reference_images=folder)))
 
-    none_given = open_with(None)
-    assert none_given["desktop_pid"] == 4242 and none_given["references"] == {} and len(opened) == 1
-    assert "No Tableau screenshots given" in none_given["issues"][0].message
-    assert any("no page has Tableau screenshots" in i.message for i in none_given["issues"])
-    # What the engine found wrong is a model error, and Desktop's model is fingerprinted.
-    assert none_given["model_facts"] == {
-        "(model)::validator: engine: measure 'profit ratio'": "Column 'Proffit' cannot be found"
-    }
-    assert none_given["desktop_model"] == nodes.model_fingerprint(project.pbip_path.parent)
-    opened.clear()
+def test_every_run_proves_the_project_opens_in_desktop(superstore_twb, tmp_path, monkeypatch, fake_desktop):
+    """Validation, then Desktop: open, load the data, check every measure; then close it."""
+
+    monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
+    monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
+    fake_desktop.broken = {"Total Sales": "Column 'Sales' cannot be found"}
+
+    visited, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat()))
+
+    assert visited[-3:] == ["validate_pbir", "open_desktop", "close_desktop"]
+    assert fake_desktop.opened == [100] and fake_desktop.closed == [100]
+    assert state.desktop_status == "open" and state.desktop_pid is None
+    assert state.desktop_model == nodes.model_fingerprint(tmp_path)
+    # What the engine found wrong is a model error: in the report, and in the facts refinement weighs.
+    broken = [i for i in state.issues if i.stage == "desktop" and i.severity is IssueSeverity.ERROR]
+    assert [(i.object_name, i.message) for i in broken] == [
+        ("measure 'Total Sales'", "The model engine finds it broken: Column 'Sales' cannot be found")
+    ]
+    assert state.model_facts == {"(model)::validator: engine: measure 'Total Sales'": "Column 'Sales' cannot be found"}
+    assert any(i.stage == "desktop" and i.message.startswith("Opened in Power BI Desktop") for i in state.issues)
+
+
+def test_a_project_desktop_refuses_is_an_error_with_what_desktop_said(superstore_twb, tmp_path, monkeypatch,
+                                                                       fake_desktop):
+    monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
+    monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
+    fake_desktop.refuses = lambda _dir: "Issues were found"
+    said = nodes.DesktopRefusal(
+        title="Issues were found", image="refused.png", objects=["Orders[Cycle B]", "Orders[Cycle A]"],
+        text="A circular dependency was detected: Orders[Cycle B], Orders[Cycle A], Orders[Cycle B].",
+    )
+    monkeypatch.setattr(nodes, "describe_refusal", lambda title, image, project_dir: said)
+
+    result = migrate(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat()))
+
+    refused = [i for i in result.report.issues if i.stage == "desktop" and i.severity is IssueSeverity.ERROR]
+    assert [i.message for i in refused] == [f"Power BI Desktop refuses to open the project: {said.text}"]
+    assert refused[0].detail == "It names: Orders[Cycle B], Orders[Cycle A]. Image of Desktop's dialog: refused.png"
+    assert any(e.startswith("desktop (project): Power BI Desktop refuses") for e in result.errors)  # exit 1
+    assert fake_desktop.opened == []
+
+
+def test_a_desktop_that_cant_be_used_leaves_the_project_unverified(superstore_twb, tmp_path, monkeypatch,
+                                                                    fake_desktop):
+    """This machine's trouble, not the project's: an ERROR that it wasn't verified, and no
+    refinement, since refinement needs Desktop's evidence."""
+
+    monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
+    monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
+    fake_desktop.unavailable = lambda _dir: "Desktop has shown the dialog 'Sign in' for 60s"
+
+    visited, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), refine=True))
+
+    assert visited[-2:] == ["open_desktop", "close_desktop"]
+    assert state.desktop_status == "unavailable" and state.refine_baseline is None
+    messages = [(i.severity, i.message) for i in state.issues if i.object_name in ("(project)", "desktop")]
+    unverified = "The project wasn't verified in Power BI Desktop: Desktop has shown the dialog 'Sign in' for 60s."
+    assert (IssueSeverity.ERROR, unverified) in messages
+    assert (IssueSeverity.WARNING, "Refinement skipped: it needs Power BI Desktop.") in messages
+
+
+def test_prepare_workspace_compares_only_pages_with_a_user_screenshot(book1_sheets_twb, tmp_path):
+    """No thumbnail fallback: only pages with a user screenshot get a picture to be judged
+    against."""
+
+    state = _written(book1_sheets_twb, tmp_path)
+
+    def prepare(folder):
+        return nodes.prepare_workspace(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), reference_images=folder)))
+
+    none_given = prepare(None)
+    assert none_given["references"] == {} and none_given["refine_baseline"]
+    assert any("No Tableau screenshots given" in i.message for i in none_given["issues"])
 
     shots = tmp_path / "screenshots"
     for name in ("Sales by category/view.png", "Sales by category/legend.png", "Sales by segment/view.png",
@@ -304,8 +365,7 @@ def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_sheets_tw
         (shots / name).parent.mkdir(parents=True, exist_ok=True)
         (shots / name).write_bytes(b"")
     (shots / "loose.png").write_bytes(b"")
-    some = open_with(str(shots))
-    assert some["desktop_pid"] == 4242 and len(opened) == 1
+    some = prepare(str(shots))
     assert {s: [Path(p).name for p in ps] for s, ps in some["references"].items()} == {
         "Sales by Category": ["legend.png", "view.png"]
     }
@@ -316,33 +376,21 @@ def test_open_desktop_compares_only_pages_with_a_user_screenshot(book1_sheets_tw
 
     for image in (shots / "Sales by category").iterdir():
         image.unlink()  # left: an ambiguous pair, a misnamed folder, a loose file
-    left = open_with(str(shots))
-    assert left["references"] == {} and len(opened) == 2
+    left = prepare(str(shots))
+    assert left["references"] == {}
     assert any("No page has screenshots" in i.message for i in left["issues"])
 
 
-def test_open_desktop_judges_pages_only(book1_hidden_twb, tmp_path, monkeypatch):
+def test_prepare_workspace_judges_pages_only(book1_hidden_twb, tmp_path):
     """A sheet hidden in Tableau has no page: its screenshot is set aside, not called misnamed."""
 
-    async def no_data(_pbip):
-        return None
-
-    monkeypatch.setattr(nodes.bridge, "available", lambda: True)
-    monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
-    monkeypatch.setattr(nodes.bridge, "open_report", lambda _pbip: 4242)
-    monkeypatch.setattr(nodes, "load_data", no_data)
-    monkeypatch.setattr(nodes, "broken_measures", _healthy)
-    project = migrate(book1_hidden_twb, tmp_path / "project", MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
+    state = _written(book1_hidden_twb, tmp_path)
     shots = tmp_path / "screenshots"
     for sheet in ("Executive Overview", "Sales by Category"):  # a dashboard, a hidden sheet on it
         (shots / sheet).mkdir(parents=True)
         (shots / sheet / "view.png").write_bytes(b"")
-    state = MigrationState(
-        input_path=str(book1_hidden_twb), out_dir=str(tmp_path), pbip_path=str(project.pbip_path),
-        workbook=parse_workbook(load_workbook(book1_hidden_twb)),
-    )
 
-    update = nodes.open_desktop(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), reference_images=str(shots))))
+    update = nodes.prepare_workspace(state, SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), reference_images=str(shots))))
 
     assert set(update["references"]) == {"Executive Overview"}
     messages = [i.message for i in update["issues"]]
@@ -352,7 +400,7 @@ def test_open_desktop_judges_pages_only(book1_hidden_twb, tmp_path, monkeypatch)
 
 
 def test_refine_loop_keeps_good_changes_and_reverts_bad_ones(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat,
-                                                              first_pass_without):
+                                                              first_pass_without, fake_desktop):
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
     monkeypatch.setattr(nodes, "validator_failures", lambda _path: {})
@@ -377,9 +425,7 @@ def test_refine_loop_keeps_good_changes_and_reverts_bad_ones(book1_sheets_twb, t
                                      "content": _edit(r[-1], _shows_tooltip(_page_named(r, tip)))}),
          "CHANGED: made it the map's tooltip"],
     ])
-    context = MigrationContext(
-        chat_model=chat, refine=True, use_desktop=False, max_refine_items=3, max_translation_attempts=1
-    )
+    context = MigrationContext(chat_model=chat, refine=True, max_refine_items=3, max_translation_attempts=1)
 
     visited, state = _run(book1_sheets_twb, tmp_path, context)
 
@@ -418,7 +464,8 @@ def test_refine_loop_keeps_good_changes_and_reverts_bad_ones(book1_sheets_twb, t
 
 
 def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_sheets_twb, tmp_path, monkeypatch,
-                                                                        scripted_agent_chat, first_pass_without):
+                                                                        scripted_agent_chat, first_pass_without,
+                                                                        fake_desktop):
     """Desktop faked: the model engine says the map's measure is blank and that a visual which
     stops cross-filtering has no rows. A change that empties a visual is refused; the judge is told
     what the data says; a page's data facts the agent didn't touch stay on the books."""
@@ -429,16 +476,6 @@ def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_s
     monkeypatch.setattr(nodes, "report_errors", lambda _path: [])
     kpi, geo = "Key Performance Indicators", "profit ratio by geography"
     first_pass_without(titles=[kpi])
-    for name, fake in {"available": lambda: True, "open_report": lambda _pbip: 4242,
-                       "reload": lambda _pid: None, "close": lambda _pid: None}.items():
-        monkeypatch.setattr(nodes.bridge, name, fake)
-    monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
-
-    async def no_data(_pid):
-        return None
-
-    monkeypatch.setattr(nodes, "load_data", no_data)
-    monkeypatch.setattr(nodes, "broken_measures", _healthy)
     told: dict[str, list[list[str]]] = {}
 
     def judge(chat, pid, page_id, sheet, references, out, facts=()):
@@ -476,7 +513,7 @@ def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_s
          ("write_visual", lambda r: {"visual": kpi, "content": _edit(r[-1], _title("Executive Overview - Profitability"))}),
          "CHANGED: set the title"],
     ])
-    context = MigrationContext(chat_model=chat, refine=True, use_desktop=True, reference_images=str(refs),
+    context = MigrationContext(chat_model=chat, refine=True, reference_images=str(refs),
                                max_refine_items=2, max_translation_attempts=1)
 
     _visited, state = _run(book1_sheets_twb, out, context)
@@ -489,14 +526,13 @@ def test_with_desktop_the_data_is_guarded_and_the_judge_is_told_about_it(book1_s
 
 
 def test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desktop(
-    book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat, first_pass_without
+    book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat, first_pass_without, fake_desktop
 ):
     """Desktop faked. A calculated column the first pass could not translate (``BLANK()``) gets
     its DAX: kept, reviewed on a Desktop reopened on the new model. A column whose DAX breaks the
     data load: the engine says so at the save, the reopened Desktop's refresh fails, the change is
     refused, and Desktop is reopened on the reverted model."""
 
-    from t2pbi.desktop.modeling import ModelingError
     from t2pbi.refine import review
 
     for module in (nodes, review):
@@ -504,26 +540,17 @@ def test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desk
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
     monkeypatch.setattr(review, "run_tmdl_validation", lambda _path: None)
     out = tmp_path / "out"
-    pids, opened, closed = iter(range(100, 200)), [], []
-    for name, fake in {"available": lambda: True, "open_report": lambda _pbip: opened.append(next(pids)) or opened[-1],
-                       "reload": lambda _pid: None, "close": closed.append}.items():
-        monkeypatch.setattr(nodes.bridge, name, fake)
-    monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
-
-    async def load_data(_pid):
-        if any("BROKEN" in t.read_text(encoding="utf-8") for t in out.rglob("*.tmdl")):
-            raise ModelingError('model_operations RefreshWithXMLA: {"message":"The name \\u0027BROKEN\\u0027 isn\\u0027t a function."}')
-
+    fake_desktop.load_error = lambda project: (
+        'model_operations RefreshWithXMLA: {"message":"The name \\u0027BROKEN\\u0027 isn\\u0027t a function."}'
+        if any("BROKEN" in t.read_text(encoding="utf-8") for t in project.rglob("*.tmdl")) else None
+    )
     checked: list[tuple[int, list[str]]] = []
 
     async def check_model_dax(pid, definitions):
         checked.append((pid, [d.name for d in definitions]))
         return [f"column {d.name!r}: The name 'BROKEN' isn't a function." for d in definitions if "BROKEN" in d.expression]
 
-    monkeypatch.setattr(nodes, "load_data", load_data)
-    monkeypatch.setattr(nodes, "broken_measures", _healthy)
     monkeypatch.setattr(nodes, "check_model_dax", check_model_dax)
-    monkeypatch.setattr(nodes, "_data_facts", lambda _pid, _project, pages=None: ({}, None))
     category, segment = "Key Performance Indicators", "Tooltip: Profit Ratio by City"
     first_pass_without(titles=[category])  # the pages that have work to do
     work_list = nodes.build_work_list
@@ -556,7 +583,7 @@ def test_model_changes_are_checked_by_the_engine_and_reviewed_on_a_reopened_desk
     # The engine checked each save against the Desktop open at the time, on what changed since the commit.
     assert checked == [(100, ["Order Profitable?"]), (101, ["Segment Profitable?"])]
     assert any("DAX column 'Segment Profitable?': The name 'BROKEN'" in r for r in chat.tool_results)
-    assert opened == [100, 101, 102, 103] and closed == [100, 101, 102, 103]
+    assert fake_desktop.opened == [100, 101, 102, 103] and fake_desktop.closed == [100, 101, 102, 103]
 
     orders = (next(out.glob("*.SemanticModel")) / "definition" / "tables" / "Orders.tmdl").read_text(encoding="utf-8")
     assert "\tcolumn 'Order Profitable?' = CALCULATE(" in orders
@@ -651,7 +678,7 @@ def _misspell_a_kpi_field(monkeypatch) -> dict:
 
 
 def test_a_validator_error_left_by_the_first_pass_is_work_for_the_agent(book1_sheets_twb, tmp_path, monkeypatch,
-                                                                        scripted_agent_chat):
+                                                                        scripted_agent_chat, fake_desktop):
     misspelt = _misspell_a_kpi_field(monkeypatch)
     kpi = "Key Performance Indicators"
 
@@ -661,8 +688,7 @@ def test_a_validator_error_left_by_the_first_pass_is_work_for_the_agent(book1_sh
 
     chat = scripted_agent_chat(scripts=[[("read_visual", {"visual": kpi}), ("write_visual", respell),
                                          "CHANGED: fixed the misspelt field"]])
-    context = MigrationContext(chat_model=chat, refine=True, use_desktop=False, max_refine_items=1,
-                               max_translation_attempts=1)
+    context = MigrationContext(chat_model=chat, refine=True, max_refine_items=1, max_translation_attempts=1)
 
     result = migrate(book1_sheets_twb, tmp_path, context)
 
@@ -677,11 +703,11 @@ def test_a_validator_error_left_by_the_first_pass_is_work_for_the_agent(book1_sh
     assert not [e for e in result.errors if "validator:" in e or e.startswith("pbir")]
 
 
-def test_errors_the_agent_leaves_are_reported_at_the_end(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat):
+def test_errors_the_agent_leaves_are_reported_at_the_end(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat,
+                                                         fake_desktop):
     _misspell_a_kpi_field(monkeypatch)
     chat = scripted_agent_chat(scripts=[["NO CHANGE: can't tell what the field should be"]])
-    context = MigrationContext(chat_model=chat, refine=True, use_desktop=False, max_refine_items=1,
-                               max_translation_attempts=1)
+    context = MigrationContext(chat_model=chat, refine=True, max_refine_items=1, max_translation_attempts=1)
 
     result = migrate(book1_sheets_twb, tmp_path, context)
 
@@ -705,7 +731,8 @@ async def _healthy(_pid, _measures):
 
 
 def test_a_desktop_that_stops_answering_is_reopened_before_the_next_page(book1_sheets_twb, tmp_path, monkeypatch,
-                                                                         scripted_agent_chat, first_pass_without):
+                                                                         scripted_agent_chat, first_pass_without,
+                                                                         fake_desktop):
     """Desktop faked: its reload fails (as when it hung "loading project"). The review goes on
     without a picture, and Desktop is reopened on the files before the run moves on."""
 
@@ -715,22 +742,7 @@ def test_a_desktop_that_stops_answering_is_reopened_before_the_next_page(book1_s
     monkeypatch.setattr(nodes, "report_errors", lambda _path: [])
     kpi = "Key Performance Indicators"
     first_pass_without(titles=[kpi])
-    pids, opened = iter(range(100, 200)), []
-
-    def reload(_pid):
-        raise nodes.bridge.BridgeError("powerbi-desktop reload timed out after 300s")
-
-    for name, fake in {"available": lambda: True, "open_report": lambda _pbip: opened.append(next(pids)) or opened[-1],
-                       "reload": reload, "close": lambda _pid: None}.items():
-        monkeypatch.setattr(nodes.bridge, name, fake)
-    monkeypatch.setattr(nodes, "eula_accepted", lambda: True)
-
-    async def no_data(_pid):
-        return None
-
-    monkeypatch.setattr(nodes, "load_data", no_data)
-    monkeypatch.setattr(nodes, "broken_measures", _healthy)
-    monkeypatch.setattr(nodes, "_data_facts", lambda _pid, _project, pages=None: ({}, None))
+    fake_desktop.reload_error = lambda _pid: "powerbi-desktop reload timed out after 300s"
     monkeypatch.setattr(nodes.pictures, "judge_page", lambda *a, **k: nodes.pictures.PageJudgement(score=5))
     refs = tmp_path / "refs"
     (refs / kpi).mkdir(parents=True)
@@ -748,6 +760,6 @@ def test_a_desktop_that_stops_answering_is_reopened_before_the_next_page(book1_s
     assert visited[visited.index("pick_item"):] == [
         "pick_item", "fix_item", "review_item", "sync_desktop", "finalize_refine",
     ]
-    assert opened == [100, 101]
+    assert fake_desktop.opened == [100, 101]
     assert [(o.page, o.outcome) for o in state.refine_log] == [(kpi, "accepted")]  # the checks decided
     assert any("it is reopened before the next page" in i.message for i in state.issues)
