@@ -100,7 +100,10 @@ Microsoft's Power BI tools are pinned in `tools/package.json`; install them with
 `dotnet publish tools/tmdl-validate -c Release -o tools/tmdl-validate/bin/publish` (set
 `DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1` first, or the `dotnet` CLI can hang after the build
 on a background workload check). `t2pbi/toolchain.py` finds the pinned copies before anything on
-PATH, and every caller treats a missing tool as "skip this step". Tests that need a tool are
+PATH. The two validators (TMDL and PBIR) are **required** (the user's decision, 2026-12-07): the
+CLI won't start without them and has no flag to skip validation; `run_output_validation=False`
+is for tests and offline scoring only. Every other caller treats a missing tool as "skip this
+step". Tests that need a tool are
 marked `@pytest.mark.external("<tool>")` and skipped without it; `T2PBI_REQUIRE_TOOLS=1` (set in
 CI) makes them fail instead.
 

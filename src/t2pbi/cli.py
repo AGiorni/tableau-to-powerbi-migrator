@@ -13,6 +13,7 @@ from t2pbi.llm import build_chat_model
 from t2pbi.mapping.report import IssueSeverity
 from t2pbi.observe import LiveLog
 from t2pbi.observe.phoenix import enable_phoenix
+from t2pbi.validate import missing_validators
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,11 +26,6 @@ def main(argv: list[str] | None = None) -> int:
     migrate_cmd.set_defaults(handler=_run_migrate)
     migrate_cmd.add_argument("input", help="Path to a .twb or .twbx file.")
     migrate_cmd.add_argument("--out", default="out", help="Output directory (default: ./out).")
-    migrate_cmd.add_argument(
-        "--no-validate",
-        action="store_true",
-        help="Skip validating the written project (TMDL with TOM, PBIR with powerbi-report-author).",
-    )
     migrate_cmd.add_argument(
         "--report",
         help="Optional path to write the migration report as JSON.",
@@ -71,8 +67,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_migrate(args: argparse.Namespace) -> int:
-    if args.refine and args.no_validate:
-        print("--refine needs validation: drop --no-validate.", file=sys.stderr)
+    # Every written project is validated (TMDL with TOM, PBIR with powerbi-report-author), so
+    # both validators are required, as the LLM is.
+    missing = missing_validators()
+    if missing:
+        print("t2pbi needs its validators; install " + "; and ".join(missing) + ".", file=sys.stderr)
         return 2
     chat_model = build_chat_model()
     if chat_model is None:
@@ -85,7 +84,6 @@ def _run_migrate(args: argparse.Namespace) -> int:
     enable_phoenix()  # traces to a local Phoenix, if T2PBI_PHOENIX=true
     context = MigrationContext(
         chat_model=chat_model,
-        run_output_validation=not args.no_validate,
         refine=args.refine,
         use_desktop=not args.no_desktop,
         reference_images=args.reference_images,

@@ -1,10 +1,10 @@
 """Run Microsoft's ``powerbi-report-author`` CLI; ``validate`` is the post-build PBIR gate.
 
 This is the deterministic correctness check for a migrated report — it catches invalid roles,
-schema violations, and layout problems before a developer ever opens the file. The CLI is an
-optional external dependency (npm ``@microsoft/powerbi-report-authoring-cli``, pinned in
-``tools/package.json``); when it is not installed, validation is skipped rather than failing the
-migration.
+schema violations, and layout problems before a developer ever opens the file. The CLI (npm
+``@microsoft/powerbi-report-authoring-cli``, pinned in ``tools/package.json``) is required: the
+t2pbi CLI won't start without it; a library caller without it gets a warning that the report
+wasn't validated.
 """
 
 from __future__ import annotations
@@ -20,6 +20,12 @@ from t2pbi.toolchain import command, find_node_tool, run_tool
 _CLI = "powerbi-report-author"
 # The offline schema fetch failing is an environment artifact, not a defect in the file.
 _ENV_ONLY_CODES = {"PBIR_SCHEMA_UNREACHABLE"}
+
+
+def pbir_validator_available() -> bool:
+    """Whether ``powerbi-report-author`` is installed (``npm ci`` in ``tools/``, or on ``PATH``)."""
+
+    return find_node_tool(_CLI) is not None
 
 
 def run_report_author(*cli_args: str, timeout: float = 120.0) -> dict | None:

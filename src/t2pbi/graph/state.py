@@ -100,8 +100,10 @@ class MigrationContext:
     # run uses the LLM. Its failures degrade (a calculation stays BLANK(), a sheet is skipped) and
     # are reported. Tests and offline scoring pass t2pbi.llm.NoAnswerChat, which never answers.
     chat_model: Any
-    # Run the external validators over the written project: TMDL (TOM) and PBIR
-    # (powerbi-report-author). Each is skipped on its own when its tool isn't installed.
+    # Run the validators over the written project: TMDL (TOM) and PBIR (powerbi-report-author).
+    # Both are required: the CLI won't start without them and always validates. Off only in tests
+    # and offline scoring, to keep them fast; not a user-facing switch. A tool that doesn't run
+    # anyway (a library caller without it) is reported as a warning: the project wasn't validated.
     run_output_validation: bool = True
     # Translate passes per calculated field: the first attempt plus repairs.
     max_translation_attempts: int = 2

@@ -20,8 +20,7 @@ graph TD
     translate_expressions --> validate_expressions
     validate_expressions -.->|repair| translate_expressions
     validate_expressions -.->|done| map_visuals
-    map_visuals --> validate_model
-    validate_model --> assemble
+    map_visuals --> assemble
     assemble -.->|validate| validate_tmdl
     assemble -.->|skip| END([end])
     validate_tmdl --> validate_pbir
@@ -70,7 +69,7 @@ Working end to end on the sample workbooks:
   visual on that dashboard's page.
 - **Validation** — after the build, Microsoft's own checkers read the written files: TOM's TMDL
   serializer for the model and `powerbi-report-author validate` for the report; diagnostics land
-  in the migration report.
+  in the migration report. Both are required, like the LLM.
 - **Fidelity** — `scripts/fidelity.py` scores how faithfully the samples are migrated, against
   hand-reviewed expectations in `samples/<workbook>/expected.toml`: structure (in CI), and with
   `--render` the numbers (queried in Power BI Desktop) and the pictures (an LLM compares Desktop
@@ -96,8 +95,9 @@ pytest
 Settings and secrets live in `.env` (gitignored); `.env.example` lists them all. Real
 environment variables take precedence over the file.
 
-Optional, for validating the written project (each check is skipped if its tool is missing):
-Microsoft's pinned Power BI tools (needs Node.js) and the TMDL validator (needs a .NET 8 or later SDK).
+Required: every written project is validated, and `t2pbi migrate` won't start without both
+validators: Microsoft's pinned Power BI tools, with `powerbi-report-author` for the report (needs
+Node.js), and the TMDL validator for the model (needs a .NET 8 or later SDK).
 
 ```powershell
 cd tools; npm ci; cd ..

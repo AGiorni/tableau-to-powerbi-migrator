@@ -49,7 +49,7 @@ from t2pbi.refine.review import (
 )
 from t2pbi.refine.worklist import RefineOutcome, build_work_list
 from t2pbi.refine.workspace import Workspace
-from t2pbi.validate import model_validate, tmdl_cli
+from t2pbi.validate import tmdl_cli
 from t2pbi.validate.model_engine import engine_message
 from t2pbi.validate.pbir_cli import iter_findings, run_pbir_validation
 from t2pbi.validate.report_refs import check_report_references
@@ -238,20 +238,6 @@ def map_visuals(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
     return {"pages": pages, "issues": report.issues}
 
 
-def validate_model(state: MigrationState) -> dict:
-    """Structural model checks (tables, partitions, relationship keys). Reported, not fatal.
-
-    DAX is not re-checked here: ``validate_expressions`` only lets syntactically valid DAX into the
-    model, and everything else stays ``BLANK()``.
-    """
-
-    assert state.model is not None
-    report = MigrationReport()
-    for finding in model_validate.validate_model(state.model):
-        report.add(finding.severity, "validate", finding.object_name, finding.message)
-    return {"issues": report.issues}
-
-
 def assemble(state: MigrationState) -> dict:
     """Write the .pbip project (TMDL semantic model + PBIR report) to disk."""
 
@@ -261,20 +247,20 @@ def assemble(state: MigrationState) -> dict:
 
 
 def validate_tmdl(state: MigrationState) -> dict:
-    """Load the written semantic model with Microsoft's TMDL serializer (TOM) and report problems.
-
-    Catches writer bugs ``validate_model`` can't see, because that one checks the IR before writing.
-    """
+    """Load the written semantic model with Microsoft's TMDL serializer (TOM) and report problems:
+    invalid TMDL, and inconsistent metadata such as duplicate tables or relationships to missing
+    columns. The model's only structural check; the CLI won't run without the tool."""
 
     assert state.pbip_path is not None
     report = MigrationReport()
     result = tmdl_cli.run_tmdl_validation(tmdl_cli.definition_dir(state.pbip_path))
     if result is None:
         report.add(
-            IssueSeverity.INFO,
+            IssueSeverity.WARNING,
             "tmdl",
             "validator",
-            "tmdl-validate not available (build tools/tmdl-validate; needs .NET); skipped TMDL validation.",
+            "The semantic model wasn't validated: tmdl-validate didn't run (build tools/tmdl-validate; "
+            "needs .NET).",
         )
         return {"issues": report.issues}
 
@@ -302,10 +288,10 @@ def validate_pbir(state: MigrationState) -> dict:
     result = run_pbir_validation(state.pbip_path)
     if result is None:
         report.add(
-            IssueSeverity.INFO,
+            IssueSeverity.WARNING,
             "pbir",
             "validator",
-            "powerbi-report-author not available (npm ci in tools/); skipped PBIR validation.",
+            "The report wasn't validated: powerbi-report-author didn't run (npm ci in tools/).",
         )
         return {"issues": report.issues}
 
@@ -859,7 +845,8 @@ def route_after_expression_validation(state: MigrationState) -> RepairRoute:
 def route_output_validation(
     state: MigrationState, runtime: Runtime[MigrationContext]
 ) -> OutputValidationRoute:
-    """After assembly: run the external validators (TMDL, then PBIR) unless the run disabled them."""
+    """After assembly: run the validators (TMDL, then PBIR). Always, from the CLI; ``skip`` is for
+    tests and offline scoring only."""
 
     return "validate" if runtime.context.run_output_validation else "skip"
 

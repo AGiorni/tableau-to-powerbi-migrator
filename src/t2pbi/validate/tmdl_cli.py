@@ -1,9 +1,9 @@
 """Post-build check of the semantic model: load the written TMDL with Microsoft's own serializer.
 
-``powerbi-report-author`` validates only the report (PBIR) and ignores the model entirely, and
-``validate_model`` checks the in-memory IR before anything is written. This checks the TMDL files
-as written, using TOM (``TmdlSerializer``) through the small .NET tool in ``tools/tmdl-validate``.
-When the tool isn't built or .NET isn't installed, the check is skipped, never failed.
+``powerbi-report-author`` validates only the report (PBIR) and ignores the model entirely. This
+checks the TMDL files as written, using TOM (``TmdlSerializer``) through the small .NET tool in
+``tools/tmdl-validate``: the model's only structural check. The tool is required (the CLI won't
+start without it); a library caller without it gets a warning that the model wasn't validated.
 
 What it catches: invalid TMDL text (indentation, unknown keywords, bad enum or data-type values,
 unquoted names) and inconsistent metadata (duplicate objects, relationships to missing tables or
@@ -21,6 +21,12 @@ from t2pbi.mapping.report import IssueSeverity
 from t2pbi.toolchain import dotnet_env, find_dotnet_tool
 
 _TOOL = "tmdl-validate"
+
+
+def tmdl_validator_available() -> bool:
+    """Whether the TMDL validator is built (``tools/tmdl-validate/bin/publish``)."""
+
+    return find_dotnet_tool(_TOOL) is not None
 
 
 def run_tmdl_validation(definition_dir: str | Path, timeout: float = 120.0) -> dict | None:

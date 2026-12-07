@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from t2pbi.mapping.report import IssueSeverity
-from t2pbi.validate import validate_model
-
 
 @pytest.fixture
 def model(book1_twb, mapped):
@@ -45,5 +42,8 @@ def test_excel_partition_generated(model):
 
 
 def test_model_is_structurally_valid(model):
-    errors = [f for f in validate_model(model) if f.severity is IssueSeverity.ERROR]
-    assert errors == []
+    # Every table has a data source, and every relationship joins columns that exist.
+    assert all(t.partition is not None for t in model.tables)
+    columns = {t.name: {c.name for c in t.columns} for t in model.tables}
+    for rel in model.relationships:
+        assert rel.from_column in columns[rel.from_table] and rel.to_column in columns[rel.to_table]

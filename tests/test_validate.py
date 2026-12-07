@@ -1,4 +1,4 @@
-"""Tests for the offline validation tier (DAX and model structure).
+"""Tests for the offline DAX check.
 
 The translate/repair loop that uses these validators is tested in test_graph.py.
 """
@@ -6,16 +6,13 @@ The translate/repair loop that uses these validators is tested in test_graph.py.
 from __future__ import annotations
 
 from t2pbi.ir.powerbi_ir import (
-    Cardinality,
     PBIColumn,
     PBIDataType,
     PBIMeasure,
     PBIModel,
-    PBIRelationship,
     PBITable,
 )
-from t2pbi.mapping.report import IssueSeverity
-from t2pbi.validate import validate_dax, validate_model
+from t2pbi.validate import validate_dax
 
 
 def _model_with(*, columns, measures=(), relationships=()):
@@ -55,38 +52,15 @@ def test_dax_known_measure_reference_ok():
     assert validate_dax("[Total] * 2", model) == []
 
 
-# --- Model structural validation -------------------------------------------------------------
+# --- The mapped model --------------------------------------------------------------------------
 
 
-def test_model_flags_missing_relationship_column():
-    model = _model_with(
-        columns=["Sales"],
-        relationships=[
-            PBIRelationship(
-                name="r1",
-                from_table="Sales",
-                from_column="CustomerID",  # not a column
-                to_table="Sales",
-                to_column="Sales",
-                cardinality=Cardinality.MANY_TO_ONE,
-            )
-        ],
-    )
-    findings = validate_model(model)
-    assert any("CustomerID" in f.message and f.severity is IssueSeverity.ERROR for f in findings)
-
-
-def test_model_flags_missing_partition():
-    model = _model_with(columns=["Sales"])  # table has no partition
-    findings = validate_model(model)
-    assert any("partition" in f.message for f in findings)
-
-
-def test_real_sql_sample_model_is_valid(sales_sql_twb, mapped):
-    # The mapper adds the hidden join-key column, so the model must validate cleanly.
+def test_real_sql_sample_model_has_its_join_key(sales_sql_twb, mapped):
+    # The mapper adds the hidden join-key column the relationship needs.
     model = mapped(sales_sql_twb).model
-    errors = [f for f in validate_model(model) if f.severity is IssueSeverity.ERROR]
-    assert errors == []
+    columns = {t.name: {c.name for c in t.columns} for t in model.tables}
+    for rel in model.relationships:
+        assert rel.from_column in columns[rel.from_table] and rel.to_column in columns[rel.to_table]
 
     customers = next(t for t in model.tables if t.name == "Customers")
     key = next(c for c in customers.columns if c.name == "CustomerID")

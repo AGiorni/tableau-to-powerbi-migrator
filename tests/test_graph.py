@@ -55,7 +55,6 @@ def test_graph_shape():
         "translate_expressions",
         "validate_expressions",
         "map_visuals",
-        "validate_model",
         "assemble",
         "validate_tmdl",
         "validate_pbir",
@@ -78,6 +77,7 @@ def test_graph_shape():
     assert ("map_model", "map_visuals", "nothing_to_translate", True) in edges
     assert ("validate_expressions", "translate_expressions", "repair", True) in edges
     assert ("validate_expressions", "map_visuals", "done", True) in edges
+    assert ("map_visuals", "assemble", None, False) in edges
     assert ("assemble", "validate_tmdl", "validate", True) in edges
     assert ("assemble", "__end__", "skip", True) in edges
     assert ("validate_tmdl", "validate_pbir", None, False) in edges
@@ -113,7 +113,6 @@ def test_every_run_translates_with_the_llm(superstore_twb, tmp_path):
         "translate_expressions", "validate_expressions",  # first attempt
         "translate_expressions", "validate_expressions",  # repair
         "map_visuals",
-        "validate_model",
         "assemble",
     ]
 
@@ -188,15 +187,19 @@ def test_output_validation_runs_both_validators_when_enabled(superstore_twb, tmp
     ]
 
 
-def test_output_validators_are_skipped_not_failed_when_tools_are_missing(superstore_twb, tmp_path, monkeypatch):
+def test_a_validator_that_doesnt_run_is_a_warning_the_project_wasnt_validated(superstore_twb, tmp_path, monkeypatch):
+    """The CLI won't start without the validators; a library caller without them, or a tool that
+    fails to run, still gets the project, with a warning per check that didn't happen."""
+
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
 
     _, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=True))
 
-    validator_issues = [i for i in state.issues if i.stage in ("tmdl", "pbir")]
-    assert {i.stage for i in validator_issues if "skipped" in i.message} == {"tmdl", "pbir"}
-    assert all(i.severity is IssueSeverity.INFO for i in validator_issues)
+    validator_issues = [i for i in state.issues if i.stage in ("tmdl", "pbir") and i.object_name == "validator"]
+    assert {(i.stage, i.severity) for i in validator_issues if "wasn't validated" in i.message} == {
+        ("tmdl", IssueSeverity.WARNING), ("pbir", IssueSeverity.WARNING),
+    }
 
 
 def test_route_expressions():

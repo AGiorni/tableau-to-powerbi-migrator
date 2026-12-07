@@ -9,6 +9,34 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-07 — `validate_model` removed; both validators required
+
+**Decision (the user's).** The `validate_model` node is gone, and the two output validators (TMDL
+with TOM, PBIR with `powerbi-report-author`) are required, as the LLM is: `t2pbi migrate` exits 2
+when either isn't installed, and `--no-validate` is removed.
+
+**Why `validate_model` could go.** It checked the in-memory model before writing: duplicate table
+names, tables without a partition, relationships to missing columns. It came first, when nothing
+checked the written files; step 2 (2026-11-25) added `validate_tmdl`, which checks the files as
+written. Verified by breaking a written Book1 model three ways and running `tmdl-validate`:
+- a duplicate table: caught ("objects cannot be merged because both declare the same property");
+- a relationship to a missing column: caught ("refers to an object which cannot be found");
+- a table with no partition: **not** caught; TOM accepts it. The mapper builds a partition for
+  every table, so only a mapper bug could produce one; the check moved into the real-workbook
+  tests (`test_model_is_structurally_valid`) as plain assertions, not into the graph.
+
+**Why both validators became required.** With `validate_model` gone, the TMDL validator is the
+model's only structural check, and the one thing between a writer bug and a project Desktop
+won't open. A validator that's optional is one an end user can run without, the same argument as
+for the LLM (2026-12-01).
+
+**What stays.** `MigrationContext.run_output_validation` and the graph's `skip` route remain, for
+tests and offline scoring only (most tests turn validation off to stay fast, and tests that need
+a tool are marked `external`). A library caller that runs `migrate()` without a tool gets the
+project with a WARNING per check that didn't happen ("wasn't validated"); before, an INFO.
+
+---
+
 ## 2026-12-03 — The first-pass loop: 14 public workbooks, rendered and compared, 57 commits
 
 **What it was.** An unsupervised improvement loop on branch `firstpass/loop` (2026-11-30 to

@@ -10,7 +10,7 @@
                                                                  [repair] -> translate_expressions
                                                                  [done]   -> map_visuals
            [nothing_to_translate] -> map_visuals
-      -> map_visuals -> validate_model -> assemble
+      -> map_visuals -> assemble
            [validate] -> validate_tmdl -> validate_pbir
                             [refine] -> prepare_workspace
                                           [desktop]     -> open_desktop -> assess
@@ -89,7 +89,6 @@ def build_graph() -> MigrationGraph:
     graph.add_node("translate_expressions", nodes.translate_expressions)
     graph.add_node("validate_expressions", nodes.validate_expressions)
     graph.add_node("map_visuals", nodes.map_visuals)
-    graph.add_node("validate_model", nodes.validate_model)
     graph.add_node("assemble", nodes.assemble)
     graph.add_node("validate_tmdl", nodes.validate_tmdl)
     graph.add_node("validate_pbir", nodes.validate_pbir)
@@ -123,8 +122,7 @@ def build_graph() -> MigrationGraph:
         nodes.route_after_expression_validation,
         {"repair": "translate_expressions", "done": "map_visuals"},
     )
-    graph.add_edge("map_visuals", "validate_model")
-    graph.add_edge("validate_model", "assemble")
+    graph.add_edge("map_visuals", "assemble")
     graph.add_conditional_edges(
         "assemble",
         nodes.route_output_validation,

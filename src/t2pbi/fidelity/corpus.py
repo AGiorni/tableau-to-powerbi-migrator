@@ -65,7 +65,7 @@ def validator_findings(result: MigrationResult, pbip_path: Path) -> dict:
 
     issues = [i for i in result.report.issues if i.stage in _VALIDATOR_STAGES]
     available = {
-        stage: not any(i.severity is IssueSeverity.INFO and "not available" in i.message for i in issues if i.stage == stage)
+        stage: not any(i.object_name == "validator" and "wasn't validated" in i.message for i in issues if i.stage == stage)
         for stage in _VALIDATOR_STAGES
     }
     pbir: list[dict] = []
