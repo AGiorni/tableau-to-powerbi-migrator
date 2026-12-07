@@ -29,6 +29,7 @@ from t2pbi.fidelity.project import Project
 from t2pbi.fidelity.references import match_screenshots
 from t2pbi.graph.state import MigrationContext, MigrationState
 from t2pbi.ingest import extracts, load_workbook
+from t2pbi.ir.powerbi_ir import PBIMeasure
 from t2pbi.ir.tableau_ir import strip_brackets
 from t2pbi.mapping import expression_translator, model_mapper, visual_mapper
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
@@ -219,6 +220,7 @@ def validate_expressions(state: MigrationState, runtime: Runtime[MigrationContex
                 f"Translated DAX references something not in the model: {warning}",
             )
 
+    untranslated = dict(state.untranslated)
     if pending and state.translation_attempts >= runtime.context.max_translation_attempts:
         for key, calc in pending.items():
             report.add(
@@ -228,10 +230,12 @@ def validate_expressions(state: MigrationState, runtime: Runtime[MigrationContex
                 "Could not produce valid DAX after retries; left as BLANK().",
                 detail=f"{calc.formula} | last errors: {'; '.join(feedback[key])}",
             )
+            untranslated[key] = "measure" if isinstance(measures[key], PBIMeasure) else "column"
         pending, feedback = {}, {}
 
     return {
         "model": model,
+        "untranslated": untranslated,
         "pending_expressions": pending,
         "dax_feedback": feedback,
         "dax_candidates": {},

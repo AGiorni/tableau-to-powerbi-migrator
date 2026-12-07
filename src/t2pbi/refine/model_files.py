@@ -94,6 +94,15 @@ class ModelFiles:
             for o in self._table(table).objects if o.kind in WRITABLE
         ]
 
+    def find(self, table: str, name: str) -> TmdlObject | None:
+        """The measure or column ``name`` of ``table`` as it is in the file (its descriptions
+        included), or None when there is no such table or object."""
+
+        try:
+            return self._object(self._table(table), name)
+        except ModelFileError:
+            return None
+
     def read_object(self, table: str, name: str) -> str:
         found = self._object(self._table(table), name)
         if found is None:

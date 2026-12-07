@@ -50,6 +50,9 @@ class MigrationState(BaseModel):
     dax_feedback: dict[str, list[str]] = Field(default_factory=dict)
     # Completed translate passes, compared with MigrationContext.max_translation_attempts.
     translation_attempts: int = 0
+    # The calculations the first pass couldn't translate (left BLANK()), "<table>::<name>" ->
+    # "measure" or "column": refinement measures whether each still is.
+    untranslated: dict[str, str] = Field(default_factory=dict)
 
     # map_visuals
     pages: list[PBIReportPage] = Field(default_factory=list)

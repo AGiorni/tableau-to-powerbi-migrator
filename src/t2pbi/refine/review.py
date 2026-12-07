@@ -22,6 +22,7 @@ Kept changes become a git commit; refused ones are reverted (see ``refine.worksp
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,8 @@ from t2pbi.fidelity.derived import derive_expectations
 from t2pbi.fidelity.structural import CheckResult
 from t2pbi.ir.tableau_ir import TableauWorkbook
 from t2pbi.mapping.report import IssueSeverity
+from t2pbi.refine.model_files import ModelFileError, ModelFiles
+from t2pbi.refine.problems import UNTRANSLATED_CHECK
 from t2pbi.refine.report_files import title_text
 from t2pbi.refine.worklist import OPENS_CHECK, PROJECT, ProblemSource, WorkItem
 from t2pbi.validate.pbir_cli import iter_diagnostics, run_pbir_validation
@@ -117,6 +120,43 @@ def engine_failures(broken: dict[str, str], refresh_error: str | None = None) ->
     found = {f"{MODEL}::{ENGINE_CHECK}measure '{name}'": error for name, error in broken.items()}
     if refresh_error is not None:
         found[REFRESH_FAILED] = f"the data didn't load: {refresh_error}"
+    return found
+
+
+# DAX that computes nothing: BLANK(), a number, a string, TRUE() or FALSE(). The first pass already
+# writes a constant Tableau formula as its number, so an untranslated calculation can't legitimately
+# become one.
+_LITERAL_DAX = re.compile(r'^\s*(?:BLANK\(\)|TRUE\(\)|FALSE\(\)|-?\d+(?:\.\d+)?|"(?:[^"]|"")*")\s*$', re.IGNORECASE)
+_TODO = "TODO: translate from Tableau calc:"
+
+
+def untranslated_failures(untranslated: dict[str, str], project_dir: str | Path) -> dict[str, str]:
+    """The calculations the first pass left untranslated that still are, keyed
+    ``"(model)::untranslated: measure 'X'"`` or ``"(model)::untranslated: column 'T'[X]"`` -> what
+    it is now and what Tableau computes. One is fixed once it has DAX of its own: not BLANK(), not
+    a bare literal. One deleted since still fails: deleting a calculation doesn't translate it."""
+
+    if not untranslated:
+        return {}
+    try:
+        model = ModelFiles(project_dir)
+    except (ModelFileError, OSError):
+        return {}
+    found: dict[str, str] = {}
+    for key, kind in untranslated.items():
+        table, _, name = key.partition("::")
+        label = f"measure '{name}'" if kind == "measure" else f"column '{table}'[{name}]"
+        obj = model.find(table, name)
+        if obj is None:
+            found[f"{MODEL}::{UNTRANSLATED_CHECK}{label}"] = "deleted, not translated"
+            continue
+        if _LITERAL_DAX.match(obj.expression or "BLANK()"):
+            lines = [line.strip().removeprefix("///").strip() for line in obj.text.splitlines() if line.strip().startswith("///")]
+            said = " ".join(lines)
+            formula = said.split(_TODO, 1)[1].strip() if _TODO in said else ""
+            found[f"{MODEL}::{UNTRANSLATED_CHECK}{label}"] = (
+                f"still {obj.expression or 'BLANK()'}" + (f"; Tableau computes: {formula}" if formula else "")
+            )
     return found
 
 
