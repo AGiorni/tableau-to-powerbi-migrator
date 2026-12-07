@@ -92,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     enable_phoenix()  # traces to a local Phoenix, if T2PBI_PHOENIX=true
-    live = () if args.quiet else (LiveLog(max_agent_steps=MigrationContext.max_agent_steps),)
+    live = () if args.quiet else (LiveLog(max_round_steps=MigrationContext.max_round_steps),)
     out_root = Path(args.out)
     if args.local:
         if args.refine:

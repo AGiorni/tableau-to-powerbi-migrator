@@ -16,7 +16,7 @@ def _retitle(results: list[str]) -> dict:
     data = json.loads(results[-1])
     title = data["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]
     title["Value"] = "'Executive Overview - Profitability'"
-    return {"visual": KPI, "content": json.dumps(data)}
+    return {"visual": KPI, "page_name": KPI, "content": json.dumps(data)}
 
 
 def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat,
@@ -27,12 +27,12 @@ def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_sheets_twb, 
     monkeypatch.setattr(nodes, "validator_failures", lambda _path: {})
     monkeypatch.setattr(nodes, "report_errors", lambda _path: [])
     chat = scripted_agent_chat(scripts=[[
-        ("read_visual", {"visual": KPI}), ("write_visual", _retitle), "CHANGED: set the title",
+        ("read_visual", {"visual": KPI, "page_name": KPI}), ("write_visual", _retitle), "CHANGED: set the title",
     ]])
     out = io.StringIO()
     context = MigrationContext(
-        chat_model=chat, refine=True, max_refine_items=1, max_translation_attempts=1,
-        callbacks=(LiveLog(stream=out, max_agent_steps=25),),
+        chat_model=chat, refine=True, max_rounds=1, max_translation_attempts=1,
+        callbacks=(LiveLog(stream=out, max_round_steps=60),),
     )
 
     migrate(book1_sheets_twb, tmp_path, context)
@@ -41,15 +41,16 @@ def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_sheets_twb, 
     starts = [line[2:] for line in log if line.startswith("> ")]
     assert starts[0] == "ingest" and starts[-1] == "finalize_refine"
     assert "route_refine" not in starts  # routers aren't steps
-    assert any(step.startswith(f"fix_item: {KPI} (") and step.endswith(" problem(s))") for step in starts)
-    assert "    model call 1/25" in log
-    assert f"      -> read_visual(visual='{KPI}')" in log
+    assert any(step.startswith("fix_round: round 1 (") and step.endswith(" problem(s))") for step in starts)
+    assert "    model call 1/60" in log
+    assert f"      -> read_visual(visual='{KPI}', page_name='{KPI}')" in log
     assert any(line.startswith("      <- read_visual: ") and line.endswith(" characters") for line in log)
     # A whole visual.json is shown by its size, not printed.
-    assert any(line.startswith(f"      -> write_visual(visual='{KPI}', content=<") for line in log)
+    assert any(line.startswith(f"      -> write_visual(visual='{KPI}', page_name='{KPI}', content=<") for line in log)
     assert any("Validation: no errors." in line for line in log)
-    assert any(line.startswith(f"  * {KPI}: Kept as commit ") for line in log)
-    assert any(line.startswith("  done fix_item (") and "model call(s)" in line for line in log)
+    assert any(line.startswith("  * problems: Found ") for line in log)  # the list at the start
+    assert any(line.startswith("  * round 1: Round 1: ") and "resolved" in line for line in log)  # and after the round
+    assert any(line.startswith("  done fix_round (") and "model call(s)" in line for line in log)
 
 
 def test_the_live_log_never_breaks_a_run_on_an_unprintable_character():

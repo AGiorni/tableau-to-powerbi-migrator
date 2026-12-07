@@ -277,12 +277,6 @@ def model_fingerprint(project_dir: str | Path) -> str:
     return _fingerprint(project_dir, "*.SemanticModel")
 
 
-def report_fingerprint(project_dir: str | Path) -> str:
-    """A hash of the report's definition files: equal fingerprints, the same report."""
-
-    return _fingerprint(project_dir, "*.Report")
-
-
 def _fingerprint(project_dir: str | Path, folders: str) -> str:
     digest = hashlib.sha256()
     for folder in sorted(Path(project_dir).glob(folders)):

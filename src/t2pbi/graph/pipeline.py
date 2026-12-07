@@ -17,34 +17,23 @@
                                            [done]   -> close_desktop -> END
                             [skip]    -> END
            [skip]     -> END
-    assess
-      [work] -> pick_item -> fix_item
-                               [sync]   -> sync_desktop
-                               [review] -> review_item
-                            review_item
-                               [sync]     -> sync_desktop
-                               [reassess] -> assess   (a change made the project open)
-                               [work]     -> pick_item
-                               [done]     -> finalize_refine
-                            sync_desktop
-                               [review] -> review_item
-                               [work]   -> pick_item
-                               [done]   -> finalize_refine
-      [done] -> finalize_refine -> END
+    assess -> reconcile
+                [round] -> plan_round -> fix_round -> sync_desktop
+                                                        [measure] -> assess
+                                                        [lost]    -> finalize_refine
+                [done]  -> finalize_refine -> END
 
 Every run proves the project opens in Power BI Desktop (``open_desktop``): a project the
 validators pass can still be one Desktop won't load. The ``skip`` routes are for tests and
 offline scoring only; the CLI always validates and always opens Desktop.
 
-Refinement (``--refine``): ``assess`` builds the work list (one item per page; while Desktop
-refuses the project, the project is the only item, and ``assess`` runs again once a change makes
-it open); the loop gives each item to the agent (``fix_item``), and ``review_item`` keeps its change as a git commit or
-reverts it, with one retry per page. The agent proposes; deterministic nodes give it work and
-decide what's kept. Power BI Desktop reloads a changed report from disk but never a changed
-model, so when the agent changed the model (before its review), a change was reverted (after
-it), or a reload failed, ``sync_desktop`` reopens Desktop on the project as it is on disk. A
-review never decides without a Desktop given the files, and a change Desktop refuses fails the
-"opens in Desktop" check, so it is never kept.
+Refinement (``--refine``) works in rounds. ``assess`` measures everything (the files, Desktop's
+engine and data, the visual judge) and ``reconcile`` turns it into one issue list, ranked by
+severity, going through the whole list each time to see what was resolved, what is still open and
+what is new (refine.problems). ``plan_round`` takes the most severe problems, ``fix_round`` gives
+them to the agent in one conversation (it plans which share a cause), and ``sync_desktop`` reopens
+Desktop for the next assessment. Every round is kept, as one git commit; a regression is a new
+problem on the list. ``finalize_refine`` ends on the best round Desktop opened.
 
 New stages are new nodes; new decisions are new conditional edges. Keep loops and gates in the
 graph, not inside nodes, so they stay visible (``build_graph().get_graph().draw_mermaid()``) and
@@ -64,11 +53,10 @@ from t2pbi.graph import nodes
 from t2pbi.graph.state import MigrationContext, MigrationState
 from t2pbi.ir.powerbi_ir import PBIModel
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
-from t2pbi.refine.review import OPENS, VALIDATOR_CHECK
 
-# Report stages whose first-pass errors refinement re-measures: the validators, and Desktop (does
-# it open the project, which measures its engine finds broken).
-_REMEASURED_STAGES = {"tmdl", "pbir", "desktop"}
+# Report stages whose first-pass errors refinement re-measures: the validators, Desktop (does it
+# open the project, which measures its engine finds broken), and the calculations left untranslated.
+_REMEASURED_STAGES = {"tmdl", "pbir", "desktop", "expression"}
 
 
 @dataclass
@@ -79,8 +67,9 @@ class MigrationResult:
     model: PBIModel
     report: MigrationReport
     # Errors still in the project when the run ended: ERROR issues, except that after refinement
-    # the validators' first-pass errors are replaced by what they report on the final files (the
-    # agent may have fixed some). Empty = a clean migration; the CLI exits 1 otherwise.
+    # the first pass's re-measured errors (validators, Desktop, untranslated calculations) are
+    # replaced by the error-class problems still open in the round the project ends on (the agent
+    # may have fixed some). Empty = a clean migration; the CLI exits 1 otherwise.
     errors: list[str] = field(default_factory=list)
 
 
@@ -105,9 +94,9 @@ def build_graph() -> MigrationGraph:
     graph.add_node("close_desktop", nodes.close_desktop)
     graph.add_node("prepare_workspace", nodes.prepare_workspace)
     graph.add_node("assess", nodes.assess)
-    graph.add_node("pick_item", nodes.pick_item)
-    graph.add_node("fix_item", nodes.fix_item)
-    graph.add_node("review_item", nodes.review_item)
+    graph.add_node("reconcile", nodes.reconcile)
+    graph.add_node("plan_round", nodes.plan_round)
+    graph.add_node("fix_round", nodes.fix_round)
     graph.add_node("sync_desktop", nodes.sync_desktop)
     graph.add_node("finalize_refine", nodes.finalize_refine)
 
@@ -151,25 +140,21 @@ def build_graph() -> MigrationGraph:
     )
     graph.add_edge("close_desktop", END)
     graph.add_edge("prepare_workspace", "assess")
-    work_routes = {"work": "pick_item", "done": "finalize_refine"}
-    graph.add_conditional_edges("assess", nodes.route_work, work_routes)
-    graph.add_edge("pick_item", "fix_item")
-    graph.add_conditional_edges("fix_item", nodes.route_after_fix, {"sync": "sync_desktop", "review": "review_item"})
-    graph.add_conditional_edges(
-        "review_item", nodes.route_after_review, {"sync": "sync_desktop", "reassess": "assess", **work_routes}
-    )
-    graph.add_conditional_edges("sync_desktop", nodes.route_after_sync, {"review": "review_item", **work_routes})
+    graph.add_edge("assess", "reconcile")
+    graph.add_conditional_edges("reconcile", nodes.route_rounds, {"round": "plan_round", "done": "finalize_refine"})
+    graph.add_edge("plan_round", "fix_round")
+    graph.add_edge("fix_round", "sync_desktop")
+    graph.add_conditional_edges("sync_desktop", nodes.route_after_sync, {"measure": "assess", "lost": "finalize_refine"})
     graph.add_edge("finalize_refine", END)
 
     return graph.compile()
 
 
 def recursion_limit(context: MigrationContext) -> int:
-    """Graph steps one run may take: the straight path, two per expression pass, per agent run
-    three plus two Desktop reopenings (before its review, and after a revert) and one more review
-    (after a reload that failed), and once, assessing again when the project opens."""
+    """Graph steps one run may take: the straight path, two per expression pass, and five per
+    round (plan, fix, reopen, assess, reconcile)."""
 
-    return 32 + 2 * context.max_translation_attempts + 6 * context.max_refine_items
+    return 32 + 2 * context.max_translation_attempts + 5 * context.max_rounds
 
 
 def migrate(
@@ -205,9 +190,8 @@ def _remaining_errors(state: MigrationState) -> list[str]:
         for i in state.issues
         if i.severity is IssueSeverity.ERROR and not (refined and i.stage in _REMEASURED_STAGES)
     ]
-    if refined:  # failing_checks is current after every review: these are the final files' errors
-        errors += [
-            key for key in state.failing_checks
-            if key == OPENS or key.split("::", 1)[-1].startswith(VALIDATOR_CHECK)
-        ]
+    ended = next((r for r in state.rounds if r.round == state.best_round), None)
+    if refined and ended is not None:  # the round the project ends on: its errors are the files'
+        left = set(ended.open)
+        errors += [f"{p.key}: {p.detail}" for p in state.problems if p.key in left and p.error]
     return errors

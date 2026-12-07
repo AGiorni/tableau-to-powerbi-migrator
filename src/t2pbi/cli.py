@@ -87,7 +87,7 @@ def _run_migrate(args: argparse.Namespace) -> int:
         refine=args.refine,
         reference_images=args.reference_images,
         use_packaged_data=args.use_packaged_data,
-        callbacks=() if args.quiet else (LiveLog(max_agent_steps=MigrationContext.max_agent_steps),),
+        callbacks=() if args.quiet else (LiveLog(max_round_steps=MigrationContext.max_round_steps),),
     )
     result = migrate(args.input, args.out, context)
 

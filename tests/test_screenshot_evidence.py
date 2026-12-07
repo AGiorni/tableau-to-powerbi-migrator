@@ -16,8 +16,7 @@ from t2pbi.fidelity.expectations import SheetExpectation
 from t2pbi.fidelity.project import Page, Project, Visual
 from t2pbi.fidelity.visual import judge_sheet
 from t2pbi.refine import pictures
-from t2pbi.refine.review import judge_verdict
-from t2pbi.refine.worklist import Problem, ProblemSource, WorkItem, build_work_list
+from t2pbi.refine.problems import ProblemSource, findings, reconcile
 
 
 def _png(path: Path, changed_columns: int = 0, size: tuple[int, int] = (100, 100)) -> Path:
@@ -155,25 +154,22 @@ def test_the_judge_is_told_the_data_facts(tmp_path, fake_chat):
     assert "trust them over the picture" in texts[-1] and "- Visual 'Map' shows no data for profit ratio." in texts[-1]
 
 
-# --- Work list and review ------------------------------------------------------------------------
+# --- The issue list -----------------------------------------------------------------------------
 
 FACT = "Overview::data: visual 'Map' value[profit ratio]"
 
 
-def test_a_visual_without_data_is_work_for_its_page():
-    items = build_work_list([], [], PROJECT, data_facts={FACT: "Visual 'Map' shows no data."})
-    assert [(i.page, [(p.source, p.check) for p in i.problems]) for i in items] == [
-        ("Overview", [(ProblemSource.DATA, "data: visual 'Map' value[profit ratio]")]),
-    ]
+def test_a_visual_without_data_is_a_problem_on_its_page():
+    found = findings(PROJECT, data={FACT: "Visual 'Map' shows no data."})
+    assert [(p.key, p.source, p.level, p.severity) for p in found] == [(FACT, ProblemSource.DATA, "visual", 1)]
 
 
-def test_the_review_counts_data_facts_like_checks():
-    item = WorkItem(page="Overview", problems=[
-        Problem(source=ProblemSource.DATA, check="data: visual 'Map' value[profit ratio]", detail="")])
+def test_data_facts_are_measured_again_like_checks():
+    """A fact that is gone is resolved; another visual left without data is a new problem."""
+
+    start, _ = reconcile([], findings(PROJECT, data={FACT: "no data"}), {"data"}, round_no=0)
     other = "Overview::data: visual 'Bars' value[SUM(Sales)]"
 
-    fixed = judge_verdict(item, {FACT: "no data"}, {})
-    assert fixed.accepted and fixed.fixed == [FACT]
+    _after, outcome = reconcile(start, findings(PROJECT, data={other: "no data"}), {"data"}, round_no=1, targets=[FACT])
 
-    emptied = judge_verdict(item, {FACT: "no data"}, {other: "no data"})
-    assert not emptied.accepted and any("now failing" in r and "Bars" in r for r in emptied.reasons)
+    assert outcome.resolved == [FACT] and outcome.new == [other]

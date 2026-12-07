@@ -28,13 +28,13 @@ _WIDTH = 160
 
 
 class LiveLog(BaseCallbackHandler):
-    """Prints a migration's progress. ``max_agent_steps`` shows the agent's budget ("call 3/25")."""
+    """Prints a migration's progress. ``max_round_steps`` shows the agent's budget per round ("call 3/60")."""
 
     raise_error = False  # a printing problem must never stop a migration
 
-    def __init__(self, stream: TextIO | None = None, max_agent_steps: int | None = None) -> None:
+    def __init__(self, stream: TextIO | None = None, max_round_steps: int | None = None) -> None:
         self.stream = stream or sys.stderr
-        self.max_agent_steps = max_agent_steps
+        self.max_round_steps = max_round_steps
         self._lock = threading.Lock()
         self._steps: dict[UUID, tuple[str, float]] = {}  # run id of a graph step -> (name, start)
         self._calls: dict[str, int] = {}  # graph step -> model calls made in it
@@ -73,8 +73,8 @@ class LiveLog(BaseCallbackHandler):
     def on_chat_model_start(self, serialized, messages, *, metadata=None, **kwargs) -> None:
         step = _step_of(metadata)
         self._calls[step] = self._calls.get(step, 0) + 1
-        if step == "fix_item":
-            budget = f"/{self.max_agent_steps}" if self.max_agent_steps else ""
+        if step == "fix_round":
+            budget = f"/{self.max_round_steps}" if self.max_round_steps else ""
             self._print(f"    model call {self._calls[step]}{budget}")
 
     def on_llm_end(self, response, **kwargs) -> None:
@@ -125,19 +125,13 @@ def _step_of(metadata: dict | None) -> str:
 
 
 def _step_label(name: str, inputs: Any) -> str:
-    """For the agent and the review, the page they work on."""
+    """For the agent's round, which round and how many problems it has."""
 
-    if name not in ("fix_item", "review_item", "pick_item"):
+    if name != "fix_round":
         return ""
-    item = inputs.get("current_item") if isinstance(inputs, dict) else getattr(inputs, "current_item", None)
-    if name == "pick_item":
-        items = inputs.get("work_items") if isinstance(inputs, dict) else getattr(inputs, "work_items", None)
-        item = items[0] if items else None
-    page = item.get("page") if isinstance(item, dict) else getattr(item, "page", None)
-    problems = item.get("problems") if isinstance(item, dict) else getattr(item, "problems", None)
-    if not page:
-        return ""
-    return f": {page}" + (f" ({len(problems)} problem(s))" if name == "fix_item" and problems else "")
+    get = inputs.get if isinstance(inputs, dict) else lambda key: getattr(inputs, key, None)
+    targets = get("round_targets") or []
+    return f": round {get('round')} ({len(targets)} problem(s))"
 
 
 def _args(inputs: dict | None, input_str: str) -> str:

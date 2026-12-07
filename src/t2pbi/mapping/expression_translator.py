@@ -107,6 +107,16 @@ _COLUMN_SYSTEM_PROMPT = (
 )
 
 
+def translation_rules(row_level: bool) -> str:
+    """The translator's rules for a measure (or, ``row_level``, a calculated column), for whoever
+    translates the calculation next (the refinement agent): the same knowledge, without the
+    answer format the translator's prompt asks for."""
+
+    prompt = _COLUMN_SYSTEM_PROMPT if row_level else _SYSTEM_PROMPT
+    rules = prompt.split("Rules:\n", 1)[1].splitlines()
+    return "\n".join(line for line in rules if not line.startswith(("- Return ONLY", "- If a construct cannot")))
+
+
 @dataclass(frozen=True)
 class DaxCheck:
     """Verdict on one candidate DAX expression.

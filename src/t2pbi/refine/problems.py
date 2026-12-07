@@ -101,6 +101,7 @@ class RoundOutcome(BaseModel):
     new: list[str] = Field(default_factory=list)
     still_open: list[str] = Field(default_factory=list)
     parked: list[str] = Field(default_factory=list)
+    open: list[str] = Field(default_factory=list, description="Every problem not resolved after the round.")
     score: int = 0
     opened: bool = Field(default=True, description="Whether Desktop opened the project after the round.")
     commit: str | None = None
@@ -149,7 +150,7 @@ def findings(
             source = ProblemSource.VALIDATOR
         level = _level(scope, check, source)
         if scope == MODEL:
-            name = _object_name(check)
+            name = object_name(check)
             pages = pages_using(project, name) if name else []
         elif scope in (PROJECT, REPORT):
             pages = every_page
@@ -214,11 +215,12 @@ def reconcile(
     """
 
     measured = set(measured)
-    targets = set(targets)
+    ordered = list(targets)  # most severe first: the agent's report numbers them so
+    targets = set(ordered)
     skipped = skipped or {}
     now = {p.key: p for p in found}
     seen = {p.key for p in previous}
-    outcome = RoundOutcome(round=round_no, targets=sorted(targets))
+    outcome = RoundOutcome(round=round_no, targets=ordered)
     result: list[Problem] = []
 
     for old in previous:
@@ -253,6 +255,7 @@ def reconcile(
             result.append(fresh.model_copy(update={"since_round": round_no}))
             if round_no:
                 outcome.new.append(key)
+    outcome.open = [p.key for p in result if p.status != "resolved"]
     outcome.score = score(result)
     return result, outcome
 
@@ -303,7 +306,7 @@ def _visual_check(check: str) -> str:
     return check
 
 
-def _object_name(check: str) -> str | None:
+def object_name(check: str) -> str | None:
     """The model object a check names at its end: "untranslated: measure 'profit ratio'" ->
     "profit ratio"; "untranslated: column 'Orders'[Order Month]" -> "Order Month"."""
 

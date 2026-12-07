@@ -13,9 +13,9 @@ from t2pbi.ingest import load_workbook
 from t2pbi.llm import NoAnswerChat
 from t2pbi.parse import parse_workbook
 from t2pbi.refine import agent
-from t2pbi.refine.agent import build_brief, make_tools, run_agent, tableau_facts
+from t2pbi.refine.agent import build_round_brief, make_tools, round_report, run_agent, tableau_facts
+from t2pbi.refine.problems import Problem, ProblemSource
 from t2pbi.refine.report_files import ReportFiles
-from t2pbi.refine.worklist import Problem, ProblemSource, WorkItem
 
 BOOK1 = Path(__file__).resolve().parents[1] / "samples" / "Book1" / "Book1.twb"
 TOOLTIP = "Tooltip: Profit Ratio by City"
@@ -65,29 +65,52 @@ def test_tableau_facts_speak_field_specs(workbook):
     assert tableau_facts(workbook, "No such sheet")["note"].startswith("not found")
 
 
-def test_the_brief_carries_problems_feedback_and_images(tmp_path):
-    item = WorkItem(
-        page="P",
-        problems=[Problem(source=ProblemSource.DERIVED, check="title", detail="expected 'T'")],
-        attempts=1,
-        feedback=["now failing: P::sort"],
-    )
+def _problem(key: str, severity: int, **more) -> Problem:
+    level = "model" if key.startswith("(model)") else "page"
+    return Problem(key=key, source=ProblemSource.DERIVED, level=level, severity=severity, detail=more.pop("detail", ""),
+                   pages=more.pop("pages", [key.split("::")[0]]), **more)
+
+
+def test_the_round_brief_numbers_its_targets_and_carries_the_evidence(tmp_path):
+    targets = [
+        _problem("(model)::untranslated: measure 'profit ratio'", 1, detail="still BLANK()", pages=["Map", "Trend"]),
+        _problem("P::title", 4, detail="expected 'T'", attempts=1),
+    ]
+    others = [_problem("Q::sort", 3, detail="no sort")]
+    parked = [_problem("R::judge:colour", 2, status="parked", note="skipped: the theme's palette")]
     image = tmp_path / "ref.png"
     image.write_bytes(b"\x89PNG fake")
-    content = build_brief(item, {"sheet": "P"}, {"page": "P"}, [("Image: the Tableau original.", image)])
+
+    content = build_round_brief(2, targets, others, parked, [("Page 'P'", "facts here")],
+                                [("Image: 'P' in Tableau (view 1).", image)])
+
     text = content[0]["text"]
-    assert 'Fix the Power BI page "P".' in text
-    assert "- [derived] title: expected 'T'" in text
-    assert "refused by the review" in text and "now failing: P::sort" in text
-    assert content[1]["text"] == "Image: the Tableau original."
+    assert text.startswith("Round 2. Fix these problems:")
+    assert "1. S1 model (model)::untranslated: measure 'profit ratio': still BLANK() (pages: Map, Trend)" in text
+    assert "2. S4 page P::title: expected 'T' (pages: P) [targeted 1 time(s) before]" in text
+    assert "- S3 page Q::sort: no sort" in text  # the rest of the list, as context
+    assert "Set aside, don't retry:\n- R::judge:colour: skipped: the theme's palette" in text
+    assert "== Page 'P' ==\nfacts here" in text
+    assert content[1]["text"] == "Image: 'P' in Tableau (view 1)."
     assert content[2]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_the_round_report_says_what_happened_to_each_target():
+    targets = ["(model)::untranslated: measure 'x'", "P::title", "Q::judge:colour"]
+    text = "CHANGED: translated x, set the title\nFIXED 1\nTRIED 2: the title has a dynamic part\nSKIPPED 3: the palette is the theme's\nSKIPPED 9: no such target"
+
+    assert round_report(text, targets) == {
+        "(model)::untranslated: measure 'x'": ("FIXED", ""),
+        "P::title": ("TRIED", "the title has a dynamic part"),
+        "Q::judge:colour": ("SKIPPED", "the palette is the theme's"),
+    }
 
 
 def test_the_agent_reads_and_writes_the_reports_own_files(files):
     tools = _tools(files)
     assert set(tools) == {
         "list_pages", "read_page", "read_visual", "write_page", "write_visual", "list_model_fields",
-        "lookup_visual_type", "lookup_formatting", "encode_literal", "check_page",
+        "lookup_visual_type", "lookup_formatting", "encode_literal", "check_issues",
     }
     assert set(tools["write_visual"].args) == {"visual", "content", "page_name"}  # what the model sees
 
@@ -102,7 +125,7 @@ def test_the_agent_reads_and_writes_the_reports_own_files(files):
     kpi = next(v for v in files.overview(DASHBOARD)["visuals"] if v["title"] == "Executive Overview - Profitability")
     assert kpi["sheet"] == "Key Performance Indicators"
     assert "Profit" in json.loads(tools["list_model_fields"].invoke({}))["Orders"]["columns"]
-    assert tools["check_page"].invoke({}) == "checked"
+    assert tools["check_issues"].invoke({}) == "checked"
 
 
 def test_a_save_reports_the_validators_errors(files):

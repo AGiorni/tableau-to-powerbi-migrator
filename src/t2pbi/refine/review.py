@@ -1,29 +1,24 @@
-"""The review gate: decide whether the agent's change to a page is kept.
+"""Measuring the migrated project: what each source of evidence finds wrong with it now.
 
-The agent only proposes; this decides, with checks the agent can't influence:
+Every assessment of a refinement round measures the files and Desktop through these functions, and
+``refine.problems`` turns what they find into the issue list. Each returns its failures keyed the
+way the issue list keys problems (``"<page>::<check>"``, ``"(model)::<check>"``) -> a detail:
 
-1. **Validators, derived checks and data facts (hard), compared before and after.** Validator
-   errors (Microsoft's PBIR and TMDL checkers, the reference check of the report against its
-   model, and — with Desktop running — the model engine: broken measures, a refresh that fails)
-   and data facts (a visual with no data, with Desktop running) are failures keyed by page
-   like the derived checks, so the same rule covers all three: nothing that
-   passed before may fail now (a new validator error is refused), and at least one of the page's
-   own failing checks or validator errors must now pass, unless the page had none (its problems
-   came from the report or the judge only), in which case the judge must see an improvement. An
-   error the first pass left is a problem to fix, not a veto on every change.
-3. **Picture (soft).** With Desktop running, the judge's score for the page must not drop by
-   more than ``JUDGE_TOLERANCE`` (the judge is an LLM: the same pair of images can score a point
-   apart on two calls). A page whose picture never stops changing (a map still drawing) isn't
-   judged at all, so its picture decides nothing (``t2pbi.desktop.capture``).
+- :func:`derived_failures` - the coverage checks derived from the workbook (fidelity.derived);
+- :func:`validator_failures` - Microsoft's PBIR and TMDL validators, and the reference check of
+  the report against its model;
+- :func:`engine_failures` - what Desktop's model engine found: broken measures, a refresh that
+  failed (measured when Desktop opens the project);
+- :func:`untranslated_failures` - the calculations the first pass left untranslated that still
+  are.
 
-Kept changes become a git commit; refused ones are reverted (see ``refine.workspace``).
+The agent can't influence any of them: they read the files and Desktop, not what it says.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
 from pathlib import Path
 
 from t2pbi.fidelity import read_project, score_structural
@@ -32,17 +27,22 @@ from t2pbi.fidelity.structural import CheckResult
 from t2pbi.ir.tableau_ir import TableauWorkbook
 from t2pbi.mapping.report import IssueSeverity
 from t2pbi.refine.model_files import ModelFileError, ModelFiles
-from t2pbi.refine.problems import UNTRANSLATED_CHECK
+from t2pbi.refine.problems import (
+    ENGINE_CHECK,
+    MODEL,
+    OPENS_CHECK,
+    PROJECT,
+    REFRESH_CHECK,
+    REPORT,
+    UNTRANSLATED_CHECK,
+    VALIDATOR_CHECK,
+)
 from t2pbi.refine.report_files import title_text
-from t2pbi.refine.worklist import OPENS_CHECK, PROJECT, ProblemSource, WorkItem
 from t2pbi.validate.pbir_cli import iter_diagnostics, run_pbir_validation
 from t2pbi.validate.pbir_cli import iter_findings as pbir_findings
 from t2pbi.validate.report_refs import check_report_references
 from t2pbi.validate.tmdl_cli import definition_dir, run_tmdl_validation
 from t2pbi.validate.tmdl_cli import iter_findings as tmdl_findings
-
-# Points the judge's score may drop before a change counts as making the picture worse.
-JUDGE_TOLERANCE = 1
 
 
 def failures(results: list[CheckResult]) -> dict[str, str]:
@@ -69,12 +69,8 @@ def report_errors(pbip_path: str | Path) -> list[str]:
     return errors
 
 
-# A validator failure's check starts with this, after the page: "<page>::validator: <what>".
-VALIDATOR_CHECK = "validator: "
-# Where an error that isn't on any page is keyed: the model (TMDL) or another report file.
-MODEL, REPORT = "(model)", "(report)"
-# Whether Power BI Desktop opens the project: failing when it refused the files Desktop was last
-# given (open_desktop, sync_desktop). Like any check, a change that makes it fail is refused.
+# Whether Power BI Desktop opens the project: failing when it refused the files it was last given
+# (open_desktop, sync_desktop).
 OPENS = f"{PROJECT}::{OPENS_CHECK}"
 
 
@@ -106,11 +102,9 @@ def validator_failures(pbip_path: str | Path) -> dict[str, str]:
     return found
 
 
-# The model engine of a running Desktop is a validator too: its findings are model errors
-# "(model)::validator: engine: <what>", measured when Desktop opens the model (open_desktop,
-# sync_desktop) rather than on every check, since it needs the model loaded.
-ENGINE_CHECK = f"{VALIDATOR_CHECK}engine: "
-REFRESH_FAILED = f"{MODEL}::{ENGINE_CHECK}data refresh"
+# The model engine of a running Desktop finds model errors, "(model)::validator: engine: <what>",
+# measured when Desktop opens the model (open_desktop, sync_desktop) since it needs it loaded.
+REFRESH_FAILED = f"{MODEL}::{REFRESH_CHECK}"
 
 
 def engine_failures(broken: dict[str, str], refresh_error: str | None = None) -> dict[str, str]:
@@ -191,54 +185,3 @@ def _location(file: Path | None) -> str:
     except (OSError, ValueError):
         return f"visual '{file.parent.name}'"
     return f"visual '{title_text(raw.get('visual') or {}) or raw.get('name') or file.parent.name}'"
-
-
-@dataclass
-class ReviewVerdict:
-    accepted: bool
-    reasons: list[str] = field(default_factory=list)
-    fixed: list[str] = field(default_factory=list)
-
-
-def judge_verdict(
-    item: WorkItem,
-    before: dict[str, str],
-    after: dict[str, str],
-    score_before: int | None = None,
-    score_after: int | None = None,
-) -> ReviewVerdict:
-    """Apply the gates to one page's change (pure: every input is already measured).
-    ``before`` and ``after`` hold every failing derived check and validator error."""
-
-    reasons: list[str] = []
-    broke = sorted(set(after) - set(before))
-    new_errors = [k for k in broke if _is_validator(k)]
-    if new_errors:
-        reasons.append("validators reject it: " + "; ".join(k.split("::", 1)[1] for k in new_errors[:3]))
-    newly_failing = [k for k in broke if not _is_validator(k)]
-    if newly_failing:
-        reasons.append("now failing: " + "; ".join(f"{k} ({after[k]})" for k in newly_failing[:5]))
-
-    targets = {
-        f"{item.page}::{p.check}" for p in item.problems
-        if p.source in (ProblemSource.DERIVED, ProblemSource.VALIDATOR, ProblemSource.DATA, ProblemSource.DESKTOP)
-    }
-    fixed = sorted(t for t in targets if t in before and t not in after)
-    judged = score_before is not None and score_after is not None
-    if targets and not fixed:
-        reasons.append("none of the page's failing checks passes now")
-    if not targets and not (judged and score_after > score_before):
-        reasons.append("no measurable improvement (the judge's score didn't rise)")
-    if judged and score_after < score_before - JUDGE_TOLERANCE:
-        reasons.append(f"the picture got worse (judge {score_before}/10 -> {score_after}/10)")
-
-    if reasons:
-        return ReviewVerdict(accepted=False, reasons=reasons, fixed=fixed)
-    accepted = [f"fixed: {', '.join(k.split('::', 1)[1] for k in fixed)}"] if fixed else []
-    if judged:
-        accepted.append(f"judge {score_before}/10 -> {score_after}/10")
-    return ReviewVerdict(accepted=True, reasons=accepted, fixed=fixed)
-
-
-def _is_validator(key: str) -> bool:
-    return key.split("::", 1)[-1].startswith(VALIDATOR_CHECK)

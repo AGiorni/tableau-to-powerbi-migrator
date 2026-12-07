@@ -75,8 +75,33 @@ class Workspace:
     def model_folder(self) -> str:
         return self.tracked[2]
 
+    @property
+    def report_folder(self) -> str:
+        return self.tracked[1]
+
     def head(self) -> str:
         return self._git("rev-parse", "--short", "HEAD").strip()
+
+    def restore(self, commit: str) -> None:
+        """Make the project's files what they were at ``commit``, uncommitted changes and later
+        commits' files included, keeping the history: commit the result to record the return."""
+
+        self._require()
+        self.revert()
+        added = self._git("diff", "--name-only", "--diff-filter=A", commit, "HEAD", "--", *self.tracked)
+        for path in added.splitlines():
+            if not path.strip():
+                continue
+            file = self.root / path.strip()
+            file.unlink(missing_ok=True)
+            for folder in file.parents:  # and the folders it leaves empty (a new page's)
+                if folder == self.root or any(folder.iterdir()):
+                    break
+                folder.rmdir()
+        self._git("checkout", commit, "--", *[p for p in self.tracked if self._in(commit, p)])
+
+    def _in(self, commit: str, path: str) -> bool:
+        return bool(self._git("ls-tree", "--name-only", commit, "--", path).strip())
 
     def diff(self) -> str:
         """Uncommitted changes, as a unified diff."""

@@ -1,4 +1,4 @@
-"""The refinement workspace (git) and the work list builder."""
+"""The refinement workspace (git): a baseline, one commit per round, and the return to a round."""
 
 from __future__ import annotations
 
@@ -6,10 +6,6 @@ import subprocess
 
 import pytest
 
-from t2pbi.fidelity.project import Page, Project, Visual
-from t2pbi.fidelity.structural import CheckResult
-from t2pbi.mapping.report import IssueSeverity, MigrationIssue
-from t2pbi.refine.worklist import ProblemSource, build_work_list
 from t2pbi.refine.workspace import Workspace, WorkspaceError
 
 
@@ -64,37 +60,27 @@ def test_git_commands_refuse_to_run_without_our_repository(project_dir):
         Workspace(project_dir / "Book.pbip").commit("x")
 
 
-def test_work_list_groups_problems_by_page_most_first():
-    measure = {"Measure": {"Expression": {"SourceRef": {"Entity": "T"}}, "Property": "profit ratio"}}
-    project = Project(
-        pages=[
-            Page(name="a", display_name="Map", page_type=None, visibility=None,
-                 visuals=[Visual(name="v", visual_type="azureMap", title=None, roles={"Size": [measure]})]),
-            Page(name="b", display_name="Trend", page_type=None, visibility=None, visuals=[]),
-        ],
-        measures={},
-    )
-    derived = [
-        CheckResult("Trend", "fields[Order Date:month]", False, "bound: ['Order Date']"),
-        CheckResult("Trend", "title", True),
-        CheckResult("Map", "sort", False, "no sort"),
-    ]
-    issues = [
-        MigrationIssue(severity=IssueSeverity.ERROR, stage="expression", object_name="profit ratio",
-                       message="Could not produce valid DAX", detail="sum(...)"),
-        MigrationIssue(severity=IssueSeverity.WARNING, stage="visual", object_name="Trend",
-                       message='Dropped unknown role "X"'),
-        MigrationIssue(severity=IssueSeverity.INFO, stage="visual", object_name="Trend", message="fyi"),
-    ]
-    judge = {"Trend": [("colour", "no colour split")]}
+def test_the_project_returns_to_a_rounds_files_keeping_the_history(project_dir):
+    """The run ends on its best round: later rounds' files go, uncommitted ones too, and the
+    return is a commit of its own."""
 
-    items = build_work_list(derived, issues, project, judge)
+    ws = Workspace(project_dir / "Book.pbip")
+    ws.init()
+    pages = project_dir / "Book.Report" / "definition" / "pages"
+    (pages / "p1" / "page.json").write_text('{"name": "p1", "type": "Tooltip"}', encoding="utf-8")
+    best = ws.commit("Round 1: tooltip page")
+    (pages / "p1" / "page.json").write_text('{"name": "p1", "type": "Worse"}', encoding="utf-8")
+    (pages / "p2").mkdir()
+    (pages / "p2" / "page.json").write_text('{"name": "p2"}', encoding="utf-8")
+    ws.commit("Round 2: worse")
+    (pages / "p1" / "page.json").write_text("uncommitted", encoding="utf-8")
+    (pages / "p3").mkdir()
+    (pages / "p3" / "page.json").write_text("{}", encoding="utf-8")
 
-    assert [i.page for i in items] == ["Trend", "Map"]
-    trend = {p.check: p.source for p in items[0].problems}
-    assert trend == {
-        "fields[Order Date:month]": ProblemSource.DERIVED,
-        "report:visual": ProblemSource.REPORT,
-        "judge:colour": ProblemSource.JUDGE,
-    }
-    assert {p.check for p in items[1].problems} == {"sort", "report:measure[profit ratio]"}
+    ws.restore(best)
+    final = ws.commit("Final: round 1")
+
+    assert "Tooltip" in (pages / "p1" / "page.json").read_text(encoding="utf-8")
+    assert not (pages / "p2").exists() and not (pages / "p3").exists()
+    assert [subject for _sha, subject in ws.log()][:3] == ["Final: round 1", "Round 2: worse", "Round 1: tooltip page"]
+    assert final and ws.diff() == ""

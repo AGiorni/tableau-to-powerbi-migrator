@@ -20,8 +20,8 @@ from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_mapper import map_visuals
 from t2pbi.parse import parse_workbook
 from t2pbi.refine.agent import tableau_facts
+from t2pbi.refine.problems import findings
 from t2pbi.refine.review import failures
-from t2pbi.refine.worklist import build_work_list
 
 DASHBOARD_SHEETS = {"Key Performance Indicators", "Sales by Category", "Sales by segment", "profit ratio by geography"}
 TOOLTIP = "Tooltip: Profit Ratio by City"
@@ -110,16 +110,16 @@ def test_no_own_page_fails_when_a_dashboard_sheet_gets_a_page(book1_hidden_twb, 
 
 
 def test_a_hidden_sheets_problems_go_to_the_dashboard_page(book1_hidden_twb, tmp_path):
-    result = migrate(book1_hidden_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
+    migrate(book1_hidden_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), run_output_validation=False))
     workbook = parse_workbook(load_workbook(book1_hidden_twb))
     project = read_project(tmp_path)
     results = score_structural(_expectations_with_a_gap(workbook), project)
 
-    items = {item.page: item for item in build_work_list(results, result.report.issues, project)}
+    found = {p.key: p for p in findings(project, derived=failures(results))}
 
-    assert set(items) <= {"Executive Overview", TOOLTIP}
-    checks = {p.check for p in items["Executive Overview"].problems}
-    assert "visual 'Sales by Category': fields[Order Date:year]" in checks
+    assert {p.scope for p in found.values()} <= {"Executive Overview", TOOLTIP}
+    problem = found["Executive Overview::visual 'Sales by Category': fields[Order Date:year]"]
+    assert (problem.level, problem.severity, problem.pages) == ("visual", 1, ["Executive Overview"])
 
 
 def test_the_agent_gets_the_facts_of_hidden_sheets_on_a_dashboard(book1_hidden_twb, book1_twb):

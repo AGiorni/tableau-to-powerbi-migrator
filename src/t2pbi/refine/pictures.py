@@ -10,7 +10,6 @@ Files live in the run's work folder (``<out>/.refine/``), outside the project th
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,14 +27,6 @@ def work_dir(out_dir: str | Path) -> Path:
 
 def shot_path(work: Path, page_id: str, candidate: bool = False) -> Path:
     return work / "shots" / f"{page_id}{'.candidate' if candidate else ''}.png"
-
-
-def keep_candidate(work: Path, page_id: str) -> None:
-    """The change was accepted: its screenshot becomes the page's current one."""
-
-    candidate = shot_path(work, page_id, candidate=True)
-    if candidate.is_file():
-        shutil.move(candidate, shot_path(work, page_id))
 
 
 @dataclass

@@ -1,6 +1,7 @@
-"""Refinement: an agent fixes what the deterministic pass got wrong, one page at a time.
+"""Refinement: an agent fixes what the deterministic pass got wrong, in rounds.
 
-``worklist`` builds what's wrong (no oracle needed); ``workspace`` makes every fix a reviewable,
-reversible git commit. The agent, its tools and the review gate arrive in later increments; the
-graph runs all of it only with ``t2pbi migrate --refine``.
+``problems`` is the issue list (severity, ranking, reconciling it after a round); ``review``
+measures the project for it; ``agent`` is the agent's brief and tools, over the report's files
+(``report_files``) and the model's (``model_files``); ``workspace`` makes every round a reviewable
+git commit. The graph runs all of it only with ``t2pbi migrate --refine``.
 """

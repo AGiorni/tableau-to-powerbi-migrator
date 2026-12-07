@@ -1,9 +1,11 @@
-"""The refinement agent: one page, one short conversation, the report's own files.
+"""The refinement agent: one conversation per round, several problems at once, the project's own files.
 
-For each work item the agent gets a fresh conversation: a fixed system prompt, then a brief with
-the Tableau facts for the page (from the Tableau IR), what the Power BI page shows now, the
-problems to fix, any reasons an earlier attempt was refused, and — when Desktop is running — the
-Tableau reference image and the current Power BI screenshot.
+Each round the agent gets a fresh conversation: a fixed system prompt, then a brief with the
+round's problems (the most severe on the list, ranked by code), the rest of the list as context,
+and the evidence for the targets: the Tableau facts and screenshots and what each page shows now,
+the TMDL of each model object with what Tableau computes and the translator's own rules, and what
+Desktop said if it refuses the project. It plans which problems share a cause, fixes them, and
+reports on each (:func:`round_report`); the assessment after the round decides what is resolved.
 
 It edits the report's PBIR JSON directly, as Microsoft's report-authoring skill does: it reads a
 file, looks up visual roles, formatting properties and literal encodings with Microsoft's
@@ -11,13 +13,14 @@ file, looks up visual roles, formatting properties and literal encodings with Mi
 writes inside the report's page files). It changes the model one measure or calculated column at a
 time, in TMDL (:mod:`t2pbi.refine.model_files`). Every save is validated (a model save also by the
 model engine when Desktop is open) and the errors go back to it, so it repairs its own mistakes;
-it proposes, and the review step decides.
+it proposes, and the next assessment measures what it achieved.
 """
 
 from __future__ import annotations
 
 import functools
 import json
+import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -30,16 +33,20 @@ from t2pbi.fidelity.visual import image_block
 from t2pbi.ir.tableau_ir import TableauWorkbook, strip_brackets
 from t2pbi.llm import message_text, provider_error_message
 from t2pbi.refine.model_files import ModelFileError, ModelFiles
+from t2pbi.refine.problems import Problem
 from t2pbi.refine.report_files import ReportFileError, ReportFiles
-from t2pbi.refine.worklist import WorkItem
 from t2pbi.validate.pbir_cli import run_report_author
 
 SYSTEM_PROMPT = """\
-You repair one page of a Power BI report that was migrated automatically from Tableau, so that it
-shows what the Tableau original shows (or the project itself, when Power BI Desktop won't open
-it). The report is in PBIR format: one page.json per page and one visual.json per visual. You
-read those files, change them, and save them whole. The semantic model is in TMDL: you can add,
-change or delete its measures and calculated columns, one at a time.
+You fix a round of problems in a Power BI project migrated automatically from Tableau, so that it
+shows what the Tableau original shows. The problems are numbered, most severe first; several may
+share a cause (a measure shown on many pages, one setting behind two mismatches), so plan first:
+which to fix together, and in what order. You may also fix a problem further down the list that has
+the same cause. The report is in PBIR format: one page.json per page and one visual.json per
+visual; you read those files, change them, and save them whole, naming the page each time. The
+semantic model is in TMDL: you can add, change or delete its measures and calculated columns, one
+at a time. After the round everything is measured again: Desktop, the validators, the model engine
+and the visual judge, so say what you did, not what you hope.
 
 How to work:
 - Read before you write: read_visual (or read_page) gives you the file as it is now.
@@ -50,8 +57,9 @@ How to work:
 - Make the smallest change that fixes the listed problems. Keep "$schema", "name",
   "position" and "annotations" (they tie the visual to its Tableau sheet) as they are unless the
   fix needs otherwise; don't restyle anything else.
-- Every save is validated. Fix each error it reports, then call check_page to see which of the
-  page's problems remain; continue until they're fixed or can't be fixed with these files.
+- Every save is validated. Fix each error it reports, then call check_issues to see which of the
+  round's problems remain and whether anything now fails that didn't; continue until they're fixed
+  or can't be fixed with these files.
 - A refused call says why; adjust instead of repeating it.
 - When a problem needs the model (a column Tableau computes per row, a date level, a measure the
   first pass got wrong or left untranslated), change the model first, then bind the report to it.
@@ -108,11 +116,17 @@ of Sales, "profit ratio:measure" a model measure, "Order Date:month" a date by m
 - A sheet hidden in Tableau has no page of its own: it's a visual on its dashboard's page.
   Problems named "visual '<sheet>': ..." are about that visual.
 
-When the work is the project itself ("(project)"): Power BI Desktop refuses to open it, so no page
-can be checked until it does. You get what Desktop said (its message, and an image of its dialog)
-and the TMDL of the objects it names. Make it open with the smallest change to those objects;
-call open_in_desktop to see whether it opens now (about 40 seconds, a few tries per run). What
-makes Desktop refuse a project that passes the validators:
+A model problem (a measure or calculated column left untranslated, as BLANK(), or that Power BI's
+engine finds broken): give it correct DAX for what the Tableau calculation computes. You get its
+TMDL, what Tableau computes, and the rules the first-pass translator followed. Keep its name and
+kind (measure or column), so the visuals that show it keep working; reference only the model's
+fields (list_model_fields). A constant isn't a translation.
+
+When the project itself is a problem ("(project)::opens in Desktop"), Power BI Desktop refuses to
+open it, so no page can be checked until it does: fix it first. You get what Desktop said (its
+message, and an image of its dialog) and the TMDL of the objects it names. Make it open with the
+smallest change to those objects; call open_in_desktop to see whether it opens now (about 40
+seconds, a few tries per round). What makes Desktop refuse a project that passes the validators:
 - A circular dependency. A calculated column whose DAX transitions context (CALCULATE, a measure
   reference) or scans its own table (FILTER(ALL('T')), SUMMARIZE('T', ...)) depends on every
   column of its table, the calculated ones included; two such columns in one table are a cycle.
@@ -122,8 +136,10 @@ makes Desktop refuse a project that passes the validators:
 - A measure name used twice in the model, or a measure named like a column of its table.
 Keep what the calculation means; don't delete an object unless nothing else works, and say so.
 
-Finish with ONE line, which becomes the commit message:
-"CHANGED: <what you changed>" or "NO CHANGE: <why nothing could be done>".
+Finish with a report: first ONE line, the round's commit message ("CHANGED: <what you changed>" or
+"NO CHANGE: <why nothing could be done>"), then one line per problem of the round, by its number:
+"FIXED 2", "TRIED 3: <what you tried>", or "SKIPPED 4: <why it can't be fixed here>". A problem you
+skip with a reason isn't given to you again.
 """
 
 
@@ -132,6 +148,22 @@ class AgentRun:
     summary: str
     tool_calls: int = 0
     error: str | None = None
+    text: str = ""  # the final message whole: the round report
+
+
+_REPORT_LINE = re.compile(r"^\s*(FIXED|TRIED|SKIPPED)\s+\[?(\d+)\]?\s*[:.-]?\s*(.*)$", re.IGNORECASE)
+
+
+def round_report(text: str, targets: list[str]) -> dict[str, tuple[str, str]]:
+    """The agent's account of each target, from its final message: key -> (FIXED | TRIED |
+    SKIPPED, what it said). Targets it didn't mention aren't in it."""
+
+    found: dict[str, tuple[str, str]] = {}
+    for line in text.splitlines():
+        match = _REPORT_LINE.match(line)
+        if match and 1 <= int(match.group(2)) <= len(targets):
+            found[targets[int(match.group(2)) - 1]] = (match.group(1).upper(), match.group(3).strip())
+    return found
 
 
 def tableau_facts(workbook: TableauWorkbook, sheet: str) -> dict[str, Any]:
@@ -177,37 +209,9 @@ def tableau_facts(workbook: TableauWorkbook, sheet: str) -> dict[str, Any]:
     return {"sheet": sheet, "note": "not found in the Tableau workbook"}
 
 
-def build_brief(
-    item: WorkItem,
-    facts: dict[str, Any],
-    current: dict[str, Any],
-    images: list[tuple[str, Path]],
-) -> list[dict[str, Any]]:
-    """The first user message: text, then labelled images."""
-
-    lines = [
-        f'Fix the Power BI page "{item.page}".',
-        "",
-        "Tableau original (facts from the workbook):",
-        json.dumps(facts, indent=1, ensure_ascii=False),
-        "",
-        "Power BI page now:",
-        json.dumps(current, indent=1, ensure_ascii=False),
-        "",
-        "Problems found:",
-        *[f"- [{p.source.value}] {p.check}: {p.detail}" for p in item.problems],
-    ]
-    if item.feedback:
-        lines += ["", "An earlier attempt on this page was refused by the review:", *[f"- {f}" for f in item.feedback]]
-    content: list[dict[str, Any]] = [{"type": "text", "text": "\n".join(lines)}]
-    for label, path in images:
-        content += [{"type": "text", "text": label}, image_block(path)]
-    return content
-
-
-def build_project_brief(item: WorkItem, refusal: DesktopRefusal | None, model: ModelFiles) -> list[dict[str, Any]]:
-    """The first user message when Desktop refuses the project: what it said, the TMDL of the
-    objects it names, the model's calculated objects, and the image of its dialog."""
+def project_evidence(refusal: DesktopRefusal | None, model: ModelFiles) -> tuple[str, Path | None]:
+    """What Desktop said when it refused the project, the TMDL of the objects it names and the
+    model's calculations; and the image of its dialog."""
 
     named: dict[str, str] = {}
     for ref in refusal.objects if refusal else []:
@@ -220,22 +224,46 @@ def build_project_brief(item: WorkItem, refusal: DesktopRefusal | None, model: M
         table: [f"{o['kind']} {o['name']}" for o in model.objects(table) if o["kind"] == "measure" or o["calculated"]]
         for table in model.tables()
     }
-    lines = [
-        "Power BI Desktop refuses to open this project. Make it open.",
-        "",
-        "What Desktop said:",
-        refusal.summary if refusal else "(nothing readable)",
-    ]
+    lines = ["Power BI Desktop refuses to open the project. What it said:", refusal.summary if refusal else "(nothing readable)"]
     if named:
         lines += ["", "The objects it names, as they are now:"]
         for ref, tmdl in named.items():
             lines += [f"{ref}:", tmdl, ""]
     lines += ["The model's measures and calculated columns, per table:", json.dumps(calculated, indent=1, ensure_ascii=False)]
-    if item.feedback:
-        lines += ["", "An earlier attempt was refused by the review:", *[f"- {f}" for f in item.feedback]]
+    image = Path(refusal.image) if refusal and refusal.image and Path(refusal.image).is_file() else None
+    return "\n".join(lines), image
+
+
+def build_round_brief(
+    round_no: int,
+    targets: list[Problem],
+    others: list[Problem],
+    parked: list[Problem],
+    evidence: list[tuple[str, str]],
+    images: list[tuple[str, Path]],
+) -> list[dict[str, Any]]:
+    """The first user message of a round: the numbered targets, the rest of the list, then the
+    evidence (titled sections) and the labelled images."""
+
+    def line(p: Problem) -> str:
+        where = f" (pages: {', '.join(p.pages[:4])}{'…' if len(p.pages) > 4 else ''})" if p.pages else ""
+        tried = f" [targeted {p.attempts} time(s) before]" if p.attempts else ""
+        return f"S{p.severity} {p.level} {p.key}: {p.detail}{where}{tried}"
+
+    lines = [f"Round {round_no}. Fix these problems:"]
+    lines += [f"{n}. {line(p)}" for n, p in enumerate(targets, 1)]
+    if others:
+        lines += ["", "The rest of the list, less severe (context; fix one only if it shares a cause):"]
+        lines += [f"- {line(p)}" for p in others[:25]]
+        if len(others) > 25:
+            lines.append(f"- … and {len(others) - 25} more")
+    if parked:
+        lines += ["", "Set aside, don't retry:"] + [f"- {p.key}: {p.note}" for p in parked[:15]]
+    for title, text in evidence:
+        lines += ["", f"== {title} ==", text]
     content: list[dict[str, Any]] = [{"type": "text", "text": "\n".join(lines)}]
-    if refusal and refusal.image and Path(refusal.image).is_file():
-        content += [{"type": "text", "text": "Image: Desktop's dialog."}, image_block(Path(refusal.image))]
+    for label, path in images:
+        content += [{"type": "text", "text": label}, image_block(path)]
     return content
 
 
@@ -245,15 +273,15 @@ _LOOKUP_LIMIT = 6000
 
 def make_tools(
     files: ReportFiles,
-    page: str,
+    page: str | None,
     validate: Callable[[], list[str]],
     run_checks: Callable[[], str],
     model: ModelFiles | None = None,
     validate_model: Callable[[], tuple[list[str], str | None]] | None = None,
     try_in_desktop: Callable[[], str] | None = None,
 ) -> list:
-    """The agent's tools. Reads and writes default to its own page but may name another (a
-    viz-in-tooltip link is set on the host page's visual). Every report save is followed by
+    """The agent's tools. Reads and writes default to ``page`` when given; in a round, which spans
+    pages, every call names its page. Every report save is followed by
     ``validate`` and every model save by ``validate_model`` (its errors, and a note when the
     model engine couldn't check the DAX); the errors are returned with the save. Refusals come
     back as text. Without ``model``, the agent has no model tools; with ``try_in_desktop`` (while
@@ -293,6 +321,11 @@ def make_tools(
         errors, note = validate_model()
         return saved(message, errors, note)
 
+    def page_of(page_name: str | None) -> str:
+        if page_name or page:
+            return page_name or page or ""
+        raise ReportFileError("say which page: page_name is required (list_pages lists them)")
+
     def lookup(*cli_args: str) -> str:
         result = run_report_author(*cli_args)
         if result is None:
@@ -306,22 +339,22 @@ def make_tools(
 
     def read_page(page_name: str | None = None) -> str:
         """The page.json of your page (or of `page_name`, a page's display name)."""
-        return files.read_page(page_name or page)
+        return files.read_page(page_of(page_name))
 
     def read_visual(visual: str, page_name: str | None = None) -> str:
         """A visual's visual.json; `visual` is its name, its title, or the Tableau sheet it shows.
         On your page unless `page_name` names another."""
-        return files.read_visual(page_name or page, visual)
+        return files.read_visual(page_of(page_name), visual)
 
     def write_page(content: str, page_name: str | None = None) -> str:
         """Save a page's page.json: the whole file, as one JSON object (keep its "name").
         Validated after saving."""
-        return saved(files.write_page(page_name or page, content))
+        return saved(files.write_page(page_of(page_name), content))
 
     def write_visual(visual: str, content: str, page_name: str | None = None) -> str:
         """Save a visual's visual.json: the whole file, as one JSON object (keep its "name"). A
         new `visual` name creates a visual, with that name in its JSON. Validated after saving."""
-        return saved(files.write_visual(page_name or page, visual, content))
+        return saved(files.write_visual(page_of(page_name), visual, content))
 
     def list_model_fields() -> str:
         """Every table's columns and measures in the semantic model: the only names a field may use."""
@@ -348,8 +381,9 @@ def make_tools(
         themeColor (e.g. "Profit Ratio by City", "string")."""
         return lookup("expr", "encode", value, "--kind", kind)
 
-    def check_page() -> str:
-        """Re-run the checks for your page and the validators; list what's still wrong."""
+    def check_issues() -> str:
+        """Re-run the checks on the files (derived checks, validators, untranslated calculations):
+        which of the round's problems still fail, and what fails now that didn't."""
         return run_checks()
 
     def list_model_objects(table: str) -> str:
@@ -382,7 +416,7 @@ def make_tools(
         return try_in_desktop()
 
     tools = [list_pages, read_page, read_visual, write_page, write_visual, list_model_fields,
-             lookup_visual_type, lookup_formatting, encode_literal, check_page]
+             lookup_visual_type, lookup_formatting, encode_literal, check_issues]
     if model is not None and validate_model is not None:
         tools += [list_model_objects, read_model_object, write_model_object, delete_model_object]
     if try_in_desktop is not None:
@@ -421,4 +455,4 @@ def run_agent(chat_model: Any, tools: list, brief: list[dict[str, Any]], max_ste
     for prefix in ("CHANGED:", "NO CHANGE:"):
         if line.upper().startswith(prefix):
             line = line[len(prefix):].strip()
-    return AgentRun(summary=line[:300], tool_calls=calls)
+    return AgentRun(summary=line[:300], tool_calls=calls, text=text)

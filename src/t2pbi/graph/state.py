@@ -24,7 +24,7 @@ from t2pbi.ingest.extracts import ExportedTable
 from t2pbi.ir.powerbi_ir import PBIModel, PBIReportPage
 from t2pbi.ir.tableau_ir import TableauCalculatedField, TableauWorkbook
 from t2pbi.mapping.report import MigrationIssue
-from t2pbi.refine.worklist import RefineOutcome, WorkItem
+from t2pbi.refine.problems import Problem, RoundOutcome
 
 
 class MigrationState(BaseModel):
@@ -72,12 +72,8 @@ class MigrationState(BaseModel):
     desktop_status: Literal["open", "refused", "unavailable"] | None = None
     desktop_pid: int | None = None
     desktop_refusal: DesktopRefusal | None = None
-    # The fingerprints of the model and the report Desktop was given (Desktop reloads the report
-    # from disk, never the model, so a model change means reopening it), and what Desktop found
-    # wrong with that project: "(project)::opens in Desktop" when it refused it, else its engine's
-    # findings ("(model)::validator: engine: ..." -> detail).
-    desktop_model: str | None = None
-    desktop_report: str | None = None
+    # What Desktop found wrong with the project it was last given: "(project)::opens in Desktop"
+    # when it refused it, else its engine's findings ("(model)::validator: engine: ..." -> detail).
     model_facts: dict[str, str] = Field(default_factory=dict)
 
     # Refinement (only with MigrationContext.refine).
@@ -85,21 +81,25 @@ class MigrationState(BaseModel):
     # page name (pages without any aren't judged).
     refine_baseline: str | None = None
     references: dict[str, list[str]] = Field(default_factory=dict)
-    # assess, then kept current by review_item: what's still to work on (one item per page, or the
-    # project itself while Desktop refuses it), the failing derived checks and validator errors
-    # ("<page>::<check>" -> detail; a validator error's check starts "validator: ") and the
-    # judge's score per page.
-    work_items: list[WorkItem] = Field(default_factory=list)
-    failing_checks: dict[str, str] = Field(default_factory=dict)
-    failing_at_start: int = 0
-    page_scores: dict[str, int] = Field(default_factory=dict)
-    # pick_item -> fix_item -> review_item: the page being worked on and the agent's account of it.
-    current_item: WorkItem | None = None
+    # assess: what the latest assessment found (refine.problems), which sources it could measure
+    # (derived, validator, model, desktop; with Desktop open also engine, data, judge), and the
+    # judge's latest score per page (kept for pages a round didn't change).
+    findings: list[Problem] = Field(default_factory=list)
+    measured: list[str] = Field(default_factory=list)
+    judge_scores: dict[str, int] = Field(default_factory=dict)
+    # reconcile: the issue list with each problem's history (open, resolved, parked), and every
+    # round so far (round 0 is the first assessment).
+    problems: list[Problem] = Field(default_factory=list)
+    rounds: list[RoundOutcome] = Field(default_factory=list)
+    # plan_round -> fix_round: the round, its targets (problem keys, most severe first), the agent's
+    # account, and the targets it skipped with a reason (key -> why).
+    round: int = 0
+    round_targets: list[str] = Field(default_factory=list)
     agent_summary: str = ""
     agent_error: str | None = None
-    # Items picked so far (retries included), compared with MigrationContext.max_refine_items.
-    refine_picks: int = 0
-    refine_log: list[RefineOutcome] = Field(default_factory=list)
+    round_skipped: dict[str, str] = Field(default_factory=dict)
+    # finalize_refine: the round the project ends on (the best Desktop opened).
+    best_round: int | None = None
 
     # Every node may append; the reducer concatenates instead of overwriting.
     issues: Annotated[list[MigrationIssue], operator.add] = Field(default_factory=list)
@@ -123,11 +123,14 @@ class MigrationContext:
     # After validation, let the refinement agent fix what the first pass got wrong (needs
     # validation and Power BI Desktop on). Off by default.
     refine: bool = False
-    # Agent runs in one refinement (a retry of a refused page counts), and model calls per run.
-    max_refine_items: int = 10
-    max_agent_steps: int = 25
-    # Times one agent run may open the project in Desktop to test it (about 40 s each): while
-    # Desktop refuses the project, that is the agent's only way to see whether a change helps.
+    # Rounds of refinement: problems the agent gets per round (the most severe), rounds at most,
+    # rounds a problem is targeted before it is set aside, and model calls per round.
+    round_size: int = 5
+    max_rounds: int = 5
+    max_attempts: int = 2
+    max_round_steps: int = 60
+    # Times one round may open the project in Desktop to test it (about 40 s each): while Desktop
+    # refuses the project, that is the agent's only way to see whether a change helps.
     max_desktop_probes: int = 4
     # Open the project in Power BI Desktop after validation: every run proves the project opens,
     # with its data loaded and its measures checked by the engine. Required: the CLI won't start
