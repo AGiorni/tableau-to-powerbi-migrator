@@ -88,9 +88,10 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
 
        Verified with the real Desktop: Book1 opens, and Book1 with a cycle is refused with the
        culprits named.
-     - [ ] *Phase 2, the gate protects opening*: a change Desktop refuses (at `sync_desktop` or a
-       failed reload) fails `(project)::opens in Desktop` and is reverted. A review never
-       decides without a Desktop showing the current files.
+     - [x] *Phase 2, the gate protects opening* *(done 2026-12-07)*: a change Desktop refuses (at
+       `sync_desktop`, including after a failed reload) fails `(project)::opens in Desktop` and is
+       reverted. A review never decides without a Desktop given the current files. Desktop lost
+       on the last kept files stops refinement there.
      - [ ] *Phase 3, a refused project is the agent's first work item*: a `project` item with
        Desktop's message and dialog image, an `open_in_desktop` tool to test a fix, and
        `assess` again once it opens.

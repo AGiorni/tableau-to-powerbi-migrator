@@ -733,8 +733,8 @@ async def _healthy(_pid, _measures):
 def test_a_desktop_that_stops_answering_is_reopened_before_the_next_page(book1_sheets_twb, tmp_path, monkeypatch,
                                                                          scripted_agent_chat, first_pass_without,
                                                                          fake_desktop):
-    """Desktop faked: its reload fails (as when it hung "loading project"). The review goes on
-    without a picture, and Desktop is reopened on the files before the run moves on."""
+    """Desktop faked: its reload fails (as when it hung "loading project"). The change waits:
+    Desktop is reopened on the files, and the review happens on it, picture included."""
 
     monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
     monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
@@ -758,8 +758,113 @@ def test_a_desktop_that_stops_answering_is_reopened_before_the_next_page(book1_s
     visited, state = _run(book1_sheets_twb, tmp_path / "out", context)
 
     assert visited[visited.index("pick_item"):] == [
-        "pick_item", "fix_item", "review_item", "sync_desktop", "finalize_refine",
+        "pick_item", "fix_item", "review_item", "sync_desktop", "review_item", "finalize_refine",
     ]
-    assert fake_desktop.opened == [100, 101]
-    assert [(o.page, o.outcome) for o in state.refine_log] == [(kpi, "accepted")]  # the checks decided
-    assert any("it is reopened before the next page" in i.message for i in state.issues)
+    assert fake_desktop.opened == [100, 101] and fake_desktop.reloads == [100]  # no reload after reopening
+    assert [(o.page, o.outcome) for o in state.refine_log] == [(kpi, "accepted")]
+    assert any("it is reopened on the files before the review" in i.message for i in state.issues)
+
+
+def _orders_tmdl(project_dir: Path) -> str:
+    return (next(project_dir.glob("*.SemanticModel")) / "definition" / "tables" / "Orders.tmdl").read_text(encoding="utf-8")
+
+
+def _refuses_a_cycle(project_dir: Path) -> str | None:
+    """Desktop as it behaves on two calculated columns that transition context in one table."""
+
+    return "Issues were found" if "Cycle A" in _orders_tmdl(project_dir) else None
+
+
+def _review_on_desktop(monkeypatch, first_pass_without, kpi: str) -> None:
+    monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
+    monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
+    monkeypatch.setattr(nodes, "validator_failures", lambda _path: {})
+    monkeypatch.setattr(nodes, "report_errors", lambda _path: [])
+    first_pass_without(titles=[kpi])
+
+
+_CYCLE = [
+    ("write_model_object", {"table": "Orders", "tmdl": f"column '{name}' = CALCULATE(SUM('Orders'[Sales]))\n\tdataType: double"})
+    for name in ("Cycle A", "Cycle B")
+]
+
+
+def test_a_model_change_desktop_refuses_is_reverted(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat,
+                                                    first_pass_without, fake_desktop):
+    """The page's own check passes, but Desktop won't open the project any more: the change is
+    refused, and Desktop is reopened on the last kept files."""
+
+    kpi = "Key Performance Indicators"
+    _review_on_desktop(monkeypatch, first_pass_without, kpi)
+    fake_desktop.refuses = _refuses_a_cycle
+    chat = scripted_agent_chat(scripts=[[
+        *_CYCLE,
+        ("read_visual", {"visual": kpi}),
+        ("write_visual", lambda r: {"visual": kpi, "content": _edit(r[-1], _title("Executive Overview - Profitability"))}),
+        "CHANGED: set the title and added two columns",
+    ]])
+    context = MigrationContext(chat_model=chat, refine=True, max_refine_items=1, max_translation_attempts=1)
+
+    visited, state = _run(book1_sheets_twb, tmp_path / "out", context)
+
+    assert visited[visited.index("pick_item"):] == [
+        "pick_item", "fix_item", "sync_desktop", "review_item", "sync_desktop", "finalize_refine",
+    ]
+    assert [(o.page, o.outcome) for o in state.refine_log] == [(kpi, "rejected")]
+    assert any("now failing: (project)::opens in Desktop" in r for r in state.refine_log[0].reasons)
+    assert "Cycle A" not in _orders_tmdl(tmp_path / "out")
+    # Reopened on the last kept files: open, and nothing about opening left failing.
+    assert state.desktop_status == "open" and fake_desktop.opened == [100, 101]
+    assert "(project)::opens in Desktop" not in state.failing_checks
+
+
+def test_a_report_change_desktop_refuses_is_reverted(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat,
+                                                     first_pass_without, fake_desktop):
+    """A report-only change: Desktop's reload fails, and reopened on the files it refuses them.
+    The change is refused, and Desktop reopened on the last kept files."""
+
+    kpi = "Key Performance Indicators"
+    _review_on_desktop(monkeypatch, first_pass_without, kpi)
+    out = tmp_path / "out"
+    marker = "Refused by Desktop"
+    shows_marker = lambda project_dir: any(marker in v.read_text(encoding="utf-8") for v in project_dir.rglob("visual.json"))
+    fake_desktop.reload_error = lambda _pid: "powerbi-desktop reload: the host reported an error"
+    fake_desktop.refuses = lambda project_dir: "Issues were found" if shows_marker(project_dir) else None
+    chat = scripted_agent_chat(scripts=[[
+        ("read_visual", {"visual": kpi}),
+        ("write_visual", lambda r: {"visual": kpi, "content": _edit(r[-1], _title(marker))}),
+        "CHANGED: set the title",
+    ]])
+    context = MigrationContext(chat_model=chat, refine=True, max_refine_items=1, max_translation_attempts=1)
+
+    visited, state = _run(book1_sheets_twb, out, context)
+
+    assert visited[visited.index("pick_item"):] == [
+        "pick_item", "fix_item", "review_item", "sync_desktop", "review_item", "sync_desktop", "finalize_refine",
+    ]
+    assert [(o.page, o.outcome) for o in state.refine_log] == [(kpi, "rejected")]
+    assert any("(project)::opens in Desktop" in r for r in state.refine_log[0].reasons)
+    assert not shows_marker(out) and state.desktop_status == "open"
+
+
+def test_a_desktop_lost_for_good_stops_refinement_at_the_last_kept_change(book1_sheets_twb, tmp_path, monkeypatch,
+                                                                          scripted_agent_chat, first_pass_without,
+                                                                          fake_desktop):
+    """Desktop stops opening anything: the change under review can't be verified, so it isn't
+    kept; Desktop doesn't open the last kept files either, so refinement stops there."""
+
+    kpi = "Key Performance Indicators"
+    _review_on_desktop(monkeypatch, first_pass_without, kpi)
+    fake_desktop.unavailable = lambda _dir: "Desktop has shown the dialog 'Sign in' for 60s" if fake_desktop.opened else None
+    chat = scripted_agent_chat(scripts=[[*_CYCLE[:1], "CHANGED: added a column"], ["NO CHANGE: never asked"]])
+    context = MigrationContext(chat_model=chat, refine=True, max_refine_items=2, max_translation_attempts=1)
+
+    visited, state = _run(book1_sheets_twb, tmp_path / "out", context)
+
+    assert visited[visited.index("pick_item"):] == [
+        "pick_item", "fix_item", "sync_desktop", "review_item", "sync_desktop", "finalize_refine",
+    ]
+    assert [(o.page, o.outcome) for o in state.refine_log] == [(kpi, "rejected")]
+    assert state.desktop_status == "unavailable" and len(chat.briefs) == 1
+    assert "Cycle A" not in _orders_tmdl(tmp_path / "out")
+    assert any(i.message.startswith("Refinement stopped: Power BI Desktop no longer opens") for i in state.issues)

@@ -66,9 +66,29 @@ transitions in one table, so a cycle. The real Desktop (2.160, Store) showed "Is
   first test run under the new graph launched a real Desktop from a test that validated without
   turning Desktop off. Desktop is faked with `fake_desktop`.
 
-**Next:**
-- Phase 2: the refinement gate protects opening, so a change Desktop refuses is reverted.
-- Phase 3: a refused project becomes the agent's first work item.
+**Phase 2: the refinement gate protects opening.** Before this, `sync_desktop` set the pid to
+None when Desktop wouldn't reopen, and `review_item` then reviewed "without Desktop" and could keep
+the change: a change that broke opening could be committed. Now:
+- **The check.** Desktop refusing the files puts `(project)::opens in Desktop` in `model_facts`,
+  which the review always uses. The ratchet ("nothing that passed may fail") refuses the change,
+  with no new gate logic. Any other failure to open while a change awaits review counts against
+  the change too, with the error as the reason: the last kept files opened.
+- **A failed reload.** It no longer leads to a verdict without a picture. The review returns
+  without one, `sync_desktop` reopens Desktop on the files, and the review runs again there.
+  `desktop_report` (a fingerprint of the report Desktop was given) tells the review whether a
+  reload is needed.
+- **Desktop lost.** If Desktop no longer opens the last kept files, it is unavailable: refinement
+  stops there, and the project stays at its last kept commit.
+- **Staleness.** Desktop must be reopened when it was given another model, or when it refused a
+  report other than the one on disk. A report change on an open Desktop needs only the reload.
+
+Tests: a model change Desktop refuses (two context-transition columns, faked) is reverted with
+"now failing: (project)::opens in Desktop", and Desktop is reopened on the last kept files. A
+report-only change whose reload fails and which Desktop then refuses is reverted the same way.
+Desktop lost for good stops refinement with the change not kept. The test guard now also fails a
+test that reaches the real Authoring MCP server.
+
+**Next.** Phase 3: a refused project becomes the agent's first work item.
 
 ---
 

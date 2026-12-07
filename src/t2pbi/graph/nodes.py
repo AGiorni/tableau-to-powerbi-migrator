@@ -45,7 +45,6 @@ from t2pbi.refine.review import (
     derived_failures,
     engine_failures,
     failures,
-    is_engine_key,
     judge_verdict,
     report_errors,
     validator_failures,
@@ -478,24 +477,48 @@ def _screenshots(state: MigrationState, folder: str | None, pages: list[str], re
 
 
 def sync_desktop(state: MigrationState) -> dict:
-    """Reopen Power BI Desktop on the model as it is on disk. Desktop reloads the report from
-    disk but never the model, so after the agent changed the model (before the review) or a model
-    change was reverted (after it), the review's evidence would describe a model that isn't there.
-    A refresh that fails is evidence too (the change broke the data load), not a reason to stop."""
+    """Reopen Power BI Desktop on the project as it is on disk. Desktop reloads the report from
+    disk but never the model, so after the agent changed the model (before the review), after a
+    change was reverted, or when a reload failed, the review's evidence would describe a project
+    that isn't there. What Desktop finds is evidence, not a reason to stop:
 
-    assert state.pbip_path is not None and state.desktop_pid is not None
+    - it refuses the files: the "opens in Desktop" check fails, and the review refuses the change;
+    - it fails another way while a change awaits its review: counted against the change too (the
+      last kept files opened), with the error as the reason;
+    - it fails another way on the last kept files: Desktop is unavailable, and refinement stops
+      there, since nothing more can be verified;
+    - its data refresh fails: a model error the review weighs.
+    """
+
+    assert state.pbip_path is not None
     report = MigrationReport()
     pbip = Path(state.pbip_path).resolve()
-    bridge.close(state.desktop_pid)
-    fingerprint = model_fingerprint(pbip.parent)
+    if state.desktop_pid is not None:
+        bridge.close(state.desktop_pid)
+    shown = {"desktop_model": model_fingerprint(pbip.parent), "desktop_report": report_fingerprint(pbip.parent)}
+    candidate = state.current_item is not None
     try:
-        pid = bridge.open_report(pbip)
-    except Exception as exc:  # noqa: BLE001 - Desktop trouble degrades to checks only
+        pid = bridge.open_report(pbip, evidence_dir=_evidence_dir(state))
+    except bridge.ProjectRefused as exc:
+        refusal = describe_refusal(exc.title, exc.image, pbip.parent)
+        report.add(
+            IssueSeverity.INFO, "refine", "desktop",
+            f"Power BI Desktop refuses the project as it is now: {refusal.summary}", detail=_refusal_detail(refusal),
+        )
+        return {"desktop_status": "refused", "desktop_pid": None, "desktop_refusal": refusal,
+                "model_facts": {OPENS: refusal.summary}, **shown, "issues": report.issues}
+    except Exception as exc:  # noqa: BLE001 - weighed against the change, or the end of refinement
+        if candidate:
+            refusal = DesktopRefusal(title="(no dialog)", text=f"Power BI Desktop didn't open it: {exc}")
+            report.add(IssueSeverity.INFO, "refine", "desktop", f"{refusal.summary}; the change under review is suspected.")
+            return {"desktop_status": "refused", "desktop_pid": None, "desktop_refusal": refusal,
+                    "model_facts": {OPENS: refusal.summary}, **shown, "issues": report.issues}
         report.add(
             IssueSeverity.WARNING, "refine", "desktop",
-            f"Power BI Desktop couldn't reopen the project after a model change ({exc}); reviewing with checks only.",
+            f"Refinement stopped: Power BI Desktop no longer opens the last kept version of the project ({exc}), "
+            "so no more changes can be verified. The project stays at its last kept commit.",
         )
-        return {"desktop_pid": None, "desktop_model": None, "issues": report.issues}
+        return {"desktop_status": "unavailable", "desktop_pid": None, "issues": report.issues}
     refresh_error = None
     try:
         asyncio.run(load_data(pid))
@@ -503,14 +526,15 @@ def sync_desktop(state: MigrationState) -> dict:
         refresh_error = engine_message(str(exc))
     engine, note = _engine_facts(pid, pbip.parent, refresh_error)
     if note:  # the engine couldn't be asked: its earlier findings stand
-        engine = {k: v for k, v in state.model_facts.items() if k != REFRESH_FAILED} | engine
+        engine = {k: v for k, v in state.model_facts.items() if k not in (REFRESH_FAILED, OPENS)} | engine
         report.add(IssueSeverity.INFO, "refine", "desktop", note)
     report.add(
         IssueSeverity.INFO, "refine", "desktop",
-        f"Reopened in Power BI Desktop (pid {pid}) on the model as it is now"
+        f"Reopened in Power BI Desktop (pid {pid}) on the project as it is now"
         + (f"; its data didn't load: {refresh_error}." if refresh_error else ", data loaded."),
     )
-    return {"desktop_pid": pid, "desktop_model": fingerprint, "model_facts": engine, "issues": report.issues}
+    return {"desktop_status": "open", "desktop_pid": pid, "desktop_refusal": None, "model_facts": engine,
+            **shown, "issues": report.issues}
 
 
 def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
@@ -677,14 +701,33 @@ def review_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
         report.add(IssueSeverity.INFO, "refine", item.page, f"No change made: {summary or 'no reason given'}.")
         return {"current_item": None, "refine_log": [*state.refine_log, outcome], "issues": report.issues}
 
+    # Never a verdict without a Desktop given these files. A changed model was reopened already
+    # (sync_desktop); a changed report is reloaded. A reload that fails (Desktop stuck "loading
+    # project" once) or no Desktop open sends the change to sync_desktop first, and back here.
+    report_now = report_fingerprint(project_dir)
+    desktop: dict[str, Any] = {}
+    if report_now != state.desktop_report:
+        if state.desktop_status != "open" or state.desktop_pid is None:
+            return {"desktop_model": None}
+        try:
+            bridge.reload(state.desktop_pid)
+        except bridge.BridgeError as exc:
+            report.add(
+                IssueSeverity.WARNING, "refine", item.page,
+                f"Desktop didn't reload the change ({exc}); it is reopened on the files before the review.",
+            )
+            return {"desktop_model": None, "issues": report.issues}
+        desktop = {"desktop_report": report_now}
+
     project = read_project(project_dir)
     # A model change can reach every page (a measure the dashboard uses too), and Desktop was
-    # reopened on it (sync_desktop) with its engine's findings; a report change reaches its page.
+    # reopened on it (sync_desktop) with its findings; a report change reaches its page. What
+    # Desktop found (model_facts) is current: measured on these files.
     model_changed = workspace.changed(workspace.model_folder)
     data_before = {k: v for k, v in state.failing_checks.items() if _is_data_key(k)}
     data_after = dict(data_before)
-    engine_after = {k: v for k, v in state.failing_checks.items() if is_engine_key(k)}
-    if state.desktop_pid is not None:
+    opened = state.desktop_status == "open" and state.desktop_pid is not None
+    if opened:
         pages = None if model_changed else [item.page]
         found, note = _data_facts(state.desktop_pid, project, pages)
         if note:
@@ -692,45 +735,25 @@ def review_item(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
         else:
             data_after = {k: v for k, v in data_before.items()
                           if pages is not None and not k.startswith(f"{item.page}::")} | found
-        if model_changed:
-            engine_after = dict(state.model_facts)
-    elif model_changed:
-        report.add(
-            IssueSeverity.INFO, "refine", item.page,
-            "The model change is reviewed without Power BI Desktop: its DAX wasn't checked by the model engine.",
-        )
     after = {
         **derived_failures(state.workbook, Path(state.input_path).name, project_dir),
         **validator_failures(state.pbip_path),
         **data_after,
-        **engine_after,
+        **state.model_facts,
     }
     page_id = _page_id(project, item.page)
     work = pictures.work_dir(state.out_dir)
     score_before, score_after = state.page_scores.get(item.page), None
     chat = runtime.context.chat_model
-    # Desktop that stops answering (seen once, stuck "loading project" on a reload) is reopened on
-    # the files before the next page: forgetting the model it shows sends the run to sync_desktop.
-    desktop: dict[str, Any] = {}
-    if state.desktop_pid is not None and score_before is not None and page_id and chat is not None:
-        try:
-            if not model_changed:  # after a model change, sync_desktop has just opened it on the files
-                bridge.reload(state.desktop_pid)
-        except bridge.BridgeError as exc:
-            report.add(
-                IssueSeverity.WARNING, "refine", item.page,
-                f"Desktop didn't reload the change ({exc}); it is reopened before the next page.",
-            )
-            desktop = {"desktop_model": None}
-        else:
-            sheet = SheetExpectation(name=item.page, kind=_page_kind(state, item.page))
-            judged = pictures.judge_page(
-                chat, state.desktop_pid, page_id, sheet, [Path(p) for p in state.references[item.page]],
-                pictures.shot_path(work, page_id, candidate=True), _facts_on(data_after, item.page),
-            )
-            score_after = judged.score
-            if judged.error:
-                report.add(IssueSeverity.INFO, "refine", item.page, f"Change not judged: {judged.error}.")
+    if opened and score_before is not None and page_id and chat is not None:
+        sheet = SheetExpectation(name=item.page, kind=_page_kind(state, item.page))
+        judged = pictures.judge_page(
+            chat, state.desktop_pid, page_id, sheet, [Path(p) for p in state.references[item.page]],
+            pictures.shot_path(work, page_id, candidate=True), _facts_on(data_after, item.page),
+        )
+        score_after = judged.score
+        if judged.error:
+            report.add(IssueSeverity.INFO, "refine", item.page, f"Change not judged: {judged.error}.")
 
     verdict = judge_verdict(item, state.failing_checks, after, score_before, score_after)
     if verdict.accepted:
@@ -832,12 +855,16 @@ def _engine_facts(pid: int, project_dir: Path, refresh_error: str | None = None)
 
 
 def _desktop_stale(state: MigrationState) -> bool:
-    """Desktop shows a model other than the one on disk (it reloads the report, never the model)."""
+    """Desktop must be reopened on the files: it was given another model (it reloads a report,
+    never a model), or it refused a report other than the one on disk. A report change on an open
+    Desktop needs only a reload, which the review does. Never once Desktop is unavailable."""
 
-    return (
-        state.desktop_pid is not None and state.pbip_path is not None
-        and model_fingerprint(Path(state.pbip_path).parent) != state.desktop_model
-    )
+    if state.pbip_path is None or state.desktop_status in (None, "unavailable"):
+        return False
+    project_dir = Path(state.pbip_path).parent
+    if model_fingerprint(project_dir) != state.desktop_model:
+        return True
+    return state.desktop_status == "refused" and report_fingerprint(project_dir) != state.desktop_report
 
 
 def _is_data_key(key: str) -> bool:
@@ -922,28 +949,35 @@ def route_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
 
 
 def route_work(state: MigrationState, runtime: Runtime[MigrationContext]) -> WorkRoute:
-    """After assessing or reviewing: the next page, while there's work and agent runs are left."""
+    """After assessing or reviewing: the next page, while there's work, agent runs are left and
+    Desktop can still verify a change."""
 
+    if state.desktop_status == "unavailable":
+        return "done"
     if state.work_items and state.refine_picks < runtime.context.max_refine_items:
         return "work"
     return "done"
 
 
 def route_after_fix(state: MigrationState) -> FixRoute:
-    """After the agent's turn: reopen Desktop first if the agent changed the model, so the review
-    sees the model it's judging."""
+    """After the agent's turn: reopen Desktop first if the agent changed the model (or Desktop
+    refused the files it had), so the review sees the project it's judging."""
 
     return "sync" if _desktop_stale(state) else "review"
 
 
 def route_after_review(state: MigrationState, runtime: Runtime[MigrationContext]) -> ReviewRoute:
-    """After the review: reopen Desktop if a refused model change was reverted (it still shows
-    the change) or Desktop stopped answering; otherwise on to the next page, or done."""
+    """After the review: reopen Desktop when it isn't showing the files (a refused model change
+    was reverted, a change was refused by Desktop, a reload failed and the change still awaits
+    its review); otherwise on to the next page, or done."""
 
+    if state.desktop_status == "unavailable":
+        return "done"
     return "sync" if _desktop_stale(state) else route_work(state, runtime)
 
 
 def route_after_sync(state: MigrationState, runtime: Runtime[MigrationContext]) -> SyncRoute:
-    """After reopening Desktop: the review that was waiting for it, or the next page, or done."""
+    """After reopening Desktop: the review that was waiting for it, or the next page, or done
+    (also when Desktop no longer opens the last kept files: nothing more can be verified)."""
 
     return "review" if state.current_item is not None else route_work(state, runtime)

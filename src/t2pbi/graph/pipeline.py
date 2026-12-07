@@ -39,8 +39,10 @@ Refinement (``--refine``): ``assess`` builds the work list (one item per page); 
 each page to the agent (``fix_item``), and ``review_item`` keeps its change as a git commit or
 reverts it, with one retry per page. The agent proposes; deterministic nodes give it work and
 decide what's kept. Power BI Desktop reloads a changed report from disk but never a changed
-model, so when the agent changed the model (before its review), or a refused model change was
-reverted (after it), ``sync_desktop`` reopens Desktop on the model as it is on disk.
+model, so when the agent changed the model (before its review), a change was reverted (after
+it), or a reload failed, ``sync_desktop`` reopens Desktop on the project as it is on disk. A
+review never decides without a Desktop given the files, and a change Desktop refuses fails the
+"opens in Desktop" check, so it is never kept.
 
 New stages are new nodes; new decisions are new conditional edges. Keep loops and gates in the
 graph, not inside nodes, so they stay visible (``build_graph().get_graph().draw_mermaid()``) and

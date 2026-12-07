@@ -60,7 +60,7 @@ def _no_real_desktop(monkeypatch):
     test that validates must pass ``use_desktop=False`` or fake Desktop (``fake_desktop``). A test
     that fakes the Bridge itself patches ``_run`` and overrides this."""
 
-    from t2pbi.desktop import bridge
+    from t2pbi.desktop import bridge, modeling
 
     def refuse(*args: str, **kwargs: Any) -> dict:
         pytest.fail(
@@ -68,7 +68,11 @@ def _no_real_desktop(monkeypatch):
             "or use the fake_desktop fixture"
         )
 
+    async def no_server(self: Any) -> Any:
+        pytest.fail("this test reached the real Authoring MCP server: use the fake_desktop fixture")
+
     monkeypatch.setattr(bridge, "_run", refuse)
+    monkeypatch.setattr(modeling.ModelingServer, "__aenter__", no_server)
 
 
 class FakeDesktop:
@@ -76,8 +80,9 @@ class FakeDesktop:
 
     Set ``refuses`` (project folder -> a dialog title, or None) to have Desktop refuse the files it
     is given, ``unavailable`` (project folder -> an error, or None) to have it fail for this
-    machine's reasons, ``reload_error`` for reloads, ``load_error`` for the data refresh, and
-    ``broken`` (measure -> error) for the engine's measure check.
+    machine's reasons, ``reload_error`` for reloads, ``load_error`` for the data refresh,
+    ``broken`` (measure -> error) for the engine's measure check, and ``dax_errors`` for its check
+    of the measures and columns an agent saves.
     """
 
     def __init__(self) -> None:
@@ -89,6 +94,7 @@ class FakeDesktop:
         self.reload_error: Callable[[int], str | None] = lambda _pid: None
         self.load_error: Callable[[Path], str | None] = lambda _dir: None
         self.broken: dict[str, str] = {}
+        self.dax_errors: Callable[[list], list[str]] = lambda _definitions: []
         self.project_dir: Path | None = None
         self._next = 100
 
@@ -127,6 +133,9 @@ class FakeDesktop:
     async def broken_measures(self, _pid: int, _measures: dict[str, str]) -> dict[str, str]:
         return dict(self.broken)
 
+    async def check_model_dax(self, _pid: int, definitions: list) -> list[str]:
+        return self.dax_errors(definitions)
+
 
 @pytest.fixture
 def fake_desktop(monkeypatch) -> FakeDesktop:
@@ -141,6 +150,7 @@ def fake_desktop(monkeypatch) -> FakeDesktop:
         monkeypatch.setattr(bridge, name, getattr(fake, name))
     monkeypatch.setattr(nodes, "load_data", fake.load_data)
     monkeypatch.setattr(nodes, "broken_measures", fake.broken_measures)
+    monkeypatch.setattr(nodes, "check_model_dax", fake.check_model_dax)
     monkeypatch.setattr(nodes, "_data_facts", lambda _pid, _project, pages=None: ({}, None))
     return fake
 
