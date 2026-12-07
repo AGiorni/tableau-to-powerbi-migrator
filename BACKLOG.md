@@ -95,15 +95,45 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
      - [x] *Phase 3, a refused project is the agent's first work item* *(done 2026-12-07)*: a
        `project` item with Desktop's message, the TMDL it names and the dialog image; an
        `open_in_desktop` tool to test a fix; `assess` again once it opens.
-     Left, from the same review (in order):
-     - Work items for model objects (a measure, a calculated column), not only pages and the
-       project. Model engine findings would reach the agent, and a measure shown on four pages
-       would be one item.
-     - The gate rewards model evidence (an engine finding that clears, a measure no longer
-       `BLANK()`).
-     - Re-measure the cheap evidence after each kept change, so queued items don't go stale.
-     - A checkpointer, so a long run can resume.
-     - Fewer Desktop restarts: a model phase first, then one reopen.
+     Phase 2's per-change gate and phase 3's project item were replaced by 4.7's rounds the same
+     day: a refused project is now the S0 problem of round 1.
+   - [x] *4.7 Refinement in rounds* *(done 2026-12-07; the owner's design, DEVLOG 2026-12-07)*.
+     Replaces the per-item loop and its per-change gate:
+     - one issue list from every assessment, by level and severity (`refine/problems.py`);
+     - the most severe five fixed together in one agent conversation;
+     - Desktop reopened, everything assessed again, the whole list reconciled;
+     - one commit per round; a regression is a new problem; the run ends on the best round
+       Desktop opened.
+
+     It covers four items from the architecture review:
+     - model problems reach the agent (untranslated calculations and broken measures, one per
+       object);
+     - "fixed" is measured for them (real DAX, accepted by the engine);
+     - the list is revised after every round;
+     - Desktop reopens once per round, not per change.
+
+     Found by the first real runs (DEVLOG 2026-12-07), for the owner to decide:
+     - [ ] **Ties and hidden regressions.** Two rounds tied at the same score, and "ties go to the
+       later round" ended Book1 on the round where the agent had broken the map. The regression
+       kept its judge key (`judge:fields`, new wording), so it wasn't counted as new. Proposed:
+       break ties by the judge's page scores, then prefer the earlier round; and make a page whose
+       judge score drops a problem in its own right.
+     - [ ] **Tokens.** One round cost 1.2 M tokens (34 model calls): every call resends the whole
+       conversation, 6 images and full visual.json files included. Send images in the first
+       message only, and trim tool results the agent no longer needs.
+     - [ ] **A dashboard's judge findings are coarse.** "chart_type" on a dashboard covers every
+       visual on it, so fixing one of three counts as nothing. Judging per visual on dashboards
+       would measure partial progress.
+     Left from the review:
+     - [ ] A checkpointer, so a long run can resume (state is serializable; Desktop's pid isn't
+       resumable, so a resumed run reopens it).
+     - [ ] The derived checks lag the mapper, and they now rank problems: a check wrong about the
+       migration sends the agent after a non-problem (see "The scorer lags the mapper").
+     - [ ] Report the agent's kept fixes by kind across runs, so repeated ones become first-pass
+       work (the corpus loop).
+     - [ ] A round's model changes are only engine-checked at save (DEFINE). Running the
+       first-pass translator's offline rules (`expression_translator.check_dax`: cycles,
+       reserved names) at save would catch a refusal before Desktop does.
 
    Original description: A tool-using agent inside the graph that works through
    report issues and fidelity gaps on the baseline `.pbip`. Tools: edit PBIR/TMDL files, the

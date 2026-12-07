@@ -9,6 +9,125 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-07 — Refinement in rounds
+
+**The owner's decision.** Refinement used to work one item at a time: pick a page, let the agent
+change it, then measure again, decide, and commit or revert, page after page. The owner's point:
+the measuring is the expensive part, and so is reopening Desktop after any model change (about a
+minute on Book1), retaking screenshots and asking the judge. Doing it after every fix doesn't
+scale, and issues often share a cause. The new loop:
+1. Assess everything into one issue list, by level and severity.
+2. Let the agent fix the most severe five at once, planning which belong together.
+3. Reopen Desktop and assess everything again.
+4. Go through the whole list: resolved, still open, new.
+5. Rank it again and run the next round.
+
+**Further decisions:**
+- **Ranking.** Code ranks the list. The agent groups and plans within the round's five, and may
+  fix a lower problem with the same cause.
+- **Every round is kept.** Nothing is reverted inside the loop; a regression is a new problem on
+  the list.
+- **Git.** One commit per round. The commit per change, gated on metrics, was questioned and
+  dropped.
+- **Model problems** are one per object (a measure or a calculated column).
+- **"Fixed" for an untranslated calculation:** real DAX (not `BLANK()`, not a bare literal),
+  accepted by the engine.
+
+**What this reverses.** These, from earlier today, are gone:
+- the per-change gate (`judge_verdict`: "nothing that passed may fail", one retry per page);
+- phase 2's "a change Desktop refuses is reverted";
+- phase 3's project work item.
+
+A refused project is now simply the S0 problem of round 1. What phase 1 built stays: every run
+proving the project opens, the refusal evidence, `ProjectRefused` and the agent's
+`open_in_desktop`.
+
+**The issue list (`refine/problems.py`).**
+- **Identity.** A problem is keyed as its check is keyed (`"<page>::<check>"`,
+  `"(model)::<check>"`, `"(project)::opens in Desktop"`). The judge's findings are keyed by page
+  and rubric criterion. So the same problem is recognized round after round without matching
+  text.
+- **Severity** is the first-pass loop's scale, decided by code from the check:
+  - S0: doesn't open or validate;
+  - S1: missing or empty (broken or untranslated measures, visuals without data, missing fields);
+  - S2: wrong meaning (visual type, unexpected fields, the judge's chart type, fields, date level
+    and colour);
+  - S3: wrong behaviour or slice (sort, tooltip pages, the judge's layout);
+  - S4: looks different (titles).
+- **Ranking.** Ties go to the problem that reaches more pages: a measure shown on two pages
+  before a title on one.
+- **First-pass report lines** can't be measured again, so they are context in the agent's brief,
+  not problems.
+- **Untranslated calculations.** The first pass records what it gave up on
+  (`state.untranslated`). The check reads the object's DAX from the files: still `BLANK()`, a
+  bare literal, or deleted means not fixed.
+
+**Reconciling.** Only the sources an assessment could measure decide anything. While Desktop
+refuses the project, its engine, the data facts and the judge can't run: their problems are
+carried over, never counted as resolved.
+- **Judge noise.** The judge looks again only at pages the round changed, or at every page after
+  a model change. Elsewhere its findings are kept, so its noise doesn't move problems nobody
+  touched.
+- **Setting aside.** A problem targeted twice without success, or skipped by the agent with a
+  reason, is set aside, so the next round reaches other problems.
+- **Stopping.** The loop stops when nothing is left to work on, after `max_rounds`, or after a
+  round without a better score. Scores are compared only when Desktop opened the project both
+  times: as it starts opening, more becomes measurable, and more problems appear.
+
+**A safety net of my own, accepted with the plan.** "Every round is kept" means a late round can
+be worse than an earlier one, or one Desktop refuses. `finalize_refine` therefore ends on the best
+assessed round: the lowest score among the rounds Desktop opened. It returns the files to that
+round with a commit of its own (`Workspace.restore`), and the worse round's commit stays in the
+history. If Desktop can't be used after a round (`[lost]`), that round can't be assessed, so the
+run ends on the best one before it.
+
+**Why the agent can now fix untranslated calculations better than the translator did.** It gets
+what the translator had:
+- the schema, from `expression_translator.schema_context`;
+- how each sheet computes a table calculation, from `view_contexts`;
+- the translator's rules, now public as `translation_rules`.
+
+It also gets tools (read the model, write and test) and Desktop's engine checking each save. The
+translator only had the offline bracket and reference checks.
+
+**Verified with the real model (Azure), the real Desktop and the owner's Book1 screenshots.**
+
+*Run 1: Book1 as the first pass leaves it (`t2pbi migrate --refine --reference-images`).*
+- **The start.** The first pass translated everything. The assessment found 4 problems, all S2
+  and all from the judge: the dashboard's chart type, colour split and fields (filled map and
+  area charts), and the tooltip page's colour. Score 32.
+- **Round 1:** 620 s, 34 model calls, 51 tool calls, **1.2 M tokens**. The agent reported FIXED
+  on all four. It set `areaShow` on the line charts, which leaves them line charts. It also
+  switched the Azure map to a filled-map layer, after which the judge said the map plots no data.
+- **The reassessment:** 0 resolved, 0 new, score 32 -> 32. That stopped the loop: no
+  improvement.
+- **What it shows.** Measuring, not the agent's word, decides what is fixed. Book1's remaining
+  gaps (filled map, area marks) are first-pass mapping work, not refinement.
+- **Three weaknesses:**
+  - The map's regression kept the judge's key (`judge:fields`, new wording), so it wasn't
+    counted as new.
+  - Rounds 0 and 1 tied at 32, and the tie rule ("the later round") ended the run on the worse
+    files.
+  - Every model call resent the whole conversation with its 6 images and full visual.json
+    files.
+
+*Run 2: the same, with the first-pass translator silenced* (a scratch wrapper answers nothing to
+its prompts; the router, the judge and the agent are real).
+- **The start.** 4 calculations left `BLANK()`. 15 problems (S1: 9, S2: 6), score 273.
+- **Round 1:** 82 s, 9 model calls, 124 k tokens. The agent translated all four.
+- **The reassessment:** **11 resolved, 0 new, score 273 -> 32**. That covers the four model
+  problems, the visuals that had no data because of them, and the tooltip page's picture (judge
+  2 -> 8/10). One cause, fixed once, cleared its effects on every page: what rounds are for.
+- **Round 2:** the 4 judge problems. The agent's `check_issues` said "none failing in the
+  files", and the agent took that as fixed and skipped all four, so they were set aside. Fixed
+  the same day: `check_issues` now says, per target, which it can't check from the files (judge,
+  data, engine) and that only the assessment after the round measures them.
+- **The whole run:** 452 s.
+
+The three weaknesses are in BACKLOG under 4.7, waiting for the owner's decision.
+
+---
+
 ## 2026-12-07 — Every run proves the project opens in Power BI Desktop
 
 **Why.** The architecture review found that "the project opens in Desktop" was a check nowhere.

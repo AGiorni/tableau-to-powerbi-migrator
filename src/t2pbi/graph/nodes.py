@@ -626,7 +626,8 @@ def _judge_pages(
     by_sheet = {sheet.name: sheet for sheet in sheets}
     work = pictures.work_dir(state.out_dir)
     workspace = Workspace(state.pbip_path)
-    model_changed = workspace.changed(workspace.model_folder)
+    # The definition only: Desktop writes its own settings beside it (.pbi) whenever it opens.
+    model_changed = workspace.changed(f"{workspace.model_folder}/definition")
     carried = {p.key: p.detail for p in state.problems if p.source is ProblemSource.JUDGE and p.status != "resolved"}
     found: dict[str, str] = {}
     scores = dict(state.judge_scores)
@@ -745,14 +746,7 @@ def fix_round(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
             **derived_failures(workbook, workbook_file, project_dir), **validator_failures(pbip_path),
             **untranslated_failures(state.untranslated, project_dir),
         }
-        known = {p.key for p in state.findings}
-        still = [f"- {n}. {k}" for n, k in enumerate(state.round_targets, 1) if k in now]
-        broke = [f"- {k}: {v}" for k, v in now.items() if k not in known]
-        lines = ["The round's problems still failing in the files:", *(still or ["- none"]),
-                 "(Desktop's engine, the data and the visual judge are measured after the round.)"]
-        if broke:
-            lines += ["Failing now, and not before the round:", *broke]
-        return "\n".join(lines)
+        return _check_report(targets, now, {p.key for p in state.findings})
 
     pid = state.desktop_pid if state.desktop_status == "open" else None
 
@@ -788,6 +782,29 @@ def fix_round(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
             f"Agent ({run.tool_calls} tool call(s)): {run.summary or 'no summary'}", detail=detail,
         )
     return {"agent_summary": run.summary, "agent_error": run.error, "round_skipped": skipped, "issues": report.issues}
+
+
+# The sources check_issues measures in the files; the others need Desktop or the judge.
+_FILE_SOURCES = {ProblemSource.DERIVED, ProblemSource.VALIDATOR, ProblemSource.MODEL}
+
+
+def _check_report(targets: list[Problem], now: dict[str, str], known: set[str]) -> str:
+    """What the agent's check_issues says: each target, by its number, as the files show it now
+    (still failing, passing) or as measured only after the round (the judge, the data, Desktop's
+    engine: not checkable here, so not a reason to call it fixed); and what fails now that didn't
+    at the last assessment."""
+
+    lines = ["The round's problems:"]
+    for n, problem in enumerate(targets, 1):
+        if problem.source not in _FILE_SOURCES:
+            lines.append(f"- {n}. {problem.key}: can't be checked from the files ({problem.source.value}); "
+                         "it is measured after the round, so this check says nothing about it.")
+        else:
+            lines.append(f"- {n}. {problem.key}: {'still failing' if problem.key in now else 'passes now'}")
+    broke = [f"- {k}: {v}" for k, v in now.items() if k not in known]
+    if broke:
+        lines += ["Failing now, and not at the last assessment:", *broke]
+    return "\n".join(lines)
 
 
 def _round_evidence(

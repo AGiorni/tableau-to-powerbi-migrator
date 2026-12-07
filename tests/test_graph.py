@@ -726,3 +726,27 @@ def test_the_agent_tries_the_project_in_desktop_a_few_times_per_round(superstore
     assert tried[1] == "Desktop opens the project now. (0 tries left)"
     assert tried[2] == "No tries left in this round. Finish: the assessment after the round opens the project itself."
     assert fake_desktop.opened == fake_desktop.closed == [100]  # each try's Desktop is closed again
+
+
+def test_check_issues_says_which_targets_it_can_check_from_the_files():
+    """A judge's finding can't be checked from the files: the check must say so, not report it
+    as passing (an agent took "none failing" for fixed and skipped the judge's problems)."""
+
+    def problem(key: str, source: ProblemSource) -> Problem:
+        return Problem(key=key, source=source, level="page", severity=2, pages=["P"])
+
+    targets = [problem("(model)::untranslated: measure 'x'", ProblemSource.MODEL), problem("P::title", ProblemSource.DERIVED),
+               problem("P::judge:colour", ProblemSource.JUDGE)]
+
+    said = nodes._check_report(targets, {"P::title": "got 'P'", "Q::sort": "no sort"}, {"P::title"})
+
+    judge_line = ("- 3. P::judge:colour: can't be checked from the files (judge); it is measured after the round, "
+                  "so this check says nothing about it.")
+    assert said.splitlines() == [
+        "The round's problems:",
+        "- 1. (model)::untranslated: measure 'x': passes now",
+        "- 2. P::title: still failing",
+        judge_line,
+        "Failing now, and not at the last assessment:",
+        "- Q::sort: no sort",
+    ]

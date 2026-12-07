@@ -30,18 +30,13 @@ graph TD
     open_desktop -.->|done| close_desktop
     close_desktop --> END
     prepare_workspace --> assess
-    assess -.->|work| pick_item
-    assess -.->|done| finalize_refine
-    pick_item --> fix_item
-    fix_item -.->|review| review_item
-    fix_item -.->|sync| sync_desktop
-    review_item -.->|sync| sync_desktop
-    review_item -.->|reassess| assess
-    review_item -.->|work| pick_item
-    review_item -.->|done| finalize_refine
-    sync_desktop -.->|review| review_item
-    sync_desktop -.->|work| pick_item
-    sync_desktop -.->|done| finalize_refine
+    assess --> reconcile
+    reconcile -.->|round| plan_round
+    reconcile -.->|done| finalize_refine
+    plan_round --> fix_round
+    fix_round --> sync_desktop
+    sync_desktop -.->|measure| assess
+    sync_desktop -.->|lost| finalize_refine
     finalize_refine --> END
 ```
 
@@ -136,59 +131,76 @@ won't refresh from the source. It needs Tableau's Hyper API (`pip install -e ".[
 `data\` is in the project's `.gitignore`: it's the workbook's data.
 
 With `--refine` (needs Azure OpenAI, with a deployment that takes tool calls and images), a
-refinement agent then fixes what the first pass got wrong, one page at a time:
+refinement agent then fixes what the first pass got wrong, in rounds:
 
 ```powershell
 t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images .\samples\Book1\screenshots
 ```
 
-- The output folder becomes a git repository: the first pass is the baseline commit, and every
-  change the agent makes that is kept is one more commit (`git log`, `git diff` to review it).
-- The work list comes from checks derived from the workbook, validator errors, problems in the
-  report and — with Power BI Desktop — what its model engine says (broken measures, visuals with
-  no data) and a visual judge comparing each page with your screenshots of the Tableau sheet
-  (`--reference-images`: one folder per sheet, named after it, with one or more images). Pages
-  without screenshots aren't compared with a picture; Desktop is opened even without any, for
-  its engine.
-  The small thumbnails Tableau stores in the workbook are not used: too little detail to judge by.
-  A page is screenshotted until two captures in a row agree; one that never stops changing (a
-  map still drawing) isn't judged, and the judge is told what the data says about each visual.
-- The agent edits the report's PBIR JSON files directly, the way Microsoft's report-authoring
-  tooling expects: it reads a page or visual file, looks up visual roles, formatting properties and
-  literal encodings with `powerbi-report-author`, and saves the file. Every save is validated —
-  Microsoft's PBIR validator plus t2pbi's check that every field exists in the model — and the
-  errors go back to the agent to repair. It also adds, replaces and deletes the model's measures
-  and calculated columns, one TMDL object at a time (a dimension calculation the first pass made a
-  measure becomes a column; a date level becomes a truncated-date column); each such save is
-  checked by Microsoft's TMDL parser and, with Desktop, by its model engine. Desktop reloads a
-  changed report but never a changed model, so after a model change it is reopened on the files
-  (about a minute on Book1). A deterministic review then keeps a change only if it
-  adds no validator error, no check that passed breaks, and the page improves (a check or a
-  validator error fixed); otherwise it's reverted and the page gets one retry with the reasons.
-- The project is always written. The CLI exits with 1 when errors remain in it at the end (after
-  refinement, the validators' verdict on the final files counts), so scripts and CI can tell.
-- Refinement needs Power BI Desktop's evidence. A change is kept only if Desktop still opens the
-  project with it. When Desktop refuses the first pass, making it open is the agent's first work
-  item: it gets what Desktop said, and can open the project to try a fix. Once it opens, the
-  pages are assessed and refined as usual.
+1. **Assess everything into one issue list.** Every source of evidence is measured:
+   - the checks derived from the workbook, and the validators;
+   - the calculations the first pass left untranslated;
+   - with Power BI Desktop: whether it opens the project, its model engine (broken measures, a
+     refresh that fails), the visuals with no data, and a visual judge comparing each page with
+     your screenshots of the Tableau sheet (`--reference-images`: one folder per sheet, named
+     after it, with one or more images).
+
+   Each problem has a level (project, model object, page, visual) and a severity: S0 doesn't
+   open or validate, S1 missing or empty, S2 wrong meaning, S3 wrong behaviour or slice, S4 looks
+   different. Pages without screenshots aren't compared with a picture. The small thumbnails
+   Tableau stores in the workbook aren't used: too little detail to judge by.
+2. **Fix the most severe five, together.** The agent gets them in one conversation (plus the
+   rest of the list as context) with their evidence: per page, the Tableau facts, the page as it
+   is and both pictures; per measure or calculated column, its TMDL, what Tableau computes and
+   the translator's rules; and what Desktop said, if it refuses the project. It plans which
+   share a cause, and fixes them:
+   - it edits the report's PBIR JSON files directly, as Microsoft's report-authoring tooling
+     expects, looking up visual roles, formatting and literal encodings with
+     `powerbi-report-author`;
+   - it adds, replaces and deletes the model's measures and calculated columns, one TMDL object
+     at a time.
+
+   Every save is validated (a model save also by Desktop's engine), and the errors go back to
+   it. It ends by saying, for each problem, whether it fixed it, tried, or skipped it and why.
+3. **Assess everything again and revise the list.** Desktop is reopened (it never reloads a
+   changed model; about a minute on Book1) and everything is measured again. Each problem on the
+   list is checked: resolved, still open, or new (a regression). A problem tried twice without
+   success, or skipped with a reason, is set aside. Then the next round starts, until nothing is
+   left to work on, five rounds have run, or a round brings no improvement.
+
+- **The output folder becomes a git repository.** The first pass is the baseline commit, and
+  each round is one commit, with what it resolved and what it broke (`git log`, `git diff`).
+  Rounds are kept as they come; the run then ends on the best round assessed, among those
+  Desktop opened, with a commit returning to it if a later round was worse.
+- **The project is always written.** The CLI exits with 1 when errors remain in it at the end:
+  after refinement, the errors still open in the round the project ends on. That lets scripts
+  and CI tell.
+- **A project Desktop refuses is the first problem (S0).** The agent gets what Desktop said, and
+  can open the project to try a fix; once it opens, the pages are measured with Desktop's
+  evidence.
 
 ### Watching a run
 
 A migration prints a live log to the terminal (stderr) as it goes: each graph step with its time,
 and inside the refinement agent each model call (against its budget), tool call and save result,
-then the review's decision. `--quiet` turns it off.
+then what the assessment after the round found. `--quiet` turns it off.
 
 ```
-> fix_item: Key Performance Indicators (6 problem(s))
-    model call 1/25
-      -> read_visual(visual='Key Performance Indicators')
-      <- read_visual: 4,531 characters
-    model call 2/25
-      -> write_visual(visual='Key Performance Indicators', content=<1,990 chars>)
-      <- write_visual: Saved visual 'e2805c3b7e3d4e5aa089' on page 'Key Performance Indicators'. Validation: no errors.
-  done fix_item (6.4s, 4 model call(s), 0 tokens)
-> review_item: Key Performance Indicators
-  * Key Performance Indicators: Kept as commit b42c80b: set the title
+> fix_round: round 1 (5 problem(s))
+    model call 1/60
+      -> list_model_fields()
+      -> read_model_object(table='Orders', name='profit ratio')
+      <- list_model_fields: {"Orders": {"columns": ["Row ID", "Order ID", "Order Date", "Ship Date", ...
+      <- read_model_object: /// TODO: translate from Tableau calc: sum([Profit])/sum([Sales]) (+1 line(s))
+    model call 2/60
+    ...
+  done fix_round (82.0s, 9 model call(s), 124,463 tokens)
+> sync_desktop
+  * desktop: Reopened in Power BI Desktop (pid 11460) after round 1, data loaded.
+> assess
+  * Tooltip: Profit Ratio by City: Judge: 8/10 against Tableau.
+> reconcile
+  * round 1: Round 1: 11 resolved, 0 new, 0 of its targets still open, 0 set aside; score 273 -> 32 (commit 0206a7d).
 ```
 
 For the full detail (every prompt, image, answer and tool result, browsable as a tree) send the
