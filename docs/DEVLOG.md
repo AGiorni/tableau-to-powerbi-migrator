@@ -9,6 +9,28 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-08 — Refinement runs on a fixed budget of rounds
+
+**The owner's decision.** Refinement no longer stops after a round that doesn't improve the
+score. It runs while there are problems the agent can work on, up to `max_rounds`, now 7 (was 5).
+The other stops are unchanged: Desktop can't be used, or the LLM stops answering. `best_round` is
+unchanged too: the project ends on the lowest-scoring round Desktop opened, ties to the later one.
+
+**Why.** It came up while planning a richer visual judge (BACKLOG 4.7). The judge looks again at
+every page a round changed, and a judge that reviews each element of a page can find more there
+than it did before, unrelated to what the round fixed. A round that fixed its five problems
+could then score the same or worse, and the old rule would stop the run on it. The fixes would
+also be thrown away, since `best_round` would pick an earlier round. With a fixed budget, the
+following rounds get the chance to work on what was found, and `best_round` still keeps the
+project from ending on a worse round.
+
+**What it costs.** A run that would have stopped after a flat round now goes on while actionable
+problems remain: up to 7 rounds of the agent (82–414 k tokens each in the 2026-12-07 runs), a
+Desktop reopen and a new assessment.
+
+**Changed:** `nodes.route_rounds` lost its score comparison; `MigrationContext.max_rounds` is 7.
+The test of a regressing round now ends on its one-round budget instead of on the flat score.
+
 ## 2026-12-08 — An LLM that stops answering stops the run
 
 **The question** (the owner's): what happens if the LLM isn't available and keeps not answering?
@@ -500,7 +522,8 @@ carried over, never counted as resolved.
   reason, is set aside, so the next round reaches other problems.
 - **Stopping.** The loop stops when nothing is left to work on, after `max_rounds`, or after a
   round without a better score. Scores are compared only when Desktop opened the project both
-  times: as it starts opening, more becomes measurable, and more problems appear.
+  times: as it starts opening, more becomes measurable, and more problems appear. *(Reversed
+  2026-12-08: a fixed budget of rounds; a round without a better score no longer stops the run.)*
 
 **A safety net of my own, accepted with the plan.** "Every round is kept" means a late round can
 be worse than an earlier one, or one Desktop refuses. `finalize_refine` therefore ends on the best

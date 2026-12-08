@@ -277,8 +277,8 @@ def test_route_desktop():
 
 
 def test_route_rounds():
-    """Another round while there is work, rounds are left, and the last round improved the score
-    (compared only when Desktop opened the project both times)."""
+    """Another round while there is work and rounds are left: a fixed budget. A round that doesn't
+    improve the score doesn't stop the run (the owner's decision, 2026-12-08)."""
 
     work = Problem(key="P::title", source=ProblemSource.DERIVED, level="page", severity=4, pages=["P"])
     ctx = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), max_rounds=3))
@@ -290,10 +290,8 @@ def test_route_rounds():
     assert nodes.route_rounds(state.model_copy(update={"problems": []}), ctx) == "done"  # nothing to do
     parked = work.model_copy(update={"status": "parked"})
     assert nodes.route_rounds(state.model_copy(update={"problems": [parked]}), ctx) == "done"
-    flat = [RoundOutcome(round=0, score=10), RoundOutcome(round=1, score=10)]
-    assert nodes.route_rounds(state.model_copy(update={"rounds": flat}), ctx) == "done"  # no improvement
-    opening = [RoundOutcome(round=0, score=100, opened=False), RoundOutcome(round=1, score=150)]
-    assert nodes.route_rounds(state.model_copy(update={"rounds": opening}), ctx) == "round"  # just opened: more visible
+    worse = [RoundOutcome(round=0, score=10), RoundOutcome(round=1, score=12)]
+    assert nodes.route_rounds(state.model_copy(update={"rounds": worse}), ctx) == "round"  # the budget decides
     assert nodes.route_rounds(state.model_copy(update={"desktop_status": "unavailable"}), ctx) == "done"
 
 
@@ -669,11 +667,11 @@ def test_a_regression_is_listed_and_the_run_ends_on_the_best_round(book1_sheets_
         ("write_visual", lambda r: {"visual": KPI, "page_name": KPI, "content": _edit(r[-1], _drop_role("Values"))}),
         "CHANGED: removed the table's fields\nTRIED 1: tidied the visual",
     ]])
-    context = MigrationContext(chat_model=chat, refine=True, max_rounds=2, max_translation_attempts=1)
+    context = MigrationContext(chat_model=chat, refine=True, max_rounds=1, max_translation_attempts=1)
 
     visited, state = _run(book1_sheets_twb, out, context)
 
-    start, first = state.rounds  # no improvement: no second round
+    start, first = state.rounds
     assert first.new and all(k.startswith(f"{KPI}::") for k in first.new) and first.score > start.score
     log = [subject for _sha, subject in Workspace(state.pbip_path).log()]
     assert log == ["Final: round 0, the best assessed result", "Round 1: removed the table's fields",

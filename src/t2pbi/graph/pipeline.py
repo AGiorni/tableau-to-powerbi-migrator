@@ -40,7 +40,9 @@ severity, going through the whole list each time to see what was resolved, what 
 what is new (refine.problems). ``plan_round`` takes the most severe problems, ``fix_round`` gives
 them to the agent in one conversation (it plans which share a cause), and ``sync_desktop`` reopens
 Desktop for the next assessment. Every round is kept, as one git commit; a regression is a new
-problem on the list. ``finalize_refine`` ends on the best round Desktop opened.
+problem on the list. Rounds run while there is work the agent can do, up to ``max_rounds`` (a
+fixed budget: a round that scores worse doesn't stop the run). ``finalize_refine`` ends on the
+best round Desktop opened.
 
 An LLM that stops answering stops the run (``llm_lost`` -> ``stop_without_llm``, which records
 why; t2pbi.llm.breaker): in the first pass before the project is written, in refinement on its

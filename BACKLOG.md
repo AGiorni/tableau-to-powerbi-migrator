@@ -118,7 +118,9 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        kept its judge key (`judge:fields`, new wording), so it wasn't counted as new. Proposed:
        break ties by the judge's page scores, then prefer the earlier round; and make a page whose
        judge score drops a problem in its own right. *The owner's decision (2026-12-07): left as
-       is for now; the corpus runs will show how often the agent makes a page worse.*
+       is for now; the corpus runs will show how often the agent makes a page worse.* Since
+       2026-12-08 a round that doesn't improve the score no longer stops the run (a fixed budget
+       of 7 rounds, DEVLOG), so more rounds reach `best_round` and its tie rule matters more.
      - [x] **Tokens: measured, and the wasted calls removed** *(done 2026-12-07; DEVLOG
        "Refinement's cost")*.
        - Each step's and each round's tokens by kind (input, cached, output, reasoning) are in the

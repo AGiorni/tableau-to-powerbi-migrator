@@ -134,10 +134,11 @@ class MigrationContext:
     # After validation, let the refinement agent fix what the first pass got wrong (needs
     # validation and Power BI Desktop on). Off by default.
     refine: bool = False
-    # Rounds of refinement: problems the agent gets per round (the most severe), rounds at most,
-    # rounds a problem is targeted before it is set aside, and model calls per round.
+    # Rounds of refinement: problems the agent gets per round (the most severe), rounds at most
+    # (a fixed budget: a round that doesn't improve the score doesn't stop the run), rounds a
+    # problem is targeted before it is set aside, and model calls per round.
     round_size: int = 5
-    max_rounds: int = 5
+    max_rounds: int = 7
     max_attempts: int = 2
     max_round_steps: int = 60
     # Times one round may open the project in Desktop to test it (about 40 s each): while Desktop

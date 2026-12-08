@@ -1119,21 +1119,19 @@ def route_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
 
 
 def route_rounds(state: MigrationState, runtime: Runtime[MigrationContext]) -> RoundRoute:
-    """After reconciling the list: another round while there are problems the agent can work on,
-    rounds are left, and the last round improved the score (compared only when Desktop opened the
-    project both times: before it opens, less can be measured, so more problems appear as it
-    does). Not if the LLM stopped answering (the judge or the agent): refinement ends on its best
-    round so far, the round just reconciled included."""
+    """After reconciling the list: another round while there are problems the agent can work on
+    and rounds are left (a fixed budget, ``max_rounds``). A round that doesn't improve the score
+    doesn't stop the run (the owner's decision, 2026-12-08): the judge looks again at every page a
+    round changed and may find more there, so a round can score worse while fixing what it was
+    given. ``finalize_refine`` ends on the best round anyway. Not if the LLM stopped answering (the
+    judge or the agent): refinement ends on its best round so far, the round just reconciled
+    included."""
 
     context = runtime.context
     if context.llm_breaker.reason is not None:
         return "llm_lost"
     if state.desktop_status == "unavailable" or not rank(state.problems) or state.round >= context.max_rounds:
         return "done"
-    if len(state.rounds) >= 2:
-        last, before = state.rounds[-1], state.rounds[-2]
-        if last.opened and before.opened and last.score >= before.score:
-            return "done"
     return "round"
 
 

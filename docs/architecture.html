@@ -410,7 +410,7 @@ html { scroll-behavior: smooth; }
     "max_translation_attempts": "Translate passes per calculated field (default 2).",
     "refine": "Run the refinement stage (--refine).",
     "round_size": "Problems per round: the most severe on the list (default 5).",
-    "max_rounds": "Rounds at most (default 5).",
+    "max_rounds": "Rounds at most (default 7): a fixed budget; a round that doesn't improve the score doesn't stop the run.",
     "max_attempts": "Rounds a problem is targeted before it is set aside (default 2).",
     "max_round_steps": "Model calls per round (default 60).",
     "max_desktop_probes": "Times one round may open the project in Desktop to test it (default 4).",
@@ -555,8 +555,8 @@ html { scroll-behavior: smooth; }
     {"from": "close_desktop", "to": "__end__", "shape": ["stubDown", 14]},
     {"from": "prepare_workspace", "to": "assess", "shape": ["down"]},
     {"from": "assess", "to": "reconcile", "shape": ["down"]},
-    {"from": "reconcile", "to": "plan_round", "route": "round", "when": "problems the agent can work on, rounds left, and the last round improved the score", "ctx": ["max_rounds"], "shape": ["down"]},
-    {"from": "reconcile", "to": "finalize_refine", "route": "done", "when": "nothing to work on, out of rounds, no improvement, or Desktop unavailable", "ctx": ["max_rounds"], "shape": ["chanL", 286, 35, 35, 14]},
+    {"from": "reconcile", "to": "plan_round", "route": "round", "when": "problems the agent can work on, and rounds left", "ctx": ["max_rounds"], "shape": ["down"]},
+    {"from": "reconcile", "to": "finalize_refine", "route": "done", "when": "nothing to work on, out of rounds, or Desktop unavailable", "ctx": ["max_rounds"], "shape": ["chanL", 286, 35, 35, 14]},
     {"from": "reconcile", "to": "stop_without_llm", "route": "llm_lost", "when": "the LLM stopped answering (the judge or the agent); checked first, after the round is committed", "ctx": ["llm_breaker"], "shape": ["chanR", 952, 55, 50, 10]},
     {"from": "plan_round", "to": "fix_round", "shape": ["down"]},
     {"from": "fix_round", "to": "sync_desktop", "shape": ["right", 35]},
@@ -1108,7 +1108,7 @@ python scripts\snapshot_outputs.py compare a.json b.json</pre>
 </section>
 
 <footer>
-  Checked against <span class="mono">main</span> after an LLM that stops answering began stopping the run (<span class="mono">stop_without_llm</span>, exit 2), 8 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
+  Checked against <span class="mono">main</span> after refinement moved to a fixed budget of rounds (<span class="mono">route_rounds</span>: a round that doesn't improve the score no longer stops the run), 8 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
 </footer>
 
 </div>

@@ -181,7 +181,8 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
    changed model; about a minute on Book1) and everything is measured again. Each problem on the
    list is checked: resolved, still open, or new (a regression). A problem tried twice without
    success, or skipped with a reason, is set aside. Then the next round starts, until nothing is
-   left to work on, five rounds have run, or a round brings no improvement.
+   left to work on or seven rounds have run. A round that makes things worse doesn't stop the
+   run: the run ends on the best round anyway.
 
 - **The output folder becomes a git repository.** The first pass is the baseline commit, and
   each round is one commit, with what it resolved and what it broke (`git log`, `git diff`).
