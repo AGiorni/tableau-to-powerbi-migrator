@@ -188,10 +188,10 @@ async def _render(name, expected, project, pbip_path, work_dir: Path, chat):
             verdicts.append(VisualVerdict(sheet=sheet.name, reference="", error=f"skipped: {why}"))
             continue
         if not shot.settled:
-            verdicts.append(VisualVerdict(sheet=sheet.name, reference="", error=f"skipped: {shot.unsettled_reason}"))
+            verdicts.append(VisualVerdict(sheet=sheet.name, reference="", error=f"skipped: {shot.reason}"))
             continue
         page_facts = [f.detail for f in facts if f.page == sheet.page_name]
-        verdicts.append(judge_sheet(chat, sheet, reference, shot.path, page_facts))
+        verdicts.append(judge_sheet(chat, sheet, reference, shot.path, page_facts, shot.loading))
     return numeric, facts, verdicts
 
 

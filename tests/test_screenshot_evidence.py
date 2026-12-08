@@ -5,12 +5,15 @@ picture."""
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
+from typing import Self
 
 import pytest
 from PIL import Image
 
-from t2pbi.desktop import capture
+from t2pbi.desktop import capture, session
+from t2pbi.desktop.engine import QueryLife, query_references
 from t2pbi.fidelity.data import DATA_CHECK, data_facts, visual_query
 from t2pbi.fidelity.expectations import SheetExpectation
 from t2pbi.fidelity.project import Page, Project, Visual
@@ -76,12 +79,250 @@ def test_a_page_that_never_stops_is_unsettled_not_judged(tmp_path, monkeypatch):
     shot = capture.capture_settled(1, "p", tmp_path / "page.png")
 
     assert (shot.settled, shot.shots) == (False, capture.MAX_SHOTS)
-    assert shot.change > capture.SETTLED_CHANGE and "never stopped changing" in shot.unsettled_reason
+    assert shot.change > capture.SETTLED_CHANGE and "never stopped changing" in shot.reason
 
-    monkeypatch.setattr(pictures, "capture_settled", lambda *a, **k: shot)
     monkeypatch.setattr(pictures, "judge_sheet", lambda *a, **k: pytest.fail("an unsettled picture was judged"))
-    judged = pictures.judge_page(object(), 1, "p", SheetExpectation(name="Map"), [], tmp_path / "x.png")
+    judged = pictures.judge_page(object(), shot, SheetExpectation(name="Map"), [])
     assert judged.score is None and "never stopped changing" in judged.error
+
+
+# --- Waiting for a page's own visuals (DEVLOG 2026-12-08) ------------------------------------------
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class ClockedPage(FakePage):
+    """A snapshot that takes ``seconds`` on the clock (about 4.5 s for a page that loads)."""
+
+    def __init__(self, frames: list[int], clock: Clock, seconds: float = 4.5) -> None:
+        super().__init__(frames)
+        self.clock, self.seconds = clock, seconds
+
+    def __call__(self, pid: int, page_id: str, out: Path, scale: float = 1.0) -> Path:
+        self.clock.now += self.seconds
+        return super().__call__(pid, page_id, out, scale)
+
+
+class FakeWatch:
+    """The engine as polled every 2 s: each scripted query (DAX text, start, end) runs on the clock."""
+
+    def __init__(self, clock: Clock, queries: list[tuple[str, float, float]] = (), available: bool = True) -> None:
+        self.clock, self.queries, self.available, self.polls = clock, list(queries), available, 0
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
+
+    def fresh_poll(self, after: float) -> bool:
+        self.clock.now = max(self.clock.now, after) + 2.0
+        self.polls += 1
+        return self.available
+
+    def lives(self) -> list[QueryLife]:
+        now = self.clock.now
+        return [QueryLife(spid=str(i), text=text, refs=query_references(text), started=start, last_seen=min(now, end),
+                          elapsed=min(now, end) - start, ended=now >= end)
+                for i, (text, start, end) in enumerate(self.queries) if start <= now]
+
+    def running(self) -> list[QueryLife]:
+        return [life for life in self.lives() if not life.ended]
+
+
+def _card(measure: str, title: str | None = None) -> Visual:
+    return Visual(name=f"v_{measure}", visual_type="card", title=title, roles={"Values": [_measure("Orders", measure)]})
+
+
+def _ask(measure: str) -> str:
+    return f"EVALUATE ROW(\"{measure}\", 'Orders'[{measure}])"
+
+
+def _capturer(tmp_path: Path, clock: Clock, watch: FakeWatch, **kwargs) -> session.PageCapturer:
+    return session.PageCapturer(1, tmp_path / "B.pbip", tmp_path / "work", watch=lambda pid: watch, clock=clock, **kwargs)
+
+
+def _slow_page() -> Page:
+    return Page(name="p", display_name="Sixty", page_type=None, visibility=None,
+                visuals=[_card("Slow C", "Sixty"), _card("Quick")])
+
+
+def test_a_page_whose_visuals_are_quick_is_captured_without_waiting(tmp_path, monkeypatch):
+    clock = Clock()
+    page = ClockedPage([0, 0], clock)
+    monkeypatch.setattr(capture.bridge, "screenshot_page", page)
+    watch = FakeWatch(clock, [(_ask("Quick"), 1.0, 2.0)])
+
+    with _capturer(tmp_path, clock, watch) as capturer:
+        shot = capturer.capture(_slow_page(), tmp_path / "page.png")
+
+    assert (shot.settled, shot.load_times, watch.polls) == (True, (), 1)
+    assert page.calls == 3  # the draw, then two captures that agree
+
+
+def test_a_slow_visual_is_waited_for_then_captured_with_its_load_time(tmp_path, monkeypatch):
+    """A 60 s card: its query keeps running after the first draw (which shows a spinner), the page
+    waits for it, then Desktop draws the cached value; the card's load time is reported."""
+
+    clock = Clock()
+    page = ClockedPage([3, 60, 60], clock)  # a spinner, then the value
+    monkeypatch.setattr(capture.bridge, "screenshot_page", page)
+    watch = FakeWatch(clock, [(_ask("Slow C"), 1.0, 61.0), (_ask("Quick"), 1.0, 2.0)])
+
+    with _capturer(tmp_path, clock, watch) as capturer:
+        shot = capturer.capture(_slow_page(), tmp_path / "page.png")
+
+    assert shot.settled and shot.loading == []
+    assert shot.load_times == (capture.VisualLoad("Sixty", "card", 60.0, True),)  # the quick card isn't listed
+    assert 61 <= clock.now < 75  # it waited for the query, not for the limit
+    assert capture.changed_share(shot.path, _png(tmp_path / "value.png", 60)) == 0
+    assert shot.load_times[0].describe() == "its query took about 60 s in Desktop's model engine"
+
+
+def test_a_visual_still_loading_after_the_limit_is_captured_anyway(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(capture.bridge, "screenshot_page", ClockedPage([3, 3, 3], clock))
+    watch = FakeWatch(clock, [(_ask("Slow C"), 1.0, 1000.0)])
+
+    with _capturer(tmp_path, clock, watch, page_wait=180) as capturer:
+        shot = capturer.capture(_slow_page(), tmp_path / "page.png")
+
+    assert shot.settled and shot.loading == ["Sixty"]  # judged, with the judge told
+    assert 180 <= clock.now < 195  # the page's own limit, then captured
+    assert "still loading after" in shot.load_times[0].describe()
+
+
+def test_another_pages_query_doesnt_hold_a_page_up(tmp_path, monkeypatch):
+    """A leftover from a page given up on, or a query Desktop sent again by itself."""
+
+    clock = Clock()
+    monkeypatch.setattr(capture.bridge, "screenshot_page", ClockedPage([0, 0], clock))
+    watch = FakeWatch(clock, [(_ask("Slow E"), -50.0, 1000.0)])
+
+    with _capturer(tmp_path, clock, watch) as capturer:
+        shot = capturer.capture(_slow_page(), tmp_path / "page.png")
+
+    assert (shot.settled, shot.load_times, watch.polls) == (True, (), 1)
+    assert clock.now < 20
+
+
+def test_without_the_engine_a_page_goes_by_its_pixels(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(capture.bridge, "screenshot_page", ClockedPage([0, 0], clock))
+    watch = FakeWatch(clock, [(_ask("Slow C"), 1.0, 1000.0)], available=False)
+
+    with _capturer(tmp_path, clock, watch) as capturer:
+        shot = capturer.capture(_slow_page(), tmp_path / "page.png")
+
+    assert (shot.settled, shot.load_times, watch.polls) == (True, (), 0)
+
+
+def test_a_page_that_keeps_moving_is_captured_in_a_desktop_opened_on_it(tmp_path, monkeypatch):
+    """A snapshot in the run's Desktop loads the page afresh each time, so a map never holds still
+    there. A copy of the project, opening on that page, is opened in a Desktop of its own, its data
+    loaded and its engine watched, the page captured there, and that Desktop closed."""
+
+    project = _project(tmp_path / "out")
+    calls: list[str] = []
+    moving = capture.Capture(tmp_path / "x.png", settled=False, shots=5, change=0.1, reason="kept moving")
+    settled = capture.Capture(tmp_path / "x.png", settled=True, shots=2, change=0.0)
+
+    def capture_settled(pid, page_id, out, **kwargs):
+        calls.append(f"capture {pid}")
+        return moving if pid == 1 else settled
+
+    def open_report(pbip):
+        calls.append("open")
+        meta = json.loads(next(pbip.parent.glob("*.Report/definition/pages/pages.json")).read_text(encoding="utf-8"))
+        assert meta["activePageName"] == "p2"
+        assert sorted(item.name for item in pbip.parent.iterdir()) == ["B.Report", "B.SemanticModel", "B.pbip"]
+        return 2
+
+    async def load_data(pid):
+        calls.append(f"load {pid}")
+
+    def watch(pid):
+        calls.append(f"watch {pid}")
+        return FakeWatch(Clock(), available=False)
+
+    monkeypatch.setattr(session, "capture_settled", capture_settled)
+    monkeypatch.setattr(session.bridge, "screenshot_page", lambda *a, **k: None)
+    monkeypatch.setattr(session.bridge, "open_report", open_report)
+    monkeypatch.setattr(session.bridge, "close", lambda pid: calls.append(f"close {pid}"))
+    monkeypatch.setattr(session, "load_data", load_data)
+    map_page = Page(name="p2", display_name="Map", page_type=None, visibility=None)
+
+    with session.PageCapturer(1, project, tmp_path / "work", watch=watch) as capturer:
+        shot = capturer.capture(map_page, tmp_path / "x.png")
+
+    assert (shot.settled, shot.own_desktop) == (True, True)
+    assert calls == ["watch 1", "capture 1", "open", "load 2", "watch 2", "capture 2", "close 2"]
+    original = json.loads((project.parent / "B.Report/definition/pages/pages.json").read_text(encoding="utf-8"))
+    assert original["activePageName"] == "p1"  # the run's project is untouched
+
+    def failing(pid, page_id, out, **kwargs):
+        if pid == 2:
+            raise session.bridge.BridgeError("capture failed")
+        return moving
+
+    calls.clear()
+    monkeypatch.setattr(session, "capture_settled", failing)
+    with session.PageCapturer(1, project, tmp_path / "work", watch=watch) as capturer, \
+            pytest.raises(session.bridge.BridgeError):
+        capturer.capture(map_page, tmp_path / "x.png")
+    assert calls[-1] == "close 2"  # its Desktop is closed whatever happens
+
+
+def _project(folder: Path) -> Path:
+    """A project folder as a refinement run leaves it: the project, its git history, the run's work
+    files and unpacked data beside it."""
+
+    pages = folder / "B.Report" / "definition" / "pages"
+    pages.mkdir(parents=True)
+    (pages / "pages.json").write_text(json.dumps({"pageOrder": ["p1", "p2"], "activePageName": "p1"}), encoding="utf-8")
+    (folder / "B.Report" / ".pbi").mkdir()
+    (folder / "B.SemanticModel" / "definition").mkdir(parents=True)
+    for extra in (".git", ".refine", "data"):
+        (folder / extra).mkdir()
+    pbip = folder / "B.pbip"
+    pbip.write_text("{}", encoding="utf-8")
+    return pbip
+
+
+def test_the_judge_is_told_which_visuals_were_still_loading(tmp_path, fake_chat):
+    png = _png(tmp_path / "page.png")
+    shot = capture.Capture(png, settled=True, shots=2, change=0.0,
+                           load_times=(capture.VisualLoad("Sixty", "card", 180.0, False),))
+    chat = fake_chat('{"criteria": {}, "score": 8, "summary": "fine"}')
+
+    judged = pictures.judge_page(chat, shot, SheetExpectation(name="Sixty"), [png])
+
+    texts = [block["text"] for block in chat.prompts[-1] if block["type"] == "text"]
+    assert judged.loading == ["Sixty"] and any("still loading" in t and "'Sixty'" in t for t in texts)
+    judge_sheet(chat, SheetExpectation(name="Sixty"), [png], png)
+    assert not any("still loading" in b["text"] for b in chat.prompts[-1] if b["type"] == "text")
+
+
+def test_a_page_whose_every_visual_was_still_loading_isnt_judged(tmp_path, monkeypatch):
+    """Measured: told its only card was loading, the judge scored the page 10/10 with nothing to
+    compare. A picture of nothing but spinners is evidence of nothing, like an unsettled one."""
+
+    clock = Clock()
+    monkeypatch.setattr(capture.bridge, "screenshot_page", ClockedPage([3, 3, 3], clock))
+    only = Page(name="p", display_name="Long", page_type=None, visibility=None, visuals=[_card("Slow E", "Long")])
+    with _capturer(tmp_path, clock, FakeWatch(clock, [(_ask("Slow E"), 1.0, 1000.0)]), page_wait=60) as capturer:
+        shot = capturer.capture(only, tmp_path / "page.png")
+    monkeypatch.setattr(pictures, "judge_sheet", lambda *a, **k: pytest.fail("a page of spinners was judged"))
+
+    judged = pictures.judge_page(object(), shot, SheetExpectation(name="Long"), [tmp_path / "page.png"])
+
+    assert (shot.data_visuals, shot.loading) == (1, ["Long"])
+    assert judged.score is None and "every visual on it was still loading" in judged.error
 
 
 # --- Data facts ----------------------------------------------------------------------------------

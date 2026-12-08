@@ -83,9 +83,16 @@ class MigrationState(BaseModel):
     references: dict[str, list[str]] = Field(default_factory=dict)
     # assess: what the latest assessment found (refine.problems), which sources it could measure
     # (derived, validator, model, desktop; with Desktop open also engine, data, judge), and the
-    # judge's latest score per page (kept for pages a round didn't change).
+    # judge's latest score per page (kept for pages a round didn't change). ``unmeasured``: key
+    # prefixes ("<page>::judge:") of pages due to be judged again that couldn't be (no picture of
+    # them done), whose problems reconcile carries over as they were.
     findings: list[Problem] = Field(default_factory=list)
     measured: list[str] = Field(default_factory=list)
+    unmeasured: list[str] = Field(default_factory=list)
+    # assess: the slow visuals of the pages it captured, "<page>::visual '<name>'" -> how long its
+    # query took in Desktop's model engine (or that it was still loading); kept for pages a round
+    # didn't capture again. Context for the agent.
+    load_times: dict[str, str] = Field(default_factory=dict)
     judge_scores: dict[str, int] = Field(default_factory=dict)
     # reconcile: the issue list with each problem's history (open, resolved, parked), and every
     # round so far (round 0 is the first assessment).
@@ -132,6 +139,9 @@ class MigrationContext:
     # Times one round may open the project in Desktop to test it (about 40 s each): while Desktop
     # refuses the project, that is the agent's only way to see whether a change helps.
     max_desktop_probes: int = 4
+    # Seconds a page's own visuals may take to load in Desktop, from its first draw, before the
+    # judge's capture is taken anyway (and the judge told which visuals were still loading).
+    max_page_wait: float = 180.0
     # Open the project in Power BI Desktop after validation: every run proves the project opens,
     # with its data loaded and its measures checked by the engine. Required: the CLI won't start
     # without Desktop's tools and always opens it. Off only in tests and offline scoring (no

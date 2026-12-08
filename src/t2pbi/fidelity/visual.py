@@ -64,10 +64,13 @@ def judge_sheet(
     tableau_images: Sequence[Path],
     powerbi_image: Path,
     facts: Sequence[str] = (),
+    loading: Sequence[str] = (),
 ) -> VisualVerdict:
     """Ask the chat model to compare one sheet's Tableau screenshots with its Power BI page.
     ``facts`` are what the model's data says about the page's visuals (:mod:`t2pbi.fidelity.data`),
-    so an empty visual is read as what it is rather than guessed at from the picture."""
+    so an empty visual is read as what it is rather than guessed at from the picture. ``loading``
+    names the visuals still loading when the page was captured (their queries ran past the time
+    limit): blank or a spinner there isn't a finding."""
 
     from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -85,6 +88,12 @@ def judge_sheet(
         content.append({"type": "text", "text": (
             "Facts from querying the migrated report's data (certain; trust them over the picture: "
             "an empty visual below is empty in the data, not still loading):\n" + "\n".join(f"- {f}" for f in facts)
+        )})
+    if loading:
+        content.append({"type": "text", "text": (
+            "When the Power BI page was captured, these visuals were still loading (their queries hadn't "
+            "finished): " + "; ".join(f"'{v}'" for v in loading) + ". A blank visual or a loading spinner "
+            "there isn't missing, empty or wrong: don't count it as a mismatch, and judge the rest of the page."
         )})
     try:
         response = chat_model.invoke([SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=content)])

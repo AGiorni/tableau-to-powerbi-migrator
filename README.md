@@ -148,7 +148,13 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
    Each problem has a level (project, model object, page, visual) and a severity: S0 doesn't
    open or validate, S1 missing or empty, S2 wrong meaning, S3 wrong behaviour or slice, S4 looks
    different. Pages without screenshots aren't compared with a picture. The small thumbnails
-   Tableau stores in the workbook aren't used: too little detail to judge by.
+   Tableau stores in the workbook aren't used: too little detail to judge by. A page is judged
+   on a picture of it done: its own visuals' queries finished (watched in Desktop's model engine,
+   up to 3 minutes per page; after that it is captured anyway and the judge is told which visuals
+   were still loading) and its map at rest. A map never holds still in the run's Desktop, so a
+   page with one is captured in a second Desktop opened on that page, which takes about a minute
+   more. Visuals that take 5 seconds or more to load are listed in the report with their load
+   time, and given to the agent as context.
 2. **Fix the most severe five, together.** The agent gets them in one conversation (plus the
    rest of the list as context) with their evidence: per page, the Tableau facts, the page as it
    is and both pictures; per measure or calculated column, its TMDL, what Tableau computes and

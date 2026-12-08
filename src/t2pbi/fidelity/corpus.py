@@ -152,7 +152,8 @@ async def render_evidence(folder: Path, pbip_path: Path, project: Project) -> tu
         status["error"] = f"{type(exc).__name__}: {exc}"
     finally:
         bridge.close_all()  # only Desktops this process launched
-    status["pages"] = {name: {"path": str(c.path), "settled": c.settled, "change": round(c.change, 4)}
+    status["pages"] = {name: {"path": str(c.path), "settled": c.settled, "change": round(c.change, 4),
+                              "own_desktop": c.own_desktop, "slow_visuals": [asdict(load) for load in c.load_times]}
                        for name, c in captures.items()}
     _dump(folder / "desktop.json", status)
     _dump(folder / "data_facts.json", [asdict(f) for f in facts])

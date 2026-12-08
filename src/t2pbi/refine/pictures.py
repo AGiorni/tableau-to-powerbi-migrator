@@ -15,8 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from t2pbi.desktop import bridge
-from t2pbi.desktop.capture import capture_settled
+from t2pbi.desktop.capture import Capture
 from t2pbi.fidelity.expectations import SheetExpectation
 from t2pbi.fidelity.visual import judge_sheet
 
@@ -34,29 +33,32 @@ class PageJudgement:
     score: int | None = None
     mismatches: list[tuple[str, str]] = field(default_factory=list)
     error: str | None = None
+    # The page was captured in a Desktop opened on it: it never held still in the run's Desktop.
+    own_desktop: bool = False
+    # Visuals still loading when it was captured: the judge was told.
+    loading: list[str] = field(default_factory=list)
 
 
 def judge_page(
     chat_model: Any,
-    pid: int,
-    page_id: str,
+    capture: Capture,
     sheet: SheetExpectation,
     references: Sequence[Path],
-    out: Path,
     facts: Sequence[str] = (),
 ) -> PageJudgement:
-    """Screenshot one page in Desktop, once it has stopped changing, and have the judge compare it
-    with the user's Tableau screenshots of the sheet, told ``facts`` about its data. A page that
-    never stops changing isn't judged: its picture would score at random."""
+    """Have the judge compare a page's capture (:class:`t2pbi.desktop.session.PageCapturer`) with
+    the user's Tableau screenshots of the sheet, told ``facts`` about its data and which visuals
+    were still loading. A page whose capture never settled isn't judged: its picture would score
+    at random."""
 
-    try:
-        capture = capture_settled(pid, page_id, out)
-    except bridge.BridgeError as exc:
-        return PageJudgement(error=f"screenshot failed: {exc}")
+    where = {"own_desktop": capture.own_desktop, "loading": capture.loading}
     if not capture.settled:
-        return PageJudgement(error=capture.unsettled_reason)
-    verdict = judge_sheet(chat_model, sheet, references, out, facts)
+        return PageJudgement(error=capture.reason, **where)
+    if capture.data_visuals and len(set(capture.loading)) >= capture.data_visuals:
+        return PageJudgement(error="every visual on it was still loading when it was captured, so its "
+                             "picture shows nothing to judge", **where)
+    verdict = judge_sheet(chat_model, sheet, references, capture.path, facts, capture.loading)
     if verdict.error:
-        return PageJudgement(error=verdict.error)
+        return PageJudgement(error=verdict.error, **where)
     notes = [(name, verdict.criteria[name].get("note", "")) for name in verdict.mismatches]
-    return PageJudgement(score=verdict.score, mismatches=notes)
+    return PageJudgement(score=verdict.score, mismatches=notes, **where)

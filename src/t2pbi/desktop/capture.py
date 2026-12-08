@@ -1,15 +1,26 @@
-"""Screenshots of report pages that have finished drawing: a picture is kept only once it holds still.
+"""Screenshots of report pages that have finished drawing: a picture is kept only once the page is
+done, its visuals' queries answered and its visuals at rest.
 
-Desktop says a page is ready to capture before every visual has finished: an Azure Map keeps
-loading tiles and panning to fit its data for many seconds after. Measured on Book1's map page
-(2026-11-30): 8 captures 5 s apart, and between consecutive ones 6-24 % of the pixels changed,
-one caught half-panned with half its tiles. Ordinary pages are stable: the same page captured in
-two different Desktops differed by 0.00 %.
+What a Desktop Bridge snapshot does (measured on copies of Book1, DEVLOG 2026-12-08):
 
-So a page is captured until two captures in a row differ by less than ``SETTLED_CHANGE`` of their
-pixels. A page that never gets there is returned **unsettled**: its picture is evidence of
-nothing, and callers don't judge it (a moving map would otherwise read as a better or worse
-migration at random).
+- **A round trip.** A snapshot of a page other than the one Desktop is showing switches to it,
+  draws it, captures it and switches back, every time. An Azure Map reloads its tiles and pans to
+  fit its data again on each capture: consecutive captures of Book1's dashboard differed by
+  3-19 %. In a Desktop *opened on* that page they agreed at 0.00 %. The page Desktop shows can't
+  be changed from outside: the Bridge has no such method, and a report reload ignores a new
+  ``activePageName``; only opening the project applies it.
+- **Each visual sends its own query when its page is drawn**, the visuals of a page in parallel.
+  A snapshot waits for them only about 30 s, then captures a loading spinner, and two such
+  captures agree (0.003 % apart): a still-loading page looks settled.
+- **Returning to the opening page doesn't cancel the page's queries; drawing another page does.**
+  Desktop sends a cancelled query again later, by itself. A result that arrives after the capture
+  is cached: the next capture of that page draws it at once.
+
+So a page is drawn once, its own visuals' queries are waited for (:class:`t2pbi.desktop.session.
+PageCapturer`, at most ``MAX_PAGE_WAIT``), and then it is captured until two captures in a row
+differ by less than ``SETTLED_CHANGE`` of their pixels (:func:`capture_settled`). A page that
+never gets there is returned **unsettled**: its picture is evidence of nothing, and callers don't
+judge it (a moving map would otherwise read as a better or worse migration at random).
 """
 
 from __future__ import annotations
@@ -25,6 +36,26 @@ SETTLED_CHANGE = 0.005
 _VISIBLE_STEP = 16
 # Captures per page before giving up on it settling (each takes about 5 s).
 MAX_SHOTS = 5
+# Seconds a page's own visuals may take to load, from its first draw, before it is captured anyway
+# (the owner's 3 minutes, 2026-12-08).
+MAX_PAGE_WAIT = 180.0
+# A visual whose query takes this many seconds or more is reported as slow to load.
+SLOW_VISUAL = 5.0
+
+
+@dataclass(frozen=True)
+class VisualLoad:
+    """How long one visual's query took in Desktop's model engine."""
+
+    visual: str  # its title, else its name
+    visual_type: str
+    seconds: float
+    done: bool  # False: still loading when the page was captured
+
+    def describe(self) -> str:
+        if self.done:
+            return f"its query took about {self.seconds:.0f} s in Desktop's model engine"
+        return f"still loading after {self.seconds:.0f} s, when the page was captured anyway"
 
 
 @dataclass(frozen=True)
@@ -34,13 +65,21 @@ class Capture:
     shots: int
     # Share of pixels that changed between the last two captures (1.0 if their sizes differ).
     change: float
+    # Why an unsettled page can't be judged ("" when settled).
+    reason: str = ""
+    # Taken in a Desktop opened on the page, not in the run's Desktop.
+    own_desktop: bool = False
+    # The page's slow visuals (SLOW_VISUAL or more), and any still loading when it was captured.
+    load_times: tuple[VisualLoad, ...] = ()
+    # Visuals on the page that query data (0 when not known): if all of them were still loading,
+    # the picture shows nothing to judge.
+    data_visuals: int = 0
 
     @property
-    def unsettled_reason(self) -> str:
-        return (
-            f"the page never stopped changing ({self.change:.0%} of its pixels still moving after "
-            f"{self.shots} captures), so its picture can't be judged"
-        )
+    def loading(self) -> list[str]:
+        """The visuals still loading when the page was captured: they may show blank or a spinner."""
+
+        return [load.visual for load in self.load_times if not load.done]
 
 
 def changed_share(a: Path, b: Path) -> float:
@@ -77,6 +116,9 @@ def capture_settled(
             change = changed_share(previous, out)
             if change < threshold:
                 return Capture(out, settled=True, shots=shots, change=change)
-        return Capture(out, settled=False, shots=shots, change=change)
+        return Capture(out, settled=False, shots=shots, change=change, reason=(
+            f"the page never stopped changing ({change:.0%} of its pixels still moving after "
+            f"{shots} captures), so its picture can't be judged"
+        ))
     finally:
         previous.unlink(missing_ok=True)

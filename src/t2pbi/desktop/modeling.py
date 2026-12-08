@@ -15,6 +15,7 @@ import csv
 import io
 import json
 import os
+from dataclasses import dataclass
 from typing import Any, Self
 
 from t2pbi.desktop.bridge import child_processes
@@ -126,12 +127,57 @@ class ModelingServer:
             raise ModelingError(f"DAX query returned no rows: {str(result)[:300]}")
         return parse_csv_rows(result)
 
+    async def queries_running(self) -> list[EngineQuery]:
+        """The report queries the engine is computing now (:func:`report_queries_running`)."""
+
+        sessions = await self.query(_SESSIONS_DMV)
+        commands = await self.query(_COMMANDS_DMV)
+        return report_queries_running(sessions, commands)
+
     async def validate_dax(self, dax: str) -> str | None:
         """Check a DAX query with the engine; returns its error message, or None if valid."""
 
         result = await self.call("dax_query_operations", {"operation": "Validate", "Query": dax})
         data = result.get("data", {}) if isinstance(result, dict) else {}
         return None if data.get("isValid") else str(data.get("errorMessage") or result)
+
+
+_SESSIONS_DMV = "SELECT SESSION_SPID, SESSION_STATUS FROM $SYSTEM.DISCOVER_SESSIONS"
+_COMMANDS_DMV = "SELECT SESSION_SPID, COMMAND_ELAPSED_TIME_MS, COMMAND_TEXT FROM $SYSTEM.DISCOVER_COMMANDS"
+
+
+@dataclass(frozen=True)
+class EngineQuery:
+    """A command the engine is running for a client: its session, seconds so far, and text."""
+
+    spid: str
+    elapsed: float
+    text: str
+
+
+def report_queries_running(sessions: list[dict[str, str]], commands: list[dict[str, str]]) -> list[EngineQuery]:
+    """Each command the engine is running for a client, from the rows of its ``DISCOVER_SESSIONS``
+    and ``DISCOVER_COMMANDS`` DMVs.
+
+    A session with status 1 is running its command (measured: a visual's 90 s query showed status
+    1 throughout, then 0). Left out: Desktop's trace subscriptions (``<Subscribe``), which are
+    always running, and DMV queries such as the one asking this.
+    """
+
+    active = {row.get("SESSION_SPID") for row in sessions if str(row.get("SESSION_STATUS", "")).strip() == "1"}
+    running = []
+    for row in commands:
+        text = (row.get("COMMAND_TEXT") or "").strip()
+        if row.get("SESSION_SPID") not in active or not text:
+            continue
+        if text.startswith("<Subscribe") or "$SYSTEM." in text.upper():
+            continue
+        try:
+            elapsed = float(row.get("COMMAND_ELAPSED_TIME_MS") or 0) / 1000
+        except ValueError:
+            elapsed = 0.0
+        running.append(EngineQuery(spid=str(row.get("SESSION_SPID")), elapsed=elapsed, text=text))
+    return running
 
 
 def parse_csv_rows(text: str) -> list[dict[str, str]]:

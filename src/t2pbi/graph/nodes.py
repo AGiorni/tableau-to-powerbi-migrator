@@ -20,7 +20,13 @@ from langgraph.runtime import Runtime
 
 from t2pbi.desktop import bridge
 from t2pbi.desktop.refusal import DesktopRefusal, describe_refusal
-from t2pbi.desktop.session import broken_measures, check_model_dax, load_data, query_data_facts
+from t2pbi.desktop.session import (
+    PageCapturer,
+    broken_measures,
+    check_model_dax,
+    load_data,
+    query_data_facts,
+)
 from t2pbi.emit import assemble_pbip
 from t2pbi.fidelity import read_project, score_structural
 from t2pbi.fidelity.derived import derive_expectations
@@ -577,8 +583,9 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     that failed: measured when it opened the project), the data facts of every page and the visual
     judge. The judge looks again only at pages the round changed (every page after a model change,
     or the first time): the others keep their findings, so its noise doesn't move problems nobody
-    touched. While Desktop refuses the project, what only Desktop measures isn't measured, and
-    reconcile carries those problems over.
+    touched. A page the judge was due to look at again but couldn't (its picture never came out
+    done, DEVLOG 2026-12-08) isn't measured either. While Desktop refuses the project, what only
+    Desktop measures isn't measured. Reconcile carries the problems that weren't measured over.
     """
 
     assert state.workbook is not None and state.pbip_path is not None
@@ -591,7 +598,9 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
         measured.append("desktop")
     data: dict[str, str] = {}
     judge: dict[str, str] = {}
+    unmeasured: list[str] = []
     scores = dict(state.judge_scores)
+    load_times = dict(state.load_times)
     if state.desktop_status == "open" and state.desktop_pid is not None:
         measured.append("engine")
         data, note = _data_facts(state.desktop_pid, project)
@@ -599,7 +608,7 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
             report.add(IssueSeverity.INFO, "refine", "data", note)
         else:
             measured.append("data")
-        judge, scores = _judge_pages(state, runtime, project, expected.sheets, data, report)
+        judge, scores, unmeasured, load_times = _judge_pages(state, runtime, project, expected.sheets, data, report)
         measured.append("judge")
     found = findings(
         project,
@@ -610,16 +619,24 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
         data=data,
         judge=judge,
     )
-    return {"findings": found, "measured": measured, "judge_scores": scores, "issues": report.issues}
+    return {"findings": found, "measured": measured, "unmeasured": unmeasured, "judge_scores": scores,
+            "load_times": load_times, "issues": report.issues}
 
 
 def _judge_pages(
     state: MigrationState, runtime: Runtime[MigrationContext], project: Project, sheets: list,
     data: dict[str, str], report: MigrationReport,
-) -> tuple[dict[str, str], dict[str, int]]:
-    """The judge's findings per page ("<page>::judge:<criterion>" -> note) and scores: judged
-    again where the round changed the page (or the model, or never judged yet), carried over
-    elsewhere."""
+) -> tuple[dict[str, str], dict[str, int], list[str], dict[str, str]]:
+    """The judge's findings per page ("<page>::judge:<criterion>" -> note), its scores, the key
+    prefixes of the pages it couldn't judge ("<page>::judge:"), and the slow visuals' load times
+    ("<page>::visual '<name>'" -> detail).
+
+    A page is judged again where the round changed it (or the model, or it was never judged);
+    elsewhere its findings and load times stand. Pages due are captured once their own visuals
+    are done (:class:`t2pbi.desktop.session.PageCapturer`: at most ``max_page_wait`` each, then
+    captured anyway with the judge told what was still loading). A page due that can't be judged
+    (its picture never settled) isn't measured this round: reconcile carries its problems over as
+    they were, neither found again nor resolved."""
 
     assert state.pbip_path is not None and state.desktop_pid is not None
     chat = runtime.context.chat_model
@@ -630,33 +647,57 @@ def _judge_pages(
     model_changed = workspace.changed(f"{workspace.model_folder}/definition")
     carried = {p.key: p.detail for p in state.problems if p.source is ProblemSource.JUDGE and p.status != "resolved"}
     found: dict[str, str] = {}
+    unmeasured: list[str] = []
     scores = dict(state.judge_scores)
+    due = []
     for page in project.pages:
         references = [Path(ref) for ref in state.references.get(page.display_name, [])]
         sheet = by_sheet.get(page.display_name)
         if not references or sheet is None:
             continue
-        before = {k: v for k, v in carried.items() if k.startswith(f"{page.display_name}::")}
         again = (page.display_name not in state.judge_scores or model_changed
                  or workspace.changed(f"{workspace.report_folder}/definition/pages/{page.name}"))
-        if not again:
-            found |= before
-            continue
-        judged = pictures.judge_page(
-            chat, state.desktop_pid, page.name, sheet, references, pictures.shot_path(work, page.name),
-            _facts_on(data, page.display_name),
-        )
-        if judged.score is None:
-            report.add(IssueSeverity.INFO, "refine", page.display_name, f"Not judged: {judged.error}.")
-            found |= before
-            continue
-        scores[page.display_name] = judged.score
-        found |= {f"{page.display_name}::judge:{criterion}": note for criterion, note in judged.mismatches}
-        report.add(
-            IssueSeverity.INFO, "refine", page.display_name, f"Judge: {judged.score}/10 against Tableau.",
-            detail="; ".join(f"{c}: {note}" for c, note in judged.mismatches) or None,
-        )
-    return found, scores
+        if again:
+            due.append((page, sheet, references))
+        else:
+            found |= {k: v for k, v in carried.items() if k.startswith(f"{page.display_name}::")}
+    captured = tuple(f"{page.display_name}::" for page, _, _ in due)
+    load_times = {k: v for k, v in state.load_times.items() if not k.startswith(captured)} if captured else dict(state.load_times)
+    if not due:
+        return found, scores, unmeasured, load_times
+    with PageCapturer(state.desktop_pid, Path(state.pbip_path), work / "desktops",
+                      page_wait=runtime.context.max_page_wait) as capturer:
+        for page, sheet, references in due:
+            try:
+                capture = capturer.capture(page, pictures.shot_path(work, page.name))
+            except bridge.BridgeError as exc:
+                report.add(IssueSeverity.INFO, "refine", page.display_name, f"Not judged: screenshot failed: {exc}.")
+                unmeasured.append(f"{page.display_name}::judge:")
+                continue
+            if capture.load_times:
+                load_times |= {f"{page.display_name}::visual '{load.visual}'": load.describe() for load in capture.load_times}
+                report.add(
+                    IssueSeverity.WARNING if capture.loading else IssueSeverity.INFO, "refine", page.display_name,
+                    "Slow to load in Power BI Desktop: " + "; ".join(
+                        f"'{load.visual}' ({load.visual_type}) "
+                        + (f"about {load.seconds:.0f} s" if load.done else f"still loading after {load.seconds:.0f} s")
+                        for load in capture.load_times) + ".",
+                )
+            judged = pictures.judge_page(chat, capture, sheet, references, _facts_on(data, page.display_name))
+            where = " (captured in a Desktop opened on the page: it never held still in the run's)" if judged.own_desktop else ""
+            if judged.loading:
+                where += f" (captured while {', '.join(repr(v) for v in judged.loading)} still loading)"
+            if judged.score is None:
+                report.add(IssueSeverity.INFO, "refine", page.display_name, f"Not judged: {judged.error}{where}.")
+                unmeasured.append(f"{page.display_name}::judge:")
+                continue
+            scores[page.display_name] = judged.score
+            found |= {f"{page.display_name}::judge:{criterion}": note for criterion, note in judged.mismatches}
+            report.add(
+                IssueSeverity.INFO, "refine", page.display_name, f"Judge: {judged.score}/10 against Tableau{where}.",
+                detail="; ".join(f"{c}: {note}" for c, note in judged.mismatches) or None,
+            )
+    return found, scores, unmeasured, load_times
 
 
 def reconcile(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
@@ -667,7 +708,7 @@ def reconcile(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
     assert state.pbip_path is not None
     problems, outcome = reconcile_problems(
         state.problems, state.findings, state.measured, round_no=state.round, targets=state.round_targets,
-        skipped=state.round_skipped, max_attempts=runtime.context.max_attempts,
+        skipped=state.round_skipped, max_attempts=runtime.context.max_attempts, unmeasured=state.unmeasured,
     )
     outcome.opened = state.desktop_status == "open"
     outcome.summary = state.agent_summary
@@ -836,6 +877,11 @@ def _round_evidence(
         text += "\n\nPower BI page now:\n" + json.dumps(now, indent=1, ensure_ascii=False)
         if reported:
             text += "\n\nWhat the first pass reported about it:\n" + "\n".join(reported)
+        slow = [f"- {key.split('::', 1)[1]}: {detail}" for key, detail in state.load_times.items()
+                if key.startswith(f"{page}::")]
+        if slow:
+            text += ("\n\nSlow to load in Power BI Desktop (context: a slow visual isn't a problem to fix "
+                     "unless the list says so):\n" + "\n".join(slow))
         sections.append((f"Page '{page}'", text))
         for n, ref in enumerate(state.references.get(page, []), 1):
             images.append((f"Image: '{page}' in Tableau (view {n}).", Path(ref)))

@@ -153,6 +153,24 @@ def test_what_wasnt_measured_this_time_is_carried_over_not_resolved():
     assert outcome.new == ["(project)::opens in Desktop"]
 
 
+def test_a_page_the_judge_couldnt_look_at_again_keeps_its_problems_as_they_were():
+    """A page due to be judged again whose picture never came out done isn't measured: a fix
+    tried on it isn't counted as a failed attempt, nor taken as resolved."""
+
+    problems, _ = reconcile([], _found(), ALL, round_no=0)
+    without_judge = [p for p in _found() if p.source is not ProblemSource.JUDGE]
+
+    for n in (1, 2):  # targeted twice, never measured: still open, with no attempts counted
+        problems, outcome = reconcile(problems, without_judge, ALL, round_no=n, targets=["Trend::judge:colour"],
+                                      unmeasured=["Trend::judge:"])
+        colour = next(p for p in problems if p.key == "Trend::judge:colour")
+        assert (colour.status, colour.attempts) == ("open", 0)
+        assert "Trend::judge:colour" not in outcome.resolved + outcome.still_open + outcome.parked
+
+    problems, outcome = reconcile(problems, without_judge, ALL, round_no=3)  # judged now, and gone
+    assert outcome.resolved == ["Trend::judge:colour"]
+
+
 def test_a_resolved_problem_that_comes_back_is_open_again():
     problems, _ = reconcile([], _found(), ALL, round_no=0)
     without_title = [p for p in _found() if p.key != "Trend::title"]

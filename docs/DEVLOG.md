@@ -9,6 +9,178 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-08 — What a page capture waits for: maps, slow visuals, and a Desktop per page
+
+**The question.** Book1's dashboard was judged in 3 of its 10 assessments (the next entry): "the
+page never stopped changing". The owner, watching Desktop, saw why: between two captures, the
+tab went back to the first page, then to the dashboard again, which loaded again. The owner also
+asked about visuals whose measures take minutes to load, and whether another way of capturing,
+such as an export to PDF, waits for every visual to load.
+
+**What the Bridge snapshot does.** Probes with a real Desktop on copies of Book1, with added
+cards whose measures were made slow on purpose (a `RAND()` sum the engine can't fold or cache):
+
+| Probe | Result |
+|---|---|
+| Captures of a page Desktop isn't showing | Each one switches to the page, renders it, captures it and switches back. The dashboard's map reloaded and panned again: 3–19 % of pixels changed between captures, 5–14 s each |
+| The same project opened on the dashboard (`activePageName`) | 0.37 %, then 0.00 % between captures, about 2 s each |
+| A report-only reload with a new `activePageName` | The page Desktop shows doesn't change: only opening the project applies it. The Bridge has three methods (state, reload, snapshot; snapshot takes `pageId` and `scale`) |
+| Cards of 2 s and 8 s | Drawn. A capture took 4.5 s plus the query time |
+| Cards of 90 s and 270 s | Captured at about 35 s, blank but for a loading spinner: the snapshot waits about 30 s at most |
+| Two captures of the loading card | 0.003 % apart: **the old settle rule (two captures within 0.5 %) took it as settled**, and the judge would have scored a missing visual |
+| A capture after the query ended | The value (81bn): Desktop keeps computing, and caches the result |
+| `$SYSTEM.DISCOVER_SESSIONS` / `DISCOVER_COMMANDS` through the Authoring MCP's DAX tool | The visual's `EVALUATE` was on a session with status 1 from about 4 s to 112 s, then 0. Desktop's `<Subscribe>` trace sessions are always active |
+
+**Other ways to capture, ruled out.**
+- Desktop's Export to PDF is reported not to wait for visuals either
+  ([1](https://community.fabric.microsoft.com/idea/issues/exporting-to-pdf-does-not-wait-till-visuals-are-loaded/533563),
+  [2](https://community.fabric.microsoft.com/t5/Developer/Power-BI-Desktop-quot-Export-to-PDF-quot-ist-not-wating-for/m-p/4661849)),
+  and it has no interface to automate.
+- The Service's ExportToFile API renders in the cloud, has a fixed render timeout ("This visual
+  was not exported due to a timeout"), and needs the client's data published to a capacity.
+
+So nothing waits for us. We wait, and the engine says when its work is done.
+
+**How Desktop loads visuals: a timeline.** A copy of Book1 opening on its tooltip page, with
+slow cards on pages of their own: Pair (two cards of about 30 s), Sixty (60 s) and Forty (40 s).
+A background thread polled the DMVs every 2 s while each page was drawn once, then the engine was
+left to finish, then each page was captured again:
+
+| Time (s) | What happened |
+|---|---|
+| 4–38 | Pair drawn: Slow A and Slow B start together, **in parallel**, on two sessions |
+| 38–73 | Sixty drawn: Slow C starts. When the next page is drawn, **Slow C vanishes after 33 of its 60 s: cancelled** |
+| 72–106 | Forty drawn: Slow D starts. The capture returns to the opening page at 106, and **D keeps running** to 168 |
+| 171 | **Slow C starts again by itself**, with no capture running, and ends at 314 |
+| 320–370 | Final captures: Pair is spinners again (its queries run again); **Sixty (46.52bn) and Forty are drawn from the cache** in about 8 s |
+
+So:
+- **each visual sends its own query when its page is drawn;**
+- **going back to the opening page doesn't cancel it, but drawing another page does;**
+- **Desktop sends a cancelled query again later;**
+- **a result that arrives after the capture is cached** for that page's next capture.
+
+Queries also ran slower than calibrated after cancellations (D 94 s, the re-sent C 143 s), as if
+a cancelled query kept using the CPU for a while: not proven.
+
+**Designs dropped on the way.**
+- **Waiting while the engine had any report query running (the first version today):** a page
+  then waits for another page's leftover or re-sent query, and can be skipped as "still
+  computing" while its own visuals are done. A worst case of half an hour per assessment.
+- **Warming every page up, then one wait for the whole project (the owner's first idea):**
+  each warm-up draw cancelled the page before it. A probe ended with all three slow cards as
+  spinners.
+
+**The owner's decisions.**
+- **A page that won't hold still gets a Desktop of its own (option 2a).** The alternative was
+  to leave the map's area out of the comparison and tell the judge the map may still be loading:
+  cheaper, but the judge would see a half-loaded map. 2a costs about a minute and a data load per
+  such page, each time it is judged again.
+- **A time limit per page, 3 minutes;** when it runs out, the page is captured anyway and the
+  judge is told which visuals were still loading. A visual that takes minutes is an edge case no
+  dashboard should have, and it may be one visual among many.
+- **Slow visuals are timed:** in the report, and in the agent's context.
+
+**What changed:**
+- **`desktop/engine.py` (new): an `EngineWatch`.**
+  - It polls the engine's running report queries every 2 s in a background thread, with one
+    Authoring MCP session, for a whole capture pass.
+  - Its `QueryLog` keeps each query's start, from the engine's elapsed time, and its end.
+  - `belongs` tells whether a query names the fields of a page's visuals, and `visual_of` which
+    visual.
+- **`session.PageCapturer`:** the one way a page is captured, used by the judge and by
+  `screenshot_pages` (fidelity, corpus). Per page:
+  1. It draws the page once.
+  2. It waits while a query of the page's own visuals runs, up to `max_page_wait` (180 s from
+     the first draw). Another page's leftover or re-sent query doesn't hold it up; a measure
+     shared with another page can.
+  3. It captures until two captures agree (`capture_settled`, by pixels again).
+  4. A page still moving is captured again in a second Desktop opened on a copy of the project
+     whose `activePageName` is that page, with a watch of its own. Only the `.pbip`, `.Report`
+     and `.SemanticModel` are copied, and sources keep their absolute paths; that Desktop is
+     closed in a `finally`.
+- **`Capture.load_times`:** the page's visuals whose queries took 5 s or more, or were still
+  running, matched to a visual by the fields they name. They go to:
+  - the report: INFO "Slow to load in Power BI Desktop: …", WARNING when one was still loading;
+  - `MigrationState.load_times`;
+  - the agent's per-page evidence, as context and not as problems.
+  - `judge_sheet(loading=…)` tells the judge that a blank visual or spinner there isn't a
+    mismatch.
+- **Not a graph route.** Like the settle loop, this is how one measurement is taken inside
+  `assess`. Nothing in the state is routed on, so the topology doesn't change.
+- **An unjudged page isn't measured.** Before, `_judge_pages` copied a page's earlier judge
+  findings into the new assessment when it couldn't judge it, so they read as found again. A fix
+  the agent made then counted as a failed attempt, and twice set the problem aside. Now
+  `assess` returns the page's key prefix in `unmeasured`, and `reconcile` carries those problems
+  over as they were, as it already did for sources Desktop couldn't measure.
+- **The report opens on its first page people see.** `activePageName` was always the first
+  page: Book1 opened on its hidden tooltip page. `scripts/snapshot_outputs.py` masks page ids, so
+  it reports this change as IDENTICAL; it was checked on Book1's output directly.
+
+**Verified with a real Desktop.** First version (the fallback, unchanged since):
+
+| Case | Result | Time |
+|---|---|---|
+| The dashboard with its map, project opening on the tooltip page | Unsettled in the run's Desktop, then settled in a Desktop opened on it (0.02 %), tiles and bubbles drawn | 142 s |
+
+The final version: `PageCapturer` with the 3-minute limit, on a copy of Book1 opening on its
+tooltip page, with Pair (two cards of about 30 s), Sixty, Long (about 270 s), Forty (right after
+Long), and the dashboard:
+
+| Page | Took | Result |
+|---|---|---|
+| Pair | 78 s | Both values drawn; each card timed at 63 s |
+| Sixty | 156 s | Value drawn (16 KB against 13 KB for a spinner); timed at 142 s |
+| Long | 186 s | Captured at the limit, spinner; `loading` names the card |
+| Forty | 156 s | Value drawn; timed at 79 s. Long's leftover didn't count as Forty's, but Forty's own query seems to have started about a minute late (the cancelled one still running?) |
+| Executive Overview | 47 s | Settled in the run's Desktop: bubbles drawn, **but no map tiles**. The two captures agreed on a grey background |
+
+- **Every query took about twice as long** as in the earlier probes (Sixty 142 s against about
+  60 s). No other Desktop or engine was running. The design doesn't depend on the speed, but the
+  load times reported are this machine's, at that moment.
+- **The judge's note works, and showed one more case.** One real judge call on Long's spinner
+  picture, with Forty's drawn card as the "Tableau" image:
+  - without the note: 2/10, "the migrated visual is blank";
+  - with it: 10/10 and no mismatches, a perfect score for a page with nothing on it to judge.
+  - So **a page whose every visual was still loading isn't judged** (unmeasured, like an
+    unsettled one). `Capture.data_visuals` counts the visuals that query data.
+- **Map tiles that never arrive.** The tiles come from the Azure Maps service over the network.
+  When they don't load, the picture settles on a grey map, and the judge may call the basemap
+  missing. This was seen once before (2026-11-30). Left open (BACKLOG).
+
+
+**A full Book1 run with the first version** (`--refine --reference-images
+samples/Book1/screenshots`, real Desktop and Azure OpenAI):
+- **The dashboard was judged in both assessments** (5/10, then 4/10), against 3 of 10 before.
+  Each assessment took about 55 s.
+- **The second Desktop wasn't needed.** Book1 now opens on the dashboard, so the dashboard is the
+  page Desktop shows and its captures held still. The tooltip page, now captured away from the
+  shown page, settled too. The fallback is proven by the scripted case above, not by this run: a
+  workbook with a map on a page other than the first will use it.
+- **Round 1 made the dashboard worse** (score 33 → 35, "Enabled the map's filled-area…"), so the
+  run ended on round 0. This is the regression risk the owner left to the corpus runs (BACKLOG
+  4.7).
+
+**Two full Book1 runs with the final version** (same command):
+- **The first measured nothing, and said so only as INFO.** Both captures failed with
+  `BRIDGE_ERROR: Host is not ready to accept operations`, about 150 s each (the CLI's own retry
+  budget). The assessment took 306.8 s. The run then found 0 problems, ran 0 rounds, reported
+  "score 0 -> 0" and exited 0: on Book1 every problem comes from the judge.
+  - Not reproduced: a script on a copy of that run's project (open it, load its data, capture
+    both pages with no engine watch, with one, and through `PageCapturer`) succeeded at every
+    step, and so did the rerun's captures.
+  - Desktop's trace logs hold nothing for that time: tracing is off by default.
+  - It is the message a stuck Desktop gave on 2026-12-01 ("loading project"). Cause unknown;
+    BACKLOG has what to record if it recurs, and the reporting gap.
+- **The second judged both pages,** 8/10 and 5/10, with no slow visuals, in 58.9 s against about
+  55 s before. So the engine watch adds a few seconds on a page that loads quickly. 3 problems
+  (S2) went to round 1.
+- **Then it hung on a model call for over 3 hours.** The agent's 8th call never returned. The
+  run's only open connection was to the Azure OpenAI endpoint, with no Bridge or MCP process
+  running. `AzureChatOpenAI` defaults to `timeout=None`, which the OpenAI client takes as no
+  timeout, and `build_chat_model` sets none. Stopped by hand (BACKLOG). Unrelated to the
+  captures, but it means no round of this version has been seen end to end.
+
 ## 2026-12-07 — Refinement's cost: what a round spends, and the calls it wasted
 
 **The question.** Round 1 of the first real run cost 1.2 M tokens, 34 model calls and 620 s

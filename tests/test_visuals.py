@@ -334,6 +334,18 @@ def test_a_viz_in_tooltip_sheet_is_a_tooltip_page_linked_from_every_copy_of_its_
     assert alone["host"].visuals[0].tooltip_page == alone["tip"].name
 
 
+def test_the_report_opens_on_its_first_page_people_see_not_a_tooltip_page():
+    from t2pbi.emit.pbip_assembler import _pages
+
+    tip = PBIReportPage(name="t" * 20, display_name="Tooltip: Profit", tooltip=True)
+    dash = PBIReportPage(name="d" * 20, display_name="Overview")
+    sheet = PBIReportPage(name="s" * 20, display_name="Sales")
+
+    meta = _pages([tip, dash, sheet])
+    assert meta["pageOrder"] == [tip.name, dash.name, sheet.name] and meta["activePageName"] == dash.name
+    assert _pages([tip])["activePageName"] == tip.name  # nothing else to open on
+
+
 def test_a_tableau_row_count_becomes_a_countrows_measure(book1_twb):
     workbook = parse_workbook(load_workbook(book1_twb))
     model = map_model(workbook, MigrationReport()).model

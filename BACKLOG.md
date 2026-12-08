@@ -129,9 +129,13 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
      - [ ] **Trim the conversation, or a token budget per round.** For the owner to decide from the
        numbers above. A trim changes the prompt from that point, so cached reads become full-price
        input.
-     - [ ] **The dashboard is rarely judged.** Book1's dashboard (Azure map) was judged in 3 of its
-       10 assessments in the cost runs: "the page never stopped changing" (DEVLOG
-       "Refinement's cost").
+     - [x] **The dashboard is rarely judged.** *(resolved 2026-12-08, DEVLOG; verified 2026-12-08: judged in both assessments of a real run)* Book1's dashboard
+       (Azure map) was judged in 3 of its 10 assessments in the cost runs: "the page never stopped
+       changing". Each Bridge capture loads the page afresh, so the map pans again every time.
+       - A page that won't hold still is now captured in a second Desktop opened on it.
+       - Captures also wait for the engine to finish the page's queries.
+       - A page that can't be judged is unmeasured: its problems are carried over, not found
+         again.
      - [ ] **A dashboard's judge findings are coarse.** "chart_type" on a dashboard covers every
        visual on it, so fixing one of three counts as nothing. Judging per visual on dashboards
        would measure partial progress.
@@ -187,12 +191,37 @@ doesn't diff every file.
   Not reproduced on the same project alone. Runs now survive it (the call times out and Desktop
   is reopened, DEVLOG 2026-12-01); if it recurs, note what else was running, and whether two
   Desktops loading at once is the trigger.
-- [ ] **Pages with a map are never judged.** *(seen 2026-11-30)* With data, an Azure Map never
-  settles: 5 captures on Book1, 28 % of the map page's pixels still changing, and 3 % of the
-  Executive Overview dashboard's (the same map on it). Both are reviewed on checks and data facts
-  alone. Next: use the difference between the last two captures to find *where* the page moves;
-  if that area lies inside one visual's box (its `position` in visual.json), judge the page anyway
-  and tell the judge that visual is still drawing.
+- [x] **Pages with a map are never judged.** *(seen 2026-11-30; resolved 2026-12-08, DEVLOG; verified 2026-12-08 with a real Desktop: the dashboard settled in a Desktop opened on it)*
+  With data, an Azure Map never settled: 28 % of the map page's pixels were still changing after
+  5 captures. The cause was the Bridge: each capture switches to the page and loads it again. A
+  page that won't hold still is now captured in a Desktop opened on it (the owner's choice over
+  judging around the moving visual).
+- [x] **A capture's engine wait is engine-wide.** *(seen and resolved 2026-12-08, DEVLOG)* The
+  first design waited while *any* report query ran, so a page could wait for another page's
+  leftover query. Now a page waits only for queries that name its own visuals' fields, at most 3
+  minutes, then is captured anyway with the judge told what was still loading.
+- [ ] **A map whose tiles never load.** *(seen 2026-11-30 and 2026-12-08)* The Azure Maps tiles
+  come over the network; when they don't arrive, the page settles on a grey map with its bubbles,
+  and the judge may call the basemap missing. Tell the judge that a map's background comes from an
+  online service and isn't part of the migration, or detect a tile-less map.
+- [ ] **Time visuals on pages without a screenshot.** *(2026-12-08)* Load times come from the
+  judge's captures, so only pages with a Tableau screenshot are timed. Drawing every page once,
+  with the same engine watch, would time them all, at about 5 s per page plus the slow ones.
+- [ ] **A model call that never answers hangs the run forever.** *(seen 2026-12-08, DEVLOG)*
+  `llm/client.build_chat_model` sets no timeout, and `AzureChatOpenAI` defaults to
+  `timeout=None`, which the OpenAI client takes as "wait forever". A Book1 refinement sat on the
+  agent's 8th call of round 1 for over 3 hours, its only open connection the Azure OpenAI
+  endpoint, its Desktop held open. Give every call a timeout (a setting in `.env`, kept in sync
+  with `.env.example`), so an unanswered call fails like any other provider error and the step
+  degrades as it already does. The value has to allow a long reasoning call with images.
+- [ ] **A run that measured nothing reads as a clean one.** *(seen 2026-12-08, DEVLOG)* Both of
+  Book1's captures failed ("Host is not ready to accept operations", about 150 s each). The run
+  reported them as INFO, found 0 problems, ran 0 rounds, "score 0 -> 0", and exited 0. On Book1
+  every problem comes from the judge, so no picture meant no problems. A page that couldn't be
+  captured should at least be a WARNING. And when *no* page due for judging could be captured,
+  Desktop is unusable for this, which is the `lost` case, not "nothing to fix". The failure itself
+  didn't reproduce (a scripted capture of the same project, and the rerun); if it recurs, note
+  what Desktop shows (`bridge.dialogs`) when it happens.
 - [x] **Edits can leave a required role empty.** *(seen 2026-11-26; resolved 2026-11-27)* The
   agent switched a visual to `stackedAreaChart` without its required `Category`; the PBIR
   validator caught it only in the review, which refused the change. Since 4.4b every save is

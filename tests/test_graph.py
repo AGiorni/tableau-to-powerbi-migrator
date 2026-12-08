@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from t2pbi.graph import (
     MigrationContext,
     MigrationState,
@@ -415,6 +417,116 @@ def test_prepare_workspace_judges_pages_only(book1_hidden_twb, tmp_path):
     assert any("without a page of their own, not judged: Sales by Category" in m for m in messages)
     assert not any("named after no sheet" in m for m in messages)
     assert any("1 of 2 page(s)" in m for m in messages)
+
+
+class FakeCapturer:
+    """The judge's page captures, scripted per page display name."""
+
+    def __init__(self, shots: dict) -> None:
+        self.shots, self.page_wait = shots, None
+
+    def __call__(self, pid, pbip, work, page_wait):
+        self.pbip, self.page_wait = pbip, page_wait
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def capture(self, page, out):
+        return self.shots[page.display_name]
+
+
+def _judging(book1_sheets_twb, tmp_path, page: str):
+    """A refinement state with Desktop open, a screenshot for ``page`` and an earlier judge problem on it."""
+
+    state = _written(book1_sheets_twb, tmp_path)
+    shots = tmp_path / "screenshots" / page
+    shots.mkdir(parents=True)
+    (shots / "view.png").write_bytes(b"")
+    context = MigrationContext(chat_model=NoAnswerChat(), reference_images=str(shots.parent), max_page_wait=90)
+    prepared = nodes.prepare_workspace(state, SimpleNamespace(context=context))
+    earlier = Problem(key=f"{page}::judge:colour", source=ProblemSource.JUDGE, level="page",
+                      severity=2, detail="no colour split")
+    state = state.model_copy(update={**{k: v for k, v in prepared.items() if k != "issues"},
+                                     "desktop_status": "open", "desktop_pid": 1, "problems": [earlier],
+                                     "load_times": {"Other::visual 'x'": "kept"}})
+    return state, context
+
+
+def test_a_page_the_judge_cant_look_at_again_is_not_measured(book1_sheets_twb, tmp_path, fake_desktop, monkeypatch):
+    """Its picture never came out done: its judge problems aren't found again (which would count a
+    fix as a failed attempt), they're marked unmeasured for reconcile to carry over."""
+
+    from t2pbi.desktop.capture import Capture
+    from t2pbi.refine import pictures
+
+    state, context = _judging(book1_sheets_twb, tmp_path, "Sales by Category")
+    moving = Capture(tmp_path / "x.png", settled=False, shots=5, change=0.1,
+                     reason="the page never stopped changing, even in a Desktop opened on it", own_desktop=True)
+    capturer = FakeCapturer({"Sales by Category": moving})
+    monkeypatch.setattr(nodes, "PageCapturer", capturer)
+    monkeypatch.setattr(pictures, "judge_sheet", lambda *a, **k: pytest.fail("an unsettled picture was judged"))
+
+    update = nodes.assess(state, SimpleNamespace(context=context))
+
+    assert update["unmeasured"] == ["Sales by Category::judge:"]
+    assert not any(p.source is ProblemSource.JUDGE for p in update["findings"])
+    assert capturer.pbip == Path(state.pbip_path) and capturer.page_wait == 90
+    note = next(i.message for i in update["issues"] if i.object_name == "Sales by Category")
+    assert note.startswith("Not judged: the page never stopped changing") and "Desktop opened on the page" in note
+
+
+def test_slow_visuals_are_reported_and_kept_for_the_agent(book1_sheets_twb, tmp_path, fake_desktop, monkeypatch):
+    """A page captured while a visual was still loading is judged, the judge told; its slow visuals'
+    load times go in the report and in the state, for the agent's evidence."""
+
+    from t2pbi.desktop.capture import Capture, VisualLoad
+
+    state, context = _judging(book1_sheets_twb, tmp_path, "Sales by Category")
+    shot = Capture(tmp_path / "x.png", settled=True, shots=2, change=0.0, load_times=(
+        VisualLoad("Sales by Category", "barChart", 181.0, False), VisualLoad("Totals", "card", 42.0, True)))
+    monkeypatch.setattr(nodes, "PageCapturer", FakeCapturer({"Sales by Category": shot}))
+    told: list = []
+    monkeypatch.setattr(nodes.pictures, "judge_page", lambda chat, capture, *a: told.append(capture.loading) or
+                        nodes.pictures.PageJudgement(score=7, loading=capture.loading))
+
+    update = nodes.assess(state, SimpleNamespace(context=context))
+
+    assert told == [["Sales by Category"]]
+    assert update["load_times"] == {
+        "Other::visual 'x'": "kept",  # a page not captured again keeps its entries
+        "Sales by Category::visual 'Sales by Category'": "still loading after 181 s, when the page was captured anyway",
+        "Sales by Category::visual 'Totals'": "its query took about 42 s in Desktop's model engine",
+    }
+    lines = {(i.severity, i.message) for i in update["issues"] if i.object_name == "Sales by Category"}
+    slow = ("Slow to load in Power BI Desktop: 'Sales by Category' (barChart) still loading after 181 s; "
+            "'Totals' (card) about 42 s.")
+    assert (IssueSeverity.WARNING, slow) in lines
+    assert (IssueSeverity.INFO, "Judge: 7/10 against Tableau (captured while 'Sales by Category' still loading).") in lines
+
+
+def test_the_agent_is_given_its_pages_slow_visuals_as_context(book1_sheets_twb, tmp_path):
+    from t2pbi.mapping.model_mapper import map_model
+    from t2pbi.mapping.report import MigrationReport
+    from t2pbi.refine.model_files import ModelFiles
+    from t2pbi.refine.report_files import ReportFiles
+
+    state = _written(book1_sheets_twb, tmp_path)
+    state = state.model_copy(update={"model": map_model(state.workbook, MigrationReport()).model, "load_times": {
+        "Sales by Category::visual 'Totals'": "its query took about 42 s in Desktop's model engine",
+        "Other::visual 'x'": "elsewhere",
+    }})
+    target = Problem(key="Sales by Category::judge:colour", source=ProblemSource.JUDGE, level="page", severity=2)
+    project = Path(state.pbip_path).parent
+
+    sections, _ = nodes._round_evidence(state, [target], ReportFiles(project), ModelFiles(project))
+
+    page = dict(sections)["Page 'Sales by Category'"]
+    assert "Slow to load in Power BI Desktop (context" in page
+    assert "- visual 'Totals': its query took about 42 s in Desktop's model engine" in page and "elsewhere" not in page
 
 
 def _edit(text: str, change) -> dict:

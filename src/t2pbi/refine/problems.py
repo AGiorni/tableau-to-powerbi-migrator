@@ -203,11 +203,14 @@ def reconcile(
     targets: Iterable[str] = (),
     skipped: dict[str, str] | None = None,
     max_attempts: int = 2,
+    unmeasured: Iterable[str] = (),
 ) -> tuple[list[Problem], RoundOutcome]:
     """Go through the whole list again with what the latest assessment ``found``.
 
-    Only sources it could ``measure`` decide anything: a problem from a source it couldn't measure
-    (the judge and data facts while Desktop refuses the project) is carried over as it was. Of the
+    Only what it could measure decides anything: a problem from a source it couldn't ``measure``
+    (the judge and data facts while Desktop refuses the project), or whose key starts with one of
+    the ``unmeasured`` prefixes (a page the judge couldn't look at again), is carried over as it
+    was. Of the
     rest, a problem no longer found is resolved; one still found is open, and counts an attempt
     when the round targeted it; one found for the first time is new. A problem targeted
     ``max_attempts`` times without being resolved, or that the agent skipped with a reason, is
@@ -223,8 +226,9 @@ def reconcile(
     outcome = RoundOutcome(round=round_no, targets=ordered)
     result: list[Problem] = []
 
+    unmeasured = tuple(unmeasured)
     for old in previous:
-        if old.source.value not in measured:
+        if old.source.value not in measured or (unmeasured and old.key.startswith(unmeasured)):
             result.append(old)
             continue
         fresh = now.get(old.key)

@@ -190,10 +190,12 @@ def _report() -> dict:
 
 
 def _pages(pages: list[PBIReportPage]) -> dict:
+    # The report opens on its first page people see, not on a hidden tooltip page.
+    opening = next((p for p in pages if not p.tooltip), pages[0])
     return {
         "$schema": f"{SCHEMA_BASE}/item/report/definition/pagesMetadata/1.1.0/schema.json",
         "pageOrder": [p.name for p in pages],
-        "activePageName": pages[0].name,
+        "activePageName": opening.name,
     }
 
 
