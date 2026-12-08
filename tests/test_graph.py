@@ -417,12 +417,13 @@ def test_prepare_workspace_judges_pages_only(book1_hidden_twb, tmp_path):
     assert any("1 of 2 page(s)" in m for m in messages)
 
 
-def _edit(text: str, change) -> str:
-    """A file the agent read, changed by ``change`` (which edits the parsed JSON in place)."""
+def _edit(text: str, change) -> dict:
+    """A file the agent read, changed by ``change`` (which edits the parsed JSON in place), as the
+    agent sends it back: a JSON object."""
 
     data = json.loads(text)
     change(data)
-    return json.dumps(data)
+    return data
 
 
 def _literal(value: str) -> dict:
@@ -689,7 +690,7 @@ def test_a_validator_error_left_by_the_first_pass_is_the_first_problem(book1_she
 
     def respell(results):
         name = misspelt["name"]
-        return {"visual": KPI, "page_name": KPI, "content": results[-1].replace(f'"{name}x"', f'"{name}"')}
+        return {"visual": KPI, "page_name": KPI, "content": json.loads(results[-1].replace(f'"{name}x"', f'"{name}"'))}
 
     chat = scripted_agent_chat(scripts=[[("read_visual", {"visual": KPI, "page_name": KPI}), ("write_visual", respell),
                                          "CHANGED: fixed the misspelt field\nFIXED 1"]])

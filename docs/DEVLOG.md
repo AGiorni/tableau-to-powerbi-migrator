@@ -9,6 +9,111 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-07 — Refinement's cost: what a round spends, and the calls it wasted
+
+**The question.** Round 1 of the first real run cost 1.2 M tokens, 34 model calls and 620 s
+(the next entry). Was that the conversation's size, wasted calls, or both? The owner chose to
+measure first. Trimming the conversation, or a token budget per round, will be decided from the
+numbers.
+
+**What the two real runs' logs showed:**
+- **No cost by kind.**
+  - The live log added up only `total_tokens`. LangChain reports each answer's cached input and
+    reasoning tokens (`usage_metadata`), and we dropped them.
+  - Azure caches a prompt's repeated start (1,024 identical tokens or more) and bills cache reads
+    at a discount. So a total can't say what a round cost.
+- **Wasted calls.**
+  - Run 1: 13 of its 34 calls were saves refused as invalid JSON.
+  - Run 2, round 2: 4 of 4 saves were refused. The agent gave up and 4 problems were set aside.
+  - The refusal named a line and column, not the text there, and the agent twice sent the same
+    text again.
+- **A broken lookup.** `lookup_formatting` with a search containing `|` answered "the CLI isn't
+  installed". npm's `.cmd` shim runs through `cmd /c`, which reads `|` as a pipe.
+- **A latent trap.** A message whose tool calls don't parse has no valid `tool_calls`, and the
+  agent loop takes such a message for its final answer. The round would end with no report.
+
+**The owner's decisions.**
+- The agent keeps saving whole files, but sends each one as a JSON object, not as a string.
+- Measure first.
+
+**What changed:**
+- **Tokens by kind** (`observe/usage.py`).
+  - The live log's `done` line for every LLM step gives `in N (cached N), out N (reasoning N)`, and
+    so does each round's line in the report, with the round's model calls.
+  - `run_agent` counts through a callback that LangChain adds to every run inside it
+    (`counting_usage`). A run cut off by its budget is counted too. A callback passed in the run's
+    config would have replaced the live log and the traces instead of joining them.
+- **Saves are JSON objects:** `write_page` and `write_visual` take `content: dict`.
+- **An unparsable call is answered** (`after_model` middleware): with where its JSON breaks (the
+  line, the text around it, a marker under the spot), then the model is asked again. Valid calls in
+  the same message still run.
+- **Tools refuse arguments they don't declare.**
+  - Found in the first run after the change: the model sent a visual's `"annotations"` beside its
+    file, not in it.
+  - LangChain drops an undeclared argument silently, so the save lost the visual's `t2pbi.sheet`
+    annotation, its tie to the Tableau sheet, which the checks and the judge find it by.
+  - The extra argument is now refused. A save that drops that annotation is refused too, as a
+    rename is.
+- **Pinned npm CLIs run as `node <script>`** (the package's `"bin"`), not through the `.cmd` shim,
+  so arguments reach them as given. The PBIR validator gave the same answer both ways on one
+  project.
+
+**The cause of the refused saves wasn't what I expected.**
+- I had assumed escaping: a file written as a string inside the call's JSON.
+- The one refused save that could be read (from the trace of run "B before") was a miscounted
+  brace instead. A title literal needs five closing braces before `]`, and the agent wrote four, in
+  a file written on one line of 2,378 characters.
+- Sending objects removes the escaping, but not the counting. The reply saying where the JSON
+  breaks is what addresses that.
+
+**Verified.**
+- *Spikes with the real deployment:*
+  - A tool argument typed as an object arrives as a `dict`.
+  - A history holding a call with unparsable arguments, answered with an error message, is
+    accepted, and the model sends the call again, valid.
+  - The strict tool schemas (`additionalProperties: false`) are accepted.
+- *The first pass's snapshot is identical.*
+- *Four runs with the real model and Desktop, traced in Phoenix:* two before the fixes (with the
+  measurement), two after. A is Book1 as is (`--refine --reference-images`); B is Book1 with the
+  first-pass translator silenced (run 2's wrapper).
+
+| run | round | model calls | tokens | input from cache | output (reasoning) | refused saves | failed lookups |
+|---|---|---|---|---|---|---|---|
+| A, before | 1 | 9 | 82 k | 86% | 3.3 k (2.0 k) | 0 | 1 |
+| A, after | 1 | 11 | 128 k | 88% | 3.5 k (2.1 k) | 0 | 0 |
+| B, before | 1 | 13 | 208 k | 92% | 3.9 k (1.5 k) | 1 (JSON) | 2 |
+| B, before | 2 | 14 | 370 k | 91% | 12.3 k (7.7 k) | 0 | 3 |
+| B, after | 1 | 17 | 320 k | 92% | 5.6 k (3.4 k) | 1 (annotation) | 0 |
+| B, after | 2 | 16 | 414 k | 92% | 11.3 k (7.3 k) | 0 | 0 |
+
+**What the numbers say:**
+- **The cache.** About 90% of every round's input is read from Azure's cache. Resending the
+  conversation is mostly billed at the cached rate. Output, reasoning included, is 1–3% of the
+  tokens.
+- **Variation.** Rounds vary more from run to run than between before and after. The agent's own
+  choices decide a round's size: how many visuals it rewrites, how many lookups it makes. Fewer
+  wasted calls didn't make rounds smaller here: the lookups that now answer were used, and more
+  saves were made (9 against 5 in B).
+- **The failures.** None of the failures happened in the runs after the fixes: no unparsable save
+  and no failed lookup. One save that dropped a sheet annotation was refused and redone on the next
+  call.
+- **The 1.2 M round.** Run 1's round (34 calls, 13 refused saves) didn't recur in four runs. It
+  was the tail, not the typical round.
+
+**Left for the owner** (BACKLOG 4.7): trimming the conversation, or a token budget per round.
+Removing old tool results changes the prompt from that point, so the reads after it are billed at
+the full input price. With 90% of the input cached, a trim would have to remove a lot to pay off.
+
+**Found on the way.**
+- **The dashboard is rarely judged.** Book1's dashboard (with its Azure map) was judged in only
+  3 of its 10 assessments in these runs. The others said "the page never stopped changing" (2–10%
+  of its pixels still moving after 5 captures). Its judge problems are then carried over, not
+  measured again. In BACKLOG 4.7.
+- **The live log printed a missing optional argument as `'None'`.** The tools got `None`; the log
+  now prints it so.
+
+---
+
 ## 2026-12-07 — Refinement in rounds
 
 **The owner's decision.** Refinement used to work one item at a time: pick a page, let the agent

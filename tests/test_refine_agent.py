@@ -11,11 +11,20 @@ import pytest
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.ingest import load_workbook
 from t2pbi.llm import NoAnswerChat
+from t2pbi.observe import Usage
 from t2pbi.parse import parse_workbook
 from t2pbi.refine import agent
-from t2pbi.refine.agent import build_round_brief, make_tools, round_report, run_agent, tableau_facts
+from t2pbi.refine.agent import (
+    build_round_brief,
+    invalid_call_reply,
+    make_tools,
+    round_report,
+    run_agent,
+    tableau_facts,
+    where_json_breaks,
+)
 from t2pbi.refine.problems import Problem, ProblemSource
-from t2pbi.refine.report_files import ReportFiles
+from t2pbi.refine.report_files import ReportFileError, ReportFiles
 
 BOOK1 = Path(__file__).resolve().parents[1] / "samples" / "Book1" / "Book1.twb"
 TOOLTIP = "Tooltip: Profit Ratio by City"
@@ -44,12 +53,12 @@ def _tools(files, page=TOOLTIP, errors=()):
     return {t.name: t for t in make_tools(files, page, lambda: list(errors), lambda: "checked")}
 
 
-def _retitled(text: str, title: str) -> str:
-    """A visual.json with its title replaced, as an agent would write it back."""
+def _retitled(text: str, title: str) -> dict:
+    """A visual.json with its title replaced, as an agent sends it back: a JSON object."""
 
     data = json.loads(text)
     data["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]["Value"] = f"'{title}'"
-    return json.dumps(data)
+    return data
 
 
 def test_tableau_facts_speak_field_specs(workbook):
@@ -131,7 +140,7 @@ def test_the_agent_reads_and_writes_the_reports_own_files(files):
 def test_a_save_reports_the_validators_errors(files):
     tools = _tools(files, errors=["REFERENCE page 'P', visual 'V': 'Orders'[Proffit] isn't a column of Orders"])
     original = tools["read_visual"].invoke({"visual": TOOLTIP})
-    result = tools["write_visual"].invoke({"visual": TOOLTIP, "content": original})
+    result = tools["write_visual"].invoke({"visual": TOOLTIP, "content": json.loads(original)})
     assert "the project now has 1 error(s); fix them" in result and "Proffit" in result
 
 
@@ -141,12 +150,12 @@ def test_other_pages_can_be_read_and_written_by_name(files):
     host = json.loads(tools["read_visual"].invoke({"visual": "profit ratio by geography", "page_name": DASHBOARD}))
     host["visual"].setdefault("visualContainerObjects", {})["visualTooltip"] = [{"properties": {}}]
     result = tools["write_visual"].invoke({
-        "visual": host["name"], "content": json.dumps(host), "page_name": DASHBOARD,
+        "visual": host["name"], "content": host, "page_name": DASHBOARD,
     })
     assert result.startswith("Saved visual")
     page = json.loads(tools["read_page"].invoke({}))
     page.update({"type": "Tooltip", "visibility": "HiddenInViewMode"})
-    assert tools["write_page"].invoke({"content": json.dumps(page)}).startswith("Saved page")
+    assert tools["write_page"].invoke({"content": page}).startswith("Saved page")
     assert {p["page"]: p["type"] for p in files.pages()}[TOOLTIP] == "Tooltip"
 
 
@@ -154,7 +163,7 @@ def test_a_new_name_creates_a_visual_on_the_page(files):
     tools = _tools(files)
     template = json.loads(tools["read_visual"].invoke({"visual": TOOLTIP}))
     template["name"] = "subtitleBox01"
-    result = tools["write_visual"].invoke({"visual": "subtitleBox01", "content": json.dumps(template)})
+    result = tools["write_visual"].invoke({"visual": "subtitleBox01", "content": template})
     assert result.startswith("Created visual 'subtitleBox01'")
     assert "subtitleBox01" in {v["name"] for p in files.pages() if p["page"] == TOOLTIP for v in p["visuals"]}
 
@@ -162,14 +171,14 @@ def test_a_new_name_creates_a_visual_on_the_page(files):
 @pytest.mark.parametrize(
     ("call", "message"),
     [
-        (lambda t, v: t["write_visual"].invoke({"visual": TOOLTIP, "content": "{not json"}), "not valid JSON"),
-        (lambda t, v: t["write_visual"].invoke({"visual": TOOLTIP, "content": "[1, 2]"}), "one JSON object"),
-        (lambda t, v: t["write_visual"].invoke({"visual": TOOLTIP, "content": json.dumps({**v, "name": "other"})}),
+        (lambda t, v: t["write_visual"].invoke({"visual": TOOLTIP, "content": {**v, "name": "other"}}),
          "can't be renamed"),
-        (lambda t, v: t["write_visual"].invoke({"visual": "../../escape", "content": json.dumps(v)}), "new name of letters"),
-        (lambda t, v: t["write_visual"].invoke({"visual": "newOne", "content": json.dumps(v)}), 'must have "name"'),
+        (lambda t, v: t["write_visual"].invoke({"visual": "../../escape", "content": v}), "new name of letters"),
+        (lambda t, v: t["write_visual"].invoke({"visual": "newOne", "content": v}), 'must have "name"'),
+        (lambda t, v: t["write_visual"].invoke({"visual": TOOLTIP, "content": {k: x for k, x in v.items() if k != "annotations"}}),
+         "t2pbi.sheet ('Tooltip: Profit Ratio by City') ties it to its Tableau sheet"),
         (lambda t, v: t["read_visual"].invoke({"visual": "x", "page_name": "Nowhere"}), "no page named"),
-        (lambda t, v: t["write_page"].invoke({"content": json.dumps({"name": "renamed"})}), "can't be renamed"),
+        (lambda t, v: t["write_page"].invoke({"content": {"name": "renamed"}}), "can't be renamed"),
     ],
 )
 def test_writes_stay_inside_the_reports_files(files, call, message):
@@ -179,6 +188,74 @@ def test_writes_stay_inside_the_reports_files(files, call, message):
     result = call(tools, visual)
     assert result.startswith("Refused:") and message in result
     assert sorted(p.as_posix() for p in files.root.rglob("*.json")) == before  # nothing new written
+
+
+def test_a_saved_file_is_one_json_object(files):
+    with pytest.raises(ReportFileError, match="one JSON object"):
+        files.write_visual(TOOLTIP, TOOLTIP, [1, 2])
+
+
+def test_a_file_sent_as_a_string_is_answered_with_the_tools_schema(files, scripted_agent_chat):
+    # The model is told the argument's type, not left to guess; nothing is saved.
+    original = files.read_visual(TOOLTIP, TOOLTIP)
+    chat = scripted_agent_chat(scripts=[[
+        ("write_visual", {"visual": TOOLTIP, "content": original}), "NO CHANGE: the save was refused",
+    ]])
+    run = run_agent(chat, list(_tools(files).values()), [{"type": "text", "text": "b"}])
+    assert run.error is None and run.summary == "the save was refused"
+    assert "content" in chat.tool_results[0] and "valid dictionary" in chat.tool_results[0]
+    assert files.read_visual(TOOLTIP, TOOLTIP) == original
+
+
+def test_an_argument_a_tool_doesnt_take_is_refused_not_dropped(files, scripted_agent_chat):
+    # Seen with the real model: a visual's "annotations" sent beside its file, not in it. Dropped
+    # silently, the save lost the visual's tie to its Tableau sheet.
+    original = files.read_visual(TOOLTIP, TOOLTIP)
+    data = json.loads(original)
+    annotations = data.pop("annotations")
+    chat = scripted_agent_chat(scripts=[[
+        ("write_visual", {"visual": TOOLTIP, "content": data, "annotations": annotations}), "NO CHANGE: refused",
+    ]])
+    run = run_agent(chat, list(_tools(files).values()), [{"type": "text", "text": "b"}])
+    assert run.error is None
+    assert "annotations" in chat.tool_results[0] and "Extra inputs are not permitted" in chat.tool_results[0]
+    assert files.read_visual(TOOLTIP, TOOLTIP) == original
+
+
+def test_a_call_whose_arguments_dont_parse_is_answered_and_the_run_goes_on(files, scripted_agent_chat):
+    # Before, a message with no valid tool call was taken for the final answer: the round ended
+    # with no report.
+    broken = json.dumps({"visual": TOOLTIP, "content": {"name": "x"}}) + "}"  # one brace too many
+    chat = scripted_agent_chat(scripts=[[{"invalid": ("write_visual", broken)}, "NO CHANGE: retried\nTRIED 1: x"]])
+    run = run_agent(chat, list(_tools(files).values()), [{"type": "text", "text": "b"}])
+    assert run.error is None and run.summary == "retried" and run.model_calls == 2
+    reply = chat.tool_results[0]
+    assert reply.startswith("Refused: the arguments of this write_visual call aren't valid JSON (Extra data)")
+    assert "line 1, column" in reply and reply.rstrip().endswith("send the call again with valid JSON.")
+
+
+def test_valid_calls_in_a_message_with_an_invalid_one_still_run(files, scripted_agent_chat):
+    chat = scripted_agent_chat(scripts=[[
+        [("list_pages", {}), {"invalid": ("write_visual", '{"visual": ')}], "NO CHANGE: done",
+    ]])
+    run = run_agent(chat, list(_tools(files).values()), [{"type": "text", "text": "b"}])
+    assert run.error is None and run.tool_calls == 1
+    assert any(r.startswith("Refused: the arguments of this write_visual") for r in chat.tool_results)
+    assert any(TOOLTIP in r for r in chat.tool_results)  # list_pages answered
+
+
+def test_a_json_error_is_shown_where_it_is():
+    text = '{\n  "name": "v1",\n  "title": {"Value": "\'Profit\'"}}}\n}'
+    pos = text.index("}}}") + 2
+    shown = where_json_breaks(text, pos)
+    assert shown.startswith("line 3, column ")
+    excerpt, marker = shown.splitlines()[1:]
+    assert excerpt == '  "title": {"Value": "\'Profit\'"}}}' and excerpt[len(marker) - 1] == "}"
+    # A long single-line text shows only the window around the error.
+    long = '{"a": "' + "x" * 500 + '"' + ' "b": 1}'
+    excerpt, marker = where_json_breaks(long, 508).splitlines()[1:]
+    assert len(excerpt) <= 120 and marker.endswith("^") and excerpt[len(marker) - 1] == " "
+    assert "Expecting ',' delimiter" in invalid_call_reply({"name": "write_visual", "args": long})
 
 
 def test_lookups_say_when_microsofts_cli_is_missing(files, monkeypatch):
@@ -194,6 +271,8 @@ def test_lookups_answer_from_microsofts_cli(files):
     literal = json.loads(tools["encode_literal"].invoke({"value": "Profit Ratio by City", "kind": "string"}))
     assert "'Profit Ratio by City'" in json.dumps(literal)
     assert "legend" in tools["lookup_formatting"].invoke({"visual_type": "areaChart"})
+    # A search is a regex: its "|" reaches the CLI, not cmd.exe (which read it as a pipe).
+    assert "dataPoint" in tools["lookup_formatting"].invoke({"visual_type": "azureMap", "search": "color|fill"})
 
 
 def test_a_run_reports_its_summary_and_tool_calls(files, scripted_agent_chat):
@@ -203,7 +282,7 @@ def test_a_run_reports_its_summary_and_tool_calls(files, scripted_agent_chat):
         "CHANGED: set the title",
     ]])
     run = run_agent(chat, list(_tools(files).values()), [{"type": "text", "text": "brief"}])
-    assert (run.summary, run.tool_calls, run.error) == ("set the title", 2, None)
+    assert (run.summary, run.tool_calls, run.model_calls, run.error) == ("set the title", 2, 3, None)
     assert files.overview(TOOLTIP)["visuals"][0]["title"] == "X"
 
 
@@ -211,6 +290,15 @@ def test_a_run_stops_at_its_budget(files, scripted_agent_chat):
     looping = scripted_agent_chat(scripts=[[("list_pages", {})]])  # never finishes
     run = run_agent(looping, list(_tools(files).values()), [{"type": "text", "text": "b"}], max_steps=3)
     assert run.error == "stopped after 3 model calls (budget)"
+
+
+def test_a_run_counts_its_calls_and_tokens_by_kind_even_when_cut_off(files, scripted_agent_chat):
+    usage = {"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200,
+             "input_token_details": {"cache_read": 768}, "output_token_details": {"reasoning": 150}}
+    looping = scripted_agent_chat(scripts=[[("list_pages", {})]], usage=usage)
+    run = run_agent(looping, list(_tools(files).values()), [{"type": "text", "text": "b"}], max_steps=3)
+    assert run.error and run.model_calls == 3
+    assert run.usage == Usage(input=3000, cached=2304, output=600, reasoning=450)
 
 
 def test_a_provider_error_ends_the_run_without_raising(files, scripted_agent_chat):

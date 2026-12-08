@@ -183,7 +183,9 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
 
 A migration prints a live log to the terminal (stderr) as it goes: each graph step with its time,
 and inside the refinement agent each model call (against its budget), tool call and save result,
-then what the assessment after the round found. `--quiet` turns it off.
+then what the assessment after the round found. `--quiet` turns it off. A step that called the
+model gives its tokens by kind: input, of which read from Azure's prompt cache (billed at a
+discount), and output, of which reasoning. Each round's line in the report gives them too.
 
 ```
 > fix_round: round 1 (5 problem(s))
@@ -194,7 +196,7 @@ then what the assessment after the round found. `--quiet` turns it off.
       <- read_model_object: /// TODO: translate from Tableau calc: sum([Profit])/sum([Sales]) (+1 line(s))
     model call 2/60
     ...
-  done fix_round (82.0s, 9 model call(s), 124,463 tokens)
+  done fix_round (127.8s, 13 model call(s), 207,719 tokens: in 203,805 (cached 187,019), out 3,914 (reasoning 1,526))
 > sync_desktop
   * desktop: Reopened in Power BI Desktop (pid 11460) after round 1, data loaded.
 > assess

@@ -8,6 +8,7 @@ repository's ``tools/node_modules/.bin``, then ``PATH``. Every caller treats a m
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -95,9 +96,44 @@ def _end_tree(proc: subprocess.Popen) -> None:
     proc.kill()
 
 
-def command(exe: str, *args: str) -> list[str]:
-    """The argv to run ``exe``; Windows npm shims (.cmd/.bat) must go through ``cmd /c``."""
+def node_entry(name: str) -> Path | None:
+    """The script a pinned npm package declares for the command ``name`` (the ``"bin"`` of its
+    ``package.json``, among the packages in ``tools/package.json``), or None."""
 
+    root = tools_dir()
+    try:
+        packages = json.loads((root / "package.json").read_text(encoding="utf-8")).get("dependencies") or {}
+    except (OSError, ValueError, AttributeError):
+        return None
+    for package in packages:
+        folder = root / "node_modules" / package
+        try:
+            manifest = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        bins = manifest.get("bin") if isinstance(manifest, dict) else None
+        if isinstance(bins, str):  # one command, named after the package
+            bins = {str(manifest.get("name", "")).rsplit("/", 1)[-1]: bins}
+        if isinstance(bins, dict) and isinstance(bins.get(name), str) and (folder / bins[name]).is_file():
+            return (folder / bins[name]).resolve()
+    return None
+
+
+def command(exe: str, *args: str) -> list[str]:
+    """The argv to run ``exe`` with ``args`` reaching it as given.
+
+    A pinned npm CLI runs as ``node <its script>``. Through npm's ``.cmd`` shim, ``cmd /c`` reads
+    ``| & < > ^`` in an argument as its own operators: a formatting lookup for "color|fill" was
+    piped into a command "fill" and answered nothing (DEVLOG 2026-12-07, refinement's cost). Any
+    other Windows shim (.cmd/.bat: a CLI found on ``PATH``) still goes through ``cmd /c``.
+    """
+
+    shim = Path(exe)
+    node = shutil.which("node")
+    if node and shim.parent.resolve() == (tools_dir() / "node_modules" / ".bin").resolve():
+        entry = node_entry(shim.stem if shim.suffix.lower() in (".cmd", ".bat", ".ps1") else shim.name)
+        if entry is not None:
+            return [node, str(entry), *args]
     argv = [exe, *args]
     if exe.lower().endswith((".cmd", ".bat")):
         argv = ["cmd", "/c", *argv]

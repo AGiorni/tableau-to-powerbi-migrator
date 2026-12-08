@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import io
 import json
+from uuid import uuid4
+
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, LLMResult
 
 from t2pbi.graph import MigrationContext, migrate, nodes
-from t2pbi.observe import LiveLog
+from t2pbi.observe import LiveLog, Usage
 from t2pbi.observe import phoenix as phoenix_module
 
 KPI = "Key Performance Indicators"
@@ -16,7 +20,7 @@ def _retitle(results: list[str]) -> dict:
     data = json.loads(results[-1])
     title = data["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]
     title["Value"] = "'Executive Overview - Profitability'"
-    return {"visual": KPI, "page_name": KPI, "content": json.dumps(data)}
+    return {"visual": KPI, "page_name": KPI, "content": data}
 
 
 def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat,
@@ -51,6 +55,43 @@ def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_sheets_twb, 
     assert any(line.startswith("  * problems: Found ") for line in log)  # the list at the start
     assert any(line.startswith("  * round 1: Round 1: ") and "resolved" in line for line in log)  # and after the round
     assert any(line.startswith("  done fix_round (") and "model call(s)" in line for line in log)
+
+
+# One answer's usage_metadata, as LangChain reports it for Azure OpenAI.
+USAGE = {"input_tokens": 1200, "output_tokens": 300, "total_tokens": 1500,
+         "input_token_details": {"cache_read": 1024}, "output_token_details": {"reasoning": 250}}
+
+
+def test_usage_counts_tokens_by_kind():
+    assert Usage.of(USAGE) == Usage(input=1200, cached=1024, output=300, reasoning=250)
+    # A priority or flex deployment prefixes the details with its tier.
+    tiered = {**USAGE, "input_token_details": {"priority_cache_read": 1024, "priority": 176},
+              "output_token_details": {"priority_reasoning": 250}}
+    assert Usage.of(tiered) == Usage.of(USAGE)
+    assert Usage.of(None) == Usage() and Usage.of({"input_tokens": 5}).cached == 0
+    assert str(Usage.of(USAGE) + Usage.of(USAGE)) == "3,000 tokens: in 2,400 (cached 2,048), out 600 (reasoning 500)"
+
+
+def test_the_live_log_gives_each_steps_tokens_by_kind():
+    out = io.StringIO()
+    log = LiveLog(stream=out)
+    step = uuid4()
+    log.on_chain_start({}, {}, run_id=step, metadata={"langgraph_node": "assess"}, name="assess")
+    for _ in range(2):
+        log.on_chat_model_start({}, [], metadata={"checkpoint_ns": "assess:1"})
+        log.on_llm_end(LLMResult(generations=[[ChatGeneration(message=AIMessage(content="", usage_metadata=USAGE))]]))
+    log.on_chain_end({}, run_id=step)
+    done = out.getvalue().splitlines()[-1]
+    assert done.startswith("  done assess (")
+    assert done.endswith("s, 2 model call(s), 3,000 tokens: in 2,400 (cached 2,048), out 600 (reasoning 500))")
+
+
+def test_the_live_log_shows_a_call_whose_arguments_dont_parse():
+    out = io.StringIO()
+    message = AIMessage(content="", invalid_tool_calls=[
+        {"type": "invalid_tool_call", "name": "write_visual", "args": '{"visual": ', "id": "c1", "error": "x"}])
+    LiveLog(stream=out).on_llm_end(LLMResult(generations=[[ChatGeneration(message=message)]]))
+    assert out.getvalue().splitlines() == ["      -> write_visual(<arguments that aren't valid JSON, 11 chars>)"]
 
 
 def test_the_live_log_never_breaks_a_run_on_an_unprintable_character():

@@ -774,12 +774,14 @@ def fix_round(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
     skipped = {key: why for key, (status, why) in said.items() if status == "SKIPPED" and why}
     report = MigrationReport()
     detail = "; ".join(f"{status} {key}{f': {why}' if why else ''}" for key, (status, why) in said.items()) or None
+    cost = f"{run.model_calls} model call(s), {run.usage}"
     if run.error:
-        report.add(IssueSeverity.WARNING, "refine", f"round {state.round}", f"Agent run ended early: {run.error}.", detail=detail)
+        report.add(IssueSeverity.WARNING, "refine", f"round {state.round}",
+                   f"Agent run ended early: {run.error} ({cost}).", detail=detail)
     else:
         report.add(
             IssueSeverity.INFO, "refine", f"round {state.round}",
-            f"Agent ({run.tool_calls} tool call(s)): {run.summary or 'no summary'}", detail=detail,
+            f"Agent ({cost}; {run.tool_calls} tool call(s)): {run.summary or 'no summary'}", detail=detail,
         )
     return {"agent_summary": run.summary, "agent_error": run.error, "round_skipped": skipped, "issues": report.issues}
 

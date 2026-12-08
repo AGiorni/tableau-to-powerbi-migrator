@@ -23,7 +23,7 @@ import json
 import re
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,7 @@ from t2pbi.fidelity.derived import field_spec
 from t2pbi.fidelity.visual import image_block
 from t2pbi.ir.tableau_ir import TableauWorkbook, strip_brackets
 from t2pbi.llm import message_text, provider_error_message
+from t2pbi.observe.usage import Usage, counting_usage
 from t2pbi.refine.model_files import ModelFileError, ModelFiles
 from t2pbi.refine.problems import Problem
 from t2pbi.refine.report_files import ReportFileError, ReportFiles
@@ -43,7 +44,8 @@ shows what the Tableau original shows. The problems are numbered, most severe fi
 share a cause (a measure shown on many pages, one setting behind two mismatches), so plan first:
 which to fix together, and in what order. You may also fix a problem further down the list that has
 the same cause. The report is in PBIR format: one page.json per page and one visual.json per
-visual; you read those files, change them, and save them whole, naming the page each time. The
+visual; you read those files, change them, and save them whole (as a JSON object, not as a string),
+naming the page each time. The
 semantic model is in TMDL: you can add, change or delete its measures and calculated columns, one
 at a time. After the round everything is measured again: Desktop, the validators, the model engine
 and the visual judge, so say what you did, not what you hope.
@@ -149,6 +151,8 @@ class AgentRun:
     tool_calls: int = 0
     error: str | None = None
     text: str = ""  # the final message whole: the round report
+    model_calls: int = 0  # answered, including those of a run that ended early
+    usage: Usage = field(default_factory=Usage)
 
 
 _REPORT_LINE = re.compile(r"^\s*(FIXED|TRIED|SKIPPED)\s+\[?(\d+)\]?\s*[:.-]?\s*(.*)$", re.IGNORECASE)
@@ -292,8 +296,6 @@ def make_tools(
     interleave.
     """
 
-    from langchain_core.tools import StructuredTool
-
     lock = threading.Lock()
 
     def guarded(fn: Callable[..., Any]) -> Callable[..., str]:
@@ -346,14 +348,15 @@ def make_tools(
         On your page unless `page_name` names another."""
         return files.read_visual(page_of(page_name), visual)
 
-    def write_page(content: str, page_name: str | None = None) -> str:
-        """Save a page's page.json: the whole file, as one JSON object (keep its "name").
-        Validated after saving."""
+    def write_page(content: dict[str, Any], page_name: str | None = None) -> str:
+        """Save a page's page.json: the whole file, as a JSON object, not a string (keep its
+        "name"). Validated after saving."""
         return saved(files.write_page(page_of(page_name), content))
 
-    def write_visual(visual: str, content: str, page_name: str | None = None) -> str:
-        """Save a visual's visual.json: the whole file, as one JSON object (keep its "name"). A
-        new `visual` name creates a visual, with that name in its JSON. Validated after saving."""
+    def write_visual(visual: str, content: dict[str, Any], page_name: str | None = None) -> str:
+        """Save a visual's visual.json: the whole file, as a JSON object, not a string (keep its
+        "name"). A new `visual` name creates a visual, with that name in its JSON. Validated after
+        saving."""
         return saved(files.write_visual(page_of(page_name), visual, content))
 
     def list_model_fields() -> str:
@@ -421,7 +424,80 @@ def make_tools(
         tools += [list_model_objects, read_model_object, write_model_object, delete_model_object]
     if try_in_desktop is not None:
         tools.append(open_in_desktop)
-    return [StructuredTool.from_function(guarded(fn), name=fn.__name__, description=fn.__doc__) for fn in tools]
+    return [_strict_tool(guarded(fn)) for fn in tools]
+
+
+def _strict_tool(fn: Callable[..., str]) -> Any:
+    """A tool that refuses arguments it doesn't declare. By default they are dropped silently: a
+    model that sent a visual's "annotations" beside its file, not in it, saved the file without
+    them and never knew (DEVLOG 2026-12-07, refinement's cost)."""
+
+    from langchain_core.tools import StructuredTool
+    from langchain_core.tools.base import create_schema_from_function
+    from pydantic import ConfigDict
+
+    loose = create_schema_from_function(fn.__name__, fn)
+
+    class Strict(loose):  # type: ignore[misc, valid-type]
+        model_config = ConfigDict(extra="forbid")
+
+    Strict.__name__ = loose.__name__
+    return StructuredTool.from_function(fn, name=fn.__name__, description=fn.__doc__, args_schema=Strict)
+
+
+def where_json_breaks(text: str, position: int, width: int = 60) -> str:
+    """Where a JSON text stops parsing: its line and column, and the text around that point with a
+    marker under it, so the writer can mend that spot instead of sending the same text again."""
+
+    position = max(0, min(position, len(text)))
+    line_start = text.rfind("\n", 0, position) + 1
+    line_end = text.find("\n", position)
+    line_end = len(text) if line_end == -1 else line_end
+    start, end = max(line_start, position - width), min(line_end, position + width)
+    excerpt = text[start:end].replace("\t", " ")
+    line_no = text.count("\n", 0, position) + 1
+    return f"line {line_no}, column {position - line_start + 1}:\n{excerpt}\n{' ' * (position - start)}^"
+
+
+def invalid_call_reply(call: dict[str, Any]) -> str:
+    """The answer to a tool call whose arguments aren't valid JSON: what's wrong, and where."""
+
+    raw = call.get("args")
+    raw = raw if isinstance(raw, str) else json.dumps(raw)
+    try:
+        json.loads(raw, strict=False)  # as LangChain parses them
+        where = f"({call.get('error') or 'unreadable'})"
+    except json.JSONDecodeError as exc:
+        where = f"({exc.msg}) at {where_json_breaks(raw, exc.pos)}\n"
+    return (f"Refused: the arguments of this {call.get('name') or 'tool'} call aren't valid JSON {where}"
+            "Nothing was done; send the call again with valid JSON.")
+
+
+def _answer_invalid_tool_calls() -> Any:
+    """Agent middleware: a model message whose tool calls don't parse is answered, call by call,
+    with where the JSON breaks. Without it the agent loop takes a message with no valid tool call
+    for the final answer, and the round would end with no report."""
+
+    from langchain.agents.middleware import AgentMiddleware, hook_config
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    class AnswerInvalidToolCalls(AgentMiddleware):
+        @hook_config(can_jump_to=["model"])
+        def after_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+            messages = state["messages"]
+            last = messages[-1] if messages else None
+            if not isinstance(last, AIMessage):
+                return None
+            replies = [
+                ToolMessage(content=invalid_call_reply(call), tool_call_id=call["id"], name=call.get("name"), status="error")
+                for call in last.invalid_tool_calls if call.get("id")
+            ]
+            if not replies:
+                return None
+            # Valid calls in the same message run next, in the tool node; otherwise the model is asked again.
+            return {"messages": replies} if last.tool_calls else {"messages": replies, "jump_to": "model"}
+
+    return AnswerInvalidToolCalls()
 
 
 def run_agent(chat_model: Any, tools: list, brief: list[dict[str, Any]], max_steps: int = 25) -> AgentRun:
@@ -437,16 +513,20 @@ def run_agent(chat_model: Any, tools: list, brief: list[dict[str, Any]], max_ste
         chat_model,
         tools,
         system_prompt=SYSTEM_PROMPT,
-        middleware=[ModelCallLimitMiddleware(run_limit=max_steps, exit_behavior="error")],
+        middleware=[ModelCallLimitMiddleware(run_limit=max_steps, exit_behavior="error"), _answer_invalid_tool_calls()],
     )
-    try:
-        # A model call, its middleware hooks and its tool calls are several graph steps: the budget,
-        # not LangGraph's recursion limit, must be what stops a long run.
-        result = agent.invoke({"messages": [HumanMessage(content=brief)]}, {"recursion_limit": 6 * max_steps + 10})
-    except ModelCallLimitExceededError:
-        return AgentRun(summary="", error=f"stopped after {max_steps} model calls (budget)")
-    except Exception as exc:  # noqa: BLE001 - provider errors and the like end this item, not the run
-        return AgentRun(summary="", error=provider_error_message(exc))
+    with counting_usage() as counter:
+        try:
+            # A model call, its middleware hooks and its tool calls are several graph steps: the
+            # budget, not LangGraph's recursion limit, must be what stops a long run.
+            result = agent.invoke({"messages": [HumanMessage(content=brief)]}, {"recursion_limit": 6 * max_steps + 10})
+            error = None
+        except ModelCallLimitExceededError:
+            error = f"stopped after {max_steps} model calls (budget)"
+        except Exception as exc:  # noqa: BLE001 - provider errors and the like end this round, not the run
+            error = provider_error_message(exc)
+    if error is not None:
+        return AgentRun(summary="", error=error, model_calls=counter.calls, usage=counter.usage)
     messages = result.get("messages", [])
     calls = sum(len(getattr(m, "tool_calls", []) or []) for m in messages if isinstance(m, AIMessage))
     final = next((m for m in reversed(messages) if isinstance(m, AIMessage) and not m.tool_calls), None)
@@ -455,4 +535,4 @@ def run_agent(chat_model: Any, tools: list, brief: list[dict[str, Any]], max_ste
     for prefix in ("CHANGED:", "NO CHANGE:"):
         if line.upper().startswith(prefix):
             line = line[len(prefix):].strip()
-    return AgentRun(summary=line[:300], tool_calls=calls, text=text)
+    return AgentRun(summary=line[:300], tool_calls=calls, text=text, model_calls=counter.calls, usage=counter.usage)

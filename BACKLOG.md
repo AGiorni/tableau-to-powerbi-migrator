@@ -117,10 +117,21 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        later round" ended Book1 on the round where the agent had broken the map. The regression
        kept its judge key (`judge:fields`, new wording), so it wasn't counted as new. Proposed:
        break ties by the judge's page scores, then prefer the earlier round; and make a page whose
-       judge score drops a problem in its own right.
-     - [ ] **Tokens.** One round cost 1.2 M tokens (34 model calls): every call resends the whole
-       conversation, 6 images and full visual.json files included. Send images in the first
-       message only, and trim tool results the agent no longer needs.
+       judge score drops a problem in its own right. *The owner's decision (2026-12-07): left as
+       is for now; the corpus runs will show how often the agent makes a page worse.*
+     - [x] **Tokens: measured, and the wasted calls removed** *(done 2026-12-07; DEVLOG
+       "Refinement's cost")*.
+       - Each step's and each round's tokens by kind (input, cached, output, reasoning) are in the
+         live log and the report.
+       - Saves are JSON objects, an unparsable call is answered with where it breaks, tools
+         refuse undeclared arguments, and npm CLIs run without `cmd`.
+       - About 90% of a round's input is read from Azure's cache.
+     - [ ] **Trim the conversation, or a token budget per round.** For the owner to decide from the
+       numbers above. A trim changes the prompt from that point, so cached reads become full-price
+       input.
+     - [ ] **The dashboard is rarely judged.** Book1's dashboard (Azure map) was judged in 3 of its
+       10 assessments in the cost runs: "the page never stopped changing" (DEVLOG
+       "Refinement's cost").
      - [ ] **A dashboard's judge findings are coarse.** "chart_type" on a dashboard covers every
        visual on it, so fixing one of three counts as nothing. Judging per visual on dashboards
        would measure partial progress.

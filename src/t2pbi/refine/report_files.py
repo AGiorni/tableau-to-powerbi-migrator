@@ -11,10 +11,11 @@ This module only finds files and keeps writes inside bounds:
   path the agent gives;
 - the content must be a JSON object whose ``name`` is the file's own, so a page or visual can't be
   renamed, nor a write land on another file;
+- a visual keeps the Tableau sheet it was made from (its ``t2pbi.sheet`` annotation): the checks
+  and the judge find it by that;
 - a new visual gets a new folder on an existing page; pages aren't created or deleted.
 
-Whether a change is kept is decided after the agent's turn by the review step, which commits or
-reverts the workspace.
+What a round achieved is measured after it, by the next assessment.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from t2pbi.fidelity.project import read_project, sheet_annotation
 from t2pbi.fidelity.structural import describe
@@ -109,18 +111,18 @@ class ReportFiles:
 
     # ---------------------------------------------------------------- writing
 
-    def write_page(self, page: str, content: str) -> str:
+    def write_page(self, page: str, content: dict[str, Any]) -> str:
         path, current = self._page(page)
-        data = _parse(content)
+        data = _object(content)
         if data.get("name") != current.get("name"):
             raise ReportFileError(f"keep the page's name {current.get('name')!r}; pages can't be renamed")
         _write(path, data)
         return f"saved page {page!r}"
 
-    def write_visual(self, page: str, visual: str, content: str) -> str:
+    def write_visual(self, page: str, visual: str, content: dict[str, Any]) -> str:
         """Replace a visual's file, or create a visual when ``visual`` is a new name on the page."""
 
-        data = _parse(content)
+        data = _object(content)
         try:
             path = self._visual(page, visual)
         except ReportFileError:
@@ -138,6 +140,12 @@ class ReportFiles:
         current = _load(path)
         if data.get("name") != current.get("name"):
             raise ReportFileError(f"keep the visual's name {current.get('name')!r}; visuals can't be renamed")
+        sheet = sheet_annotation(current)
+        if sheet and sheet_annotation(data) != sheet:
+            raise ReportFileError(
+                f"keep the visual's \"annotations\" as they are: its t2pbi.sheet ({sheet!r}) ties it to its "
+                "Tableau sheet; nothing was saved"
+            )
         _write(path, data)
         return f"saved visual {current.get('name')!r} on page {page!r}"
 
@@ -172,14 +180,14 @@ def title_text(body: dict) -> str | None:
     return value[1:-1].replace("''", "'") if len(value) >= 2 and value[0] == value[-1] == "'" else value
 
 
-def _parse(content: str) -> dict:
-    try:
-        data = json.loads(content)
-    except ValueError as exc:
-        raise ReportFileError(f"not valid JSON ({exc}); nothing was saved") from None
-    if not isinstance(data, dict):
+def _object(content: Any) -> dict:
+    """The file to save. It comes as a JSON object, not as text: written into a tool call's JSON as a
+    string, every quote of the file was escaped, and the agent's saves kept failing to parse
+    (DEVLOG 2026-12-07, refinement's cost)."""
+
+    if not isinstance(content, dict):
         raise ReportFileError("the file must be one JSON object; nothing was saved")
-    return data
+    return content
 
 
 def _load(path: Path) -> dict:

@@ -14,6 +14,7 @@ Windows console's default code page can't print arrows or ticks.
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
@@ -21,6 +22,8 @@ from typing import Any, TextIO
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
+
+from t2pbi.observe.usage import Usage
 
 # Report issues from these stages are printed as they're produced (the refinement's decisions).
 _LIVE_STAGES = {"refine"}
@@ -38,7 +41,7 @@ class LiveLog(BaseCallbackHandler):
         self._lock = threading.Lock()
         self._steps: dict[UUID, tuple[str, float]] = {}  # run id of a graph step -> (name, start)
         self._calls: dict[str, int] = {}  # graph step -> model calls made in it
-        self._tokens: dict[str, int] = {}
+        self._usage: dict[str, Usage] = {}  # graph step -> tokens its model calls used
         self._tools: dict[UUID, str] = {}
 
     # ---------------------------------------------------------------- graph steps
@@ -48,7 +51,7 @@ class LiveLog(BaseCallbackHandler):
         if metadata.get("checkpoint_ns") or name != metadata.get("langgraph_node") or not name:
             return  # a router, or a chain inside a step
         self._steps[run_id] = (name, time.monotonic())
-        self._calls[name] = self._tokens[name] = 0
+        self._calls[name], self._usage[name] = 0, Usage()
         self._print(f"> {name}{_step_label(name, inputs)}")
 
     def on_chain_end(self, outputs, *, run_id, **kwargs) -> None:
@@ -60,7 +63,7 @@ class LiveLog(BaseCallbackHandler):
             if getattr(issue, "stage", None) in _LIVE_STAGES or getattr(issue, "severity", None) == "error":
                 self._print(f"  * {issue.object_name}: {issue.message}")
         calls = self._calls.get(name, 0)
-        extra = f", {calls} model call(s), {self._tokens.get(name, 0):,} tokens" if calls else ""
+        extra = f", {calls} model call(s), {self._usage.get(name, Usage())}" if calls else ""
         self._print(f"  done {name} ({time.monotonic() - started:.1f}s{extra})")
 
     def on_chain_error(self, error, *, run_id, **kwargs) -> None:
@@ -78,15 +81,20 @@ class LiveLog(BaseCallbackHandler):
             self._print(f"    model call {self._calls[step]}{budget}")
 
     def on_llm_end(self, response, **kwargs) -> None:
-        usage = 0
+        usage = Usage()
         for generations in response.generations:
             for generation in generations:
-                meta = getattr(getattr(generation, "message", None), "usage_metadata", None) or {}
-                usage += int(meta.get("total_tokens") or 0)
+                message = getattr(generation, "message", None)
+                usage += Usage.of(getattr(message, "usage_metadata", None))
+                for call in getattr(message, "invalid_tool_calls", None) or []:
+                    # Not run, so no tool event follows: the agent is told where its JSON breaks.
+                    raw = call.get("args")
+                    size = f", {len(raw):,} chars" if isinstance(raw, str) else ""
+                    self._print(f"      -> {call.get('name') or 'tool'}(<arguments that aren't valid JSON{size}>)")
         # This event carries no metadata; graph steps run one at a time, so it's the running one's.
         running = [name for name, _ in self._steps.values()]
         step = running[-1] if running else "?"
-        self._tokens[step] = self._tokens.get(step, 0) + usage
+        self._usage[step] = self._usage.get(step, Usage()) + usage
 
     def on_tool_start(self, serialized, input_str, *, run_id, inputs=None, **kwargs) -> None:
         name = (serialized or {}).get("name") or "tool"
@@ -141,6 +149,11 @@ def _args(inputs: dict | None, input_str: str) -> str:
         return input_str[:80]
     parts = []
     for key, value in inputs.items():
-        text = value if isinstance(value, str) else repr(value)
-        parts.append(f"{key}=<{len(text):,} chars>" if len(text) > 60 else f"{key}={text!r}")
+        if isinstance(value, str):
+            text = value
+        elif isinstance(value, (dict, list)):  # a whole file, sent as a JSON object
+            text = json.dumps(value, ensure_ascii=False)
+        else:
+            text = repr(value)
+        parts.append(f"{key}=<{len(text):,} chars>" if len(text) > 60 else f"{key}={value!r}")  # None, not 'None'
     return ", ".join(parts)

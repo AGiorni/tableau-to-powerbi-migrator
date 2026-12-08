@@ -240,13 +240,17 @@ class ScriptedAgentChat(BaseChatModel):
 
     Each run's script is a list of steps: ``(tool_name, args)`` makes a tool call, a list of such
     pairs makes several calls in one message (as real models do), a string is the final answer.
+    ``{"invalid": (tool_name, raw_arguments)}``, alone or in a list, is a call whose arguments
+    aren't valid JSON, as LangChain records one (in ``invalid_tool_calls``).
     ``args`` may be a function of the tool results so far (``tool_results``, newest last), so a
     script can read a file and write back an edited copy.
     Calls outside the agent (DAX translation, visual routing) get an empty answer, as from a model
-    that can't help, so the deterministic fallbacks apply.
+    that can't help, so the deterministic fallbacks apply. ``usage`` is the ``usage_metadata`` each
+    agent answer reports.
     """
 
     scripts: list[list[Any]]
+    usage: dict | None = None
     briefs: list[str] = Field(default_factory=list)
     tool_results: list[str] = Field(default_factory=list)
     _run: int = 0
@@ -278,11 +282,21 @@ class ScriptedAgentChat(BaseChatModel):
             message = AIMessage(content=step)
         else:
             calls = step if isinstance(step, list) else [step]
-            message = AIMessage(content="", tool_calls=[
-                {"name": name, "args": args(self.tool_results) if callable(args) else args,
-                 "id": f"c{self._run}.{self._step}.{i}"}
-                for i, (name, args) in enumerate(calls)
-            ])
+            ids = [f"c{self._run}.{self._step}.{i}" for i in range(len(calls))]
+            message = AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": call[0], "args": call[1](self.tool_results) if callable(call[1]) else call[1], "id": id_}
+                    for id_, call in zip(ids, calls, strict=True) if not isinstance(call, dict)
+                ],
+                invalid_tool_calls=[
+                    {"type": "invalid_tool_call", "name": call["invalid"][0], "args": call["invalid"][1], "id": id_,
+                     "error": "not valid JSON"}
+                    for id_, call in zip(ids, calls, strict=True) if isinstance(call, dict)
+                ],
+            )
+        if self.usage:
+            message.usage_metadata = self.usage
         return ChatResult(generations=[ChatGeneration(message=message)])
 
 
