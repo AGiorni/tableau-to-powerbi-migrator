@@ -14,9 +14,11 @@ a key itself:
   never changes: ``sheet '<name>'``, ``filter '<field>'``, ``text '<first words>'``, or ``page``.
   On a worksheet's page the only element is ``page``, so a difference can't move between two;
 - the aspects are a closed list (:data:`ASPECTS`), first one that applies;
-- its earlier findings on the page come back by exact key, to confirm or clear one by one. One
-  still there keeps its key and the more severe of its two ratings (the owner's decision), so a
-  problem the agent made worse shows; one it doesn't answer is carried over, not resolved.
+- its earlier findings on the page come back to it numbered (E1, E2, ...), to confirm or clear one
+  by one; an answer is matched by that reference, by the key, or by the key echoed with the rest of
+  its line. One still there keeps its key and the more severe of its two ratings (the owner's
+  decision), so a problem the agent made worse shows; one it doesn't answer is carried over, not
+  resolved.
 
 Code builds the key (problems.judge_key). A finding an exact check already measures is dropped
 (:func:`drop_covered`): it would be counted twice.
@@ -65,8 +67,8 @@ How to work:
    as a whole too: anything there that Tableau doesn't show, and anything that hurts reading
    (overlapping or cut-off visuals, text too small or too large, a chart squeezed too small).
 3. Earlier findings. If you are given your earlier findings on this page, check each against the
-   page as it is now, by its exact key: still there, or gone. Say gone only when the picture and
-   the facts show it is fixed.
+   page as it is now, by its reference (E1, E2, ...): still there, or gone. Say gone only when the
+   picture and the facts show it is fixed.
 4. Findings. Report every other difference that matters, one per element and aspect. Be
    specific: what Tableau shows, what Power BI shows. Don't report what is already on the problem
    list from the exact checks: those are measured already.
@@ -107,7 +109,7 @@ Facts from the files and from querying the data are certain: trust them over the
 Return ONLY JSON, no prose, no code fences:
 {"intent": "<one or two sentences>",
  "elements": [{"element": "<id>", "purpose": "<what it is for>", "doing_its_job": true, "note": "<why, or why not>"}],
- "previous": [{"key": "<exact key>", "still": true, "severity": 2, "note": "<what you see now>"}],
+ "previous": [{"ref": "E1", "still": true, "severity": 2, "note": "<what you see now>"}],
  "findings": [{"element": "<id>", "aspect": "<aspect>", "severity": 2, "note": "<Tableau shows ..., Power BI shows ...>"}],
  "score": <0-10: how well the Power BI page serves the Tableau page's intent>,
  "summary": "<one sentence>"}
@@ -243,6 +245,7 @@ class PageJudgement:
     elements: list[dict] = field(default_factory=list)  # its review of each element, for the record
     dropped: list[str] = field(default_factory=list)  # answer items not used, and why
     error: str | None = None
+    answer: dict = field(default_factory=dict)  # its answer as it gave it, for the record
 
 
 def build_messages(inputs: JudgeInputs) -> list:
@@ -295,8 +298,9 @@ def build_messages(inputs: JudgeInputs) -> list:
     if inputs.previous:
         content.append(_text(
             'Your earlier findings on this page, to check one by one against the page as it is now (answer '
-            'each in "previous", by its exact key):\n'
-            + "\n".join(f"- {key} (severity {sev}): {note}" for key, (sev, note) in inputs.previous.items())))
+            'each in "previous" by its reference, E1, E2, ...):\n'
+            + "\n".join(f"- {ref}: {key.split('::judge: ', 1)[-1]} (severity {inputs.previous[key][0]}): "
+                        f"{inputs.previous[key][1]}" for ref, key in _refs(inputs.previous).items())))
     return [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=content)]
 
 
@@ -341,7 +345,8 @@ def parse_judgement(
     if isinstance(score, bool) or not isinstance(score, (int, float)):
         return PageJudgement(error=f"the judgement has no score: {raw[:200]!r}")
     judged = PageJudgement(score=max(0, min(10, int(score))), intent=_str(data.get("intent")),
-                           summary=_str(data.get("summary")), elements=list(_items(data.get("elements"))))
+                           summary=_str(data.get("summary")), elements=list(_items(data.get("elements"))),
+                           answer=data)
     found: dict[str, tuple[int, str]] = {}
 
     def add(key: str, severity: int, note: str) -> None:
@@ -351,10 +356,11 @@ def parse_judgement(
         found[key] = (severity, note)
 
     answered: set[str] = set()
+    refs = _refs(previous)
     for item in _items(data.get("previous")):
-        key = item.get("key")
-        if key not in previous:
-            judged.dropped.append(f"previous {key!r}: not one of its earlier findings")
+        key = _earlier(item.get("ref") or item.get("key"), previous, refs)
+        if key is None:
+            judged.dropped.append(f"previous {item.get('ref') or item.get('key')!r}: not one of its earlier findings")
             continue
         if not isinstance(item.get("still"), bool):
             judged.dropped.append(f"previous {key!r}: neither still there nor gone")
@@ -472,9 +478,36 @@ def write_judgement(path: Path, inputs: JudgeInputs, judged: PageJudgement, kept
         "inventory": [{"element": e.id, "what": e.what, "visual": e.visual.name if e.visual else None}
                       for e in inputs.inventory.elements],
         "extras": [describe_visual(v) for v in inputs.inventory.extras],
+        "earlier_findings_given": {ref: key for ref, key in _refs(inputs.previous).items()},
+        "answer": judged.answer,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _refs(previous: dict[str, tuple[int, str]]) -> dict[str, str]:
+    """The references the judge answers its earlier findings by: E1, E2, ... -> key, in order."""
+
+    return {f"E{n}": key for n, key in enumerate(previous, 1)}
+
+
+def _earlier(given: Any, previous: dict[str, tuple[int, str]], refs: dict[str, str]) -> str | None:
+    """Which earlier finding an answer is about: by its reference ("E2"), its key, or its key
+    echoed with what followed it in the prompt. A real run's judge answered with whole lines,
+    "<key> (severity 2): <note>", and an exact match dropped them all (DEVLOG 2026-12-09)."""
+
+    if not isinstance(given, str):
+        return None
+    given = given.strip().lstrip("-").strip()
+    ref = given.split(":", 1)[0].strip().upper()
+    if ref in refs:
+        return refs[ref]
+    if given in previous:
+        return given
+    by_key = [key for key in previous if given.startswith(key)]
+    by_check = [key for key in previous if given.startswith(key.split("::judge: ", 1)[-1])]
+    hits = by_key or by_check
+    return max(hits, key=len) if hits else None
 
 
 def _text(text: str) -> dict:

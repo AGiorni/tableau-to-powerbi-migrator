@@ -85,6 +85,33 @@ cards matched to their visuals; the third, on the measure profit ratio, has no s
 first pass makes none for a card on a measure. Its prompt: about 3,000 tokens of text before the
 images.
 
+**The first real run, and a bug it found.** Book1, `--refine --reference-images
+samples/Book1/screenshots`, real Desktop and Azure OpenAI, the 7-round budget:
+- **What the judge found at the start**, 9 problems, one per element and aspect, each with a
+  concrete note: the dashboard's profit-ratio filter card has no counterpart (S1), the map draws
+  bubbles where Tableau fills areas (S2), the KPI table's values and labels, the Order Date
+  filter's range; on the tooltip page its colour, labels and axis (S4).
+- **Every round said "0 resolved, N new, 0 of its targets still open"**, and the score rose from
+  49 to 93; the project ended on round 0, the agent's work all undone.
+- **The cause was mine.** The prompt listed each earlier finding as `- <key> (severity 2): <note>`,
+  and the judge answered with the whole line, or the key and the severity, as the "key". Matched
+  exactly, all 91 answers over the run were dropped as "not one of its earlier findings", so every
+  earlier finding was carried over unanswered, never resolved, and every new one added to them.
+  The record showed it: the dropped list held the answers, and the unanswered list everything.
+- **The fix:** earlier findings are numbered (E1, E2, ...) and answered by that reference; an
+  answer is also matched by the key, or the key echoed with the rest of its line. Replayed on the
+  run's records, all 91 dropped answers now match. The record now keeps the judge's answer as it
+  gave it, and the references it was given.
+
+**What the judge costs, measured on that run** (13 judge calls over 7 assessments):
+- A call is 8,000 to 8,200 tokens in for Book1's dashboard (6,000 to 7,000 for the tooltip page),
+  4,700 to 6,500 out, of which 2,000 to 5,300 reasoning. About 118,000 tokens over the run,
+  against 2.46 million for the agent's 7 rounds: about 5 %.
+- **Nothing came from the cache**: two calls start together, and the next assessment comes 5 to
+  8 minutes later, past the cache's life. The agent's input was 89 to 95 % cached.
+- `judge_pages` took 52 to 85 s, two pages in parallel or one alone; the slowest single call about
+  85 s, against the 120 s limit per attempt. A larger dashboard may come near it (BACKLOG).
+
 ## 2026-12-08 — Refinement runs on a fixed budget of rounds
 
 **The owner's decision.** Refinement no longer stops after a round that doesn't improve the

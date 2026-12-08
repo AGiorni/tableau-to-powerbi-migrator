@@ -134,7 +134,7 @@ def test_the_judge_is_told_the_unchanging_parts_first(tmp_path):
     known = next(i for i, t in text if t.startswith("Already on the problem list"))
     earlier = next(i for i, t in text if t.startswith("Your earlier findings"))
     assert tableau_image < facts < powerbi_image < known < earlier
-    assert "- title: got 'x'" in blocks[known]["text"] and "A::judge: page colour (severity 2): one colour" in blocks[earlier]["text"]
+    assert "- title: got 'x'" in blocks[known]["text"] and "- E1: page colour (severity 2): one colour" in blocks[earlier]["text"]
 
 
 # --------------------------------------------------------------------------------------------
@@ -184,6 +184,23 @@ def test_earlier_findings_are_confirmed_or_cleared_by_their_key():
     assert judged.found == {worse: (1, "the split is gone entirely"), better: (2, "mostly fine")}
     assert judged.unanswered == [silent]
     assert any("made-up" in d for d in judged.dropped)
+
+
+def test_an_earlier_finding_is_recognized_by_its_reference_or_its_line_echoed_back():
+    """The first real run's judge answered with the whole line it was shown, "<key> (severity 2):
+    <note>"; matched exactly, every answer was dropped, and nothing it fixed was ever resolved."""
+
+    colour, sort, title = (judge_key("D", "sheet 'A'", a) for a in ("colour", "sort", "title"))
+    previous = {colour: (2, "grey"), sort: (3, "reversed"), title: (4, "no title")}
+
+    judged = parse_judgement(_answer(previous=[
+        {"ref": "E1", "still": True, "note": "still grey"},
+        {"key": f"{sort} (severity 3): reversed", "still": False},
+        {"key": "sheet 'A' title (severity 4)", "still": True},
+    ]), "D", DASH, previous)
+
+    assert judged.found == {colour: (2, "still grey"), title: (4, "no title")} and judged.unanswered == []
+    assert judged.dropped == []
 
 
 def test_an_answer_without_json_or_a_score_is_no_judgement():

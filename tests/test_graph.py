@@ -572,12 +572,14 @@ def test_the_judge_reviews_each_captured_page_and_rates_what_it_finds(book1_shee
     assert line.message == f"Judge: 6/10 against Tableau (captured while '{PAGE}' still loading); 2 finding(s) (S1: 1, S4: 1)."
 
     texts = "\n".join(b["text"] for b in chat.prompts[-1] if b["type"] == "text")
-    assert COLOUR in texts and "fields[Order Date:month]: bound: ['Order Date']" in texts  # to verify; already known
+    assert "- E1: page colour (severity 2): no colour split" in texts  # to verify, by its reference
+    assert "fields[Order Date:month]: bound: ['Order Date']" in texts  # already known
     assert "still loading" in texts and "the agent's own account" not in texts  # independent of the agent
     record = json.loads((Path(state.out_dir) / ".refine" / "judge" / "round-0" / f"{page_id}.json").read_text(encoding="utf-8"))
     assert record["intent"] and record["elements"][0]["element"] == "page"
     assert any("already measured by the check 'fields[Order Date:month]'" in d for d in record["dropped"])
     assert any("aspect or severity not usable" in d for d in record["dropped"])
+    assert record["earlier_findings_given"] == {"E1": COLOUR} and record["answer"]["score"] == 6  # as it answered
 
 
 def test_what_the_judge_doesnt_answer_isnt_measured(book1_sheets_twb, tmp_path, fake_chat):
