@@ -25,6 +25,7 @@ from t2pbi.ir.powerbi_ir import PBIModel, PBIReportPage
 from t2pbi.ir.tableau_ir import TableauCalculatedField, TableauWorkbook
 from t2pbi.llm.breaker import LLMBreaker
 from t2pbi.mapping.report import MigrationIssue
+from t2pbi.refine.pictures import PageShot
 from t2pbi.refine.problems import Problem, RoundOutcome
 
 
@@ -82,11 +83,12 @@ class MigrationState(BaseModel):
     # page name (pages without any aren't judged).
     refine_baseline: str | None = None
     references: dict[str, list[str]] = Field(default_factory=dict)
-    # assess: what the latest assessment found (refine.problems), which sources it could measure
-    # (derived, validator, model, desktop; with Desktop open also engine, data, judge), and the
-    # judge's latest score per page (kept for pages a round didn't change). ``unmeasured``: key
-    # prefixes ("<page>::judge:") of pages due to be judged again that couldn't be (no picture of
-    # them done), whose problems reconcile carries over as they were.
+    # assess, then judge_pages: what the latest assessment found (refine.problems; judge_pages adds
+    # the judge's findings), and which sources it could measure (derived, validator, model, desktop;
+    # with Desktop open also engine, data, judge). ``unmeasured``: keys, or key prefixes
+    # ("<page>::judge:"), of judge problems that weren't measured again (a page due to be judged
+    # that couldn't be, an earlier finding the judge didn't answer), which reconcile carries over
+    # as they were.
     findings: list[Problem] = Field(default_factory=list)
     measured: list[str] = Field(default_factory=list)
     unmeasured: list[str] = Field(default_factory=list)
@@ -94,7 +96,14 @@ class MigrationState(BaseModel):
     # query took in Desktop's model engine (or that it was still loading); kept for pages a round
     # didn't capture again. Context for the agent.
     load_times: dict[str, str] = Field(default_factory=dict)
+    # assess -> judge_pages: the pages captured for the judge in this assessment, page -> its
+    # capture (empty when none was).
+    shots: dict[str, PageShot] = Field(default_factory=dict)
+    # judge_pages: the judge's latest score per page, and its reading of what each page is for
+    # (the Tableau page's analytical intent); kept for pages a round didn't change. The intent
+    # goes to the agent's evidence and to the judge's next look at the page.
     judge_scores: dict[str, int] = Field(default_factory=dict)
+    intents: dict[str, str] = Field(default_factory=dict)
     # reconcile: the issue list with each problem's history (open, resolved, parked), and every
     # round so far (round 0 is the first assessment).
     problems: list[Problem] = Field(default_factory=list)

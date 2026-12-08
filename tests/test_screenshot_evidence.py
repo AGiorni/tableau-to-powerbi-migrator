@@ -81,9 +81,8 @@ def test_a_page_that_never_stops_is_unsettled_not_judged(tmp_path, monkeypatch):
     assert (shot.settled, shot.shots) == (False, capture.MAX_SHOTS)
     assert shot.change > capture.SETTLED_CHANGE and "never stopped changing" in shot.reason
 
-    monkeypatch.setattr(pictures, "judge_sheet", lambda *a, **k: pytest.fail("an unsettled picture was judged"))
-    judged = pictures.judge_page(object(), shot, SheetExpectation(name="Map"), [])
-    assert judged.score is None and "never stopped changing" in judged.error
+    why = pictures.judgeable(shot)  # not judged: it would score at random
+    assert why is not None and "never stopped changing" in why
 
 
 # --- Waiting for a page's own visuals (DEVLOG 2026-12-08) ------------------------------------------
@@ -295,15 +294,22 @@ def _project(folder: Path) -> Path:
 
 
 def test_the_judge_is_told_which_visuals_were_still_loading(tmp_path, fake_chat):
+    from t2pbi.refine.judge import Element, Inventory, JudgeInputs, build_messages
+
     png = _png(tmp_path / "page.png")
     shot = capture.Capture(png, settled=True, shots=2, change=0.0,
                            load_times=(capture.VisualLoad("Sixty", "card", 180.0, False),))
+    page = Inventory("worksheet", [Element("page", "the worksheet 'Sixty'", None)], [])
+
+    told = build_messages(JudgeInputs(page="Sixty", page_id="p", tableau_images=[png], tableau={}, inventory=page,
+                                      powerbi_image=png, powerbi={}, loading=shot.loading))
+
+    texts = [block["text"] for block in told[1].content if block["type"] == "text"]
+    assert shot.loading == ["Sixty"] and any("still loading" in t and "'Sixty'" in t for t in texts)
+    # The corpus scorer's judge (fidelity.visual) is told too, and only when something was loading.
     chat = fake_chat('{"criteria": {}, "score": 8, "summary": "fine"}')
-
-    judged = pictures.judge_page(chat, shot, SheetExpectation(name="Sixty"), [png])
-
-    texts = [block["text"] for block in chat.prompts[-1] if block["type"] == "text"]
-    assert judged.loading == ["Sixty"] and any("still loading" in t and "'Sixty'" in t for t in texts)
+    judge_sheet(chat, SheetExpectation(name="Sixty"), [png], png, loading=shot.loading)
+    assert any("still loading" in b["text"] for b in chat.prompts[-1] if b["type"] == "text")
     judge_sheet(chat, SheetExpectation(name="Sixty"), [png], png)
     assert not any("still loading" in b["text"] for b in chat.prompts[-1] if b["type"] == "text")
 
@@ -317,12 +323,11 @@ def test_a_page_whose_every_visual_was_still_loading_isnt_judged(tmp_path, monke
     only = Page(name="p", display_name="Long", page_type=None, visibility=None, visuals=[_card("Slow E", "Long")])
     with _capturer(tmp_path, clock, FakeWatch(clock, [(_ask("Slow E"), 1.0, 1000.0)]), page_wait=60) as capturer:
         shot = capturer.capture(only, tmp_path / "page.png")
-    monkeypatch.setattr(pictures, "judge_sheet", lambda *a, **k: pytest.fail("a page of spinners was judged"))
 
-    judged = pictures.judge_page(object(), shot, SheetExpectation(name="Long"), [tmp_path / "page.png"])
+    why = pictures.judgeable(shot)
 
     assert (shot.data_visuals, shot.loading) == (1, ["Long"])
-    assert judged.score is None and "every visual on it was still loading" in judged.error
+    assert why is not None and "every visual on it was still loading" in why
 
 
 # --- Data facts ----------------------------------------------------------------------------------

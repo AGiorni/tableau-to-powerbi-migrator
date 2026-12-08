@@ -23,7 +23,7 @@
                                            [done]   -> close_desktop -> END
                             [skip]    -> END
            [skip]     -> END
-    assess -> reconcile
+    assess -> judge_pages -> reconcile
                 [round]    -> plan_round -> fix_round -> sync_desktop
                                                            [measure] -> assess
                                                            [lost]    -> finalize_refine
@@ -35,9 +35,10 @@ validators pass can still be one Desktop won't load. The ``skip`` routes are for
 offline scoring only; the CLI always validates and always opens Desktop.
 
 Refinement (``--refine``) works in rounds. ``assess`` measures everything (the files, Desktop's
-engine and data, the visual judge) and ``reconcile`` turns it into one issue list, ranked by
-severity, going through the whole list each time to see what was resolved, what is still open and
-what is new (refine.problems). ``plan_round`` takes the most severe problems, ``fix_round`` gives
+engine and data) and captures the pages to judge, ``judge_pages`` has the visual judge review each
+of them element by element against the Tableau original (refine.judge), and ``reconcile`` turns it
+all into one issue list, ranked by severity, going through the whole list each time to see what
+was resolved, what is still open and what is new (refine.problems). ``plan_round`` takes the most severe problems, ``fix_round`` gives
 them to the agent in one conversation (it plans which share a cause), and ``sync_desktop`` reopens
 Desktop for the next assessment. Every round is kept, as one git commit; a regression is a new
 problem on the list. Rounds run while there is work the agent can do, up to ``max_rounds`` (a
@@ -112,6 +113,7 @@ def build_graph() -> MigrationGraph:
     graph.add_node("close_desktop", nodes.close_desktop)
     graph.add_node("prepare_workspace", nodes.prepare_workspace)
     graph.add_node("assess", nodes.assess)
+    graph.add_node("judge_pages", nodes.judge_pages)
     graph.add_node("reconcile", nodes.reconcile)
     graph.add_node("plan_round", nodes.plan_round)
     graph.add_node("fix_round", nodes.fix_round)
@@ -167,7 +169,8 @@ def build_graph() -> MigrationGraph:
     )
     graph.add_edge("close_desktop", END)
     graph.add_edge("prepare_workspace", "assess")
-    graph.add_edge("assess", "reconcile")
+    graph.add_edge("assess", "judge_pages")
+    graph.add_edge("judge_pages", "reconcile")
     graph.add_conditional_edges(
         "reconcile",
         nodes.route_rounds,
@@ -182,10 +185,10 @@ def build_graph() -> MigrationGraph:
 
 
 def recursion_limit(context: MigrationContext) -> int:
-    """Graph steps one run may take: the straight path, two per expression pass, and five per
-    round (plan, fix, reopen, assess, reconcile)."""
+    """Graph steps one run may take: the straight path, two per expression pass, and six per
+    round (plan, fix, reopen, assess, judge, reconcile)."""
 
-    return 32 + 2 * context.max_translation_attempts + 5 * context.max_rounds
+    return 33 + 2 * context.max_translation_attempts + 6 * context.max_rounds
 
 
 def run_config(context: MigrationContext) -> dict:

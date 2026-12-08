@@ -140,7 +140,19 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
          again.
      - [ ] **A dashboard's judge findings are coarse.** "chart_type" on a dashboard covers every
        visual on it, so fixing one of three counts as nothing. Judging per visual on dashboards
-       would measure partial progress.
+       would measure partial progress. *Addressed 2026-12-09 (DEVLOG "The visual judge reviews
+       each element"): findings are keyed per element (a dashboard's sheets, filter cards, text
+       objects). To close once a real run shows partial progress measured on a dashboard.*
+     - [ ] **The judge's follow-ups** *(2026-12-09, deferred from the per-element judge; DEVLOG)*:
+       - Crops of each visual, cut from the capture by its PBIR position, so small text and
+         overlaps are seen at full resolution. Measured on Book1: the capture is Desktop's canvas
+         (1517×922 with its Filters pane, about 200 px, on the right); a FitToPage 1920×1080 page
+         is drawn at (0, 91)–(1316, 831), one scale of 0.685; an ActualSize page is centred at 1.0.
+       - Whether the Bridge's `--scale 2` renders sharper text, or only scales the bitmap.
+       - One judge: `scripts/fidelity.py` still scores the corpus with `fidelity.visual.judge_sheet`,
+         the old rubric judge.
+       - Measure what a judgement costs and takes on the corpus's large dashboards (9–29 visuals),
+         against the model's 120 s time limit per attempt.
      Left from the review:
      - [ ] A checkpointer, so a long run can resume (state is serializable; Desktop's pid isn't
        resumable, so a resumed run reopens it).
@@ -205,7 +217,8 @@ doesn't diff every file.
 - [ ] **A map whose tiles never load.** *(seen 2026-11-30 and 2026-12-08)* The Azure Maps tiles
   come over the network; when they don't arrive, the page settles on a grey map with its bubbles,
   and the judge may call the basemap missing. Tell the judge that a map's background comes from an
-  online service and isn't part of the migration, or detect a tile-less map.
+  online service and isn't part of the migration, or detect a tile-less map. *Since 2026-12-09 the
+  judge's prompt says so (refine.judge); to close once a run shows it no longer reports it.*
 - [ ] **Time visuals on pages without a screenshot.** *(2026-12-08)* Load times come from the
   judge's captures, so only pages with a Tableau screenshot are timed. Drawing every page once,
   with the same engine watch, would time them all, at about 5 s per page plus the slow ones.
@@ -241,7 +254,9 @@ doesn't diff every file.
   daily). Options: tell it to judge granularity by the number of points, or leave granularity to
   the structural layer, which checks it exactly. Yet in the refinement runs (one page screenshot at a time, same
   deployment) it flagged the finer date level correctly; the cause is unknown — compare the two
-  paths before changing the rubric.
+  paths before changing the rubric. *Since 2026-12-09 the refinement judge is given the sheet's
+  shelves with their date levels and the visual's fields, and a date-level finding the exact
+  `fields[...]` check already measures is dropped (DEVLOG). The corpus scorer's judge is unchanged.*
 - [ ] **A setup wizard for a new migration (front end, later).** *(raised 2026-11-27)* When the
   user starts a migration: upload the workbook, see the list of its sheets and dashboards (read
   from the Tableau IR), and upload screenshots per sheet — several allowed — with the missing

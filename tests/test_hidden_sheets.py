@@ -19,7 +19,7 @@ from t2pbi.mapping.model_mapper import map_model
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_mapper import map_visuals
 from t2pbi.parse import parse_workbook
-from t2pbi.refine.agent import tableau_facts
+from t2pbi.refine.facts import tableau_facts
 from t2pbi.refine.problems import findings
 from t2pbi.refine.review import failures
 

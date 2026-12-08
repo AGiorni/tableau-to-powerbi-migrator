@@ -30,6 +30,10 @@ class Visual:
     tooltip_page: str | None = None
     # The Tableau sheet it was made from (t2pbi's "t2pbi.sheet" annotation), when recorded.
     sheet: str | None = None
+    # Where it sits on its page, in the page's own units: (x, y, width, height).
+    position: tuple[float, float, float, float] | None = None
+    # A textbox's text, its paragraphs joined by newlines.
+    text: str | None = None
 
 
 @dataclass
@@ -39,6 +43,10 @@ class Page:
     page_type: str | None
     visibility: str | None
     visuals: list[Visual] = field(default_factory=list)
+    # The page's size and how Desktop fits it in its canvas ("FitToPage", "ActualSize", ...).
+    width: float | None = None
+    height: float | None = None
+    display_option: str | None = None
 
 
 @dataclass
@@ -107,6 +115,9 @@ def _read_pages(pages_dir: Path) -> list[Page]:
                 page_type=raw.get("type"),
                 visibility=raw.get("visibility"),
                 visuals=visuals,
+                width=raw.get("width"),
+                height=raw.get("height"),
+                display_option=raw.get("displayOption"),
             )
         )
     pages.sort(key=lambda p: order.index(p.name) if p.name in order else len(order))
@@ -134,7 +145,33 @@ def _read_visual(path: Path) -> Visual:
         sort=sort,
         tooltip_page=_tooltip_page(body),
         sheet=sheet_annotation(raw),
+        position=_position(raw),
+        text=_textbox_text(body),
     )
+
+
+def _position(raw: dict) -> tuple[float, float, float, float] | None:
+    position = raw.get("position")
+    if not isinstance(position, dict):
+        return None
+    try:
+        return tuple(float(position.get(k, 0)) for k in ("x", "y", "width", "height"))  # type: ignore[return-value]
+    except (TypeError, ValueError):
+        return None
+
+
+def _textbox_text(body: dict) -> str | None:
+    """A textbox's text (``objects.general.paragraphs``), its paragraphs on lines of their own."""
+
+    try:
+        paragraphs = body["objects"]["general"][0]["properties"]["paragraphs"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    if not isinstance(paragraphs, list):
+        return None
+    lines = ["".join(str(run.get("value", "")) for run in p.get("textRuns", []) if isinstance(run, dict))
+             for p in paragraphs if isinstance(p, dict)]
+    return "\n".join(lines).strip() or None
 
 
 def sheet_annotation(raw: dict) -> str | None:

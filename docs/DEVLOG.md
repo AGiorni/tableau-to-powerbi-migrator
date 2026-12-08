@@ -9,6 +9,82 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-09 — The visual judge reviews each element, with the page's context
+
+**The question** (the owner's): the judge was one call per page that saw only pixels, the user's
+Tableau screenshots and Desktop's capture, and filled a fixed rubric of six criteria. On a
+workbook whose structural checks pass it is where the agent's work comes from (on Book1, every
+problem). Could a judge that also has the Tableau IR and the PBIR understand what a page is for,
+go through every element of it, and find the real gaps?
+
+**What was wrong with the old one, from the record:**
+- It guessed what it could have read: it called Book1's daily area charts "monthly" from Power
+  BI's axis labels (2026-11-26).
+- Its findings were per page and criterion: a dashboard's `chart_type` covered every visual on
+  it, so fixing one of three counted as nothing (BACKLOG 4.7).
+- A regression hid under an existing key with new wording: the broken map kept `judge:fields`.
+- The agent had the context (Tableau facts, the page's files, both pictures) and measured
+  nothing; the judge measured, with none of it.
+
+**The owner's decisions:**
+- **No labelled evaluation set.** Verified by real runs and automatic checks.
+- **The judge rates each finding's severity** on the code's scale, S1 to S4. S0 stays code's: the
+  project doesn't open or validate.
+- **Its findings weigh like every other problem**: no change to the score, `best_round` or the
+  weights.
+- **Independent of the agent.** It runs in the assessment after the agent's round, never inside
+  its conversation, and sees the project the agent left, never what the agent said.
+- **A finding still there gets the more severe of its two ratings**, so a problem the agent made
+  worse shows in the score (I had proposed keeping the old rating, for a steadier score).
+
+**The design: what makes free-form findings usable by `reconcile`,** which matches problems only
+by key:
+- **Code names the elements.** The judge reports against a closed list built from the Tableau
+  workbook, which never changes: a dashboard's sheets, filter cards and text objects
+  (`sheet '<name>'`, `filter '<field>'`, `text '<first words>'`), each shown with the Power BI
+  visual matched to it as the checks match them (the `t2pbi.sheet` annotation, else the title; a
+  slicer by its field; a text box by its text). A worksheet's page is one element, `page`, so a
+  difference can't move between two names for the same thing. Anything else is `page`.
+- **A closed list of aspects** (missing, chart_type, fields, date_level, values, colour, sort,
+  filters, axis, labels, title, layout, readability, extra), the first that applies.
+- **Code builds the key**: `"<page>::judge: <element> <aspect>"`. It keeps the
+  `"<page>::judge:"` prefix that an unmeasured page is carried over by.
+- **The judge gets its earlier findings back by key**, to confirm or clear one by one, instead of
+  finding everything afresh. One it doesn't answer is carried over (its exact key in
+  `unmeasured`), not resolved.
+- **A finding an exact check already measures is dropped**: a failing `visual-type`, `fields[…]`,
+  `sort`, `title`, `slicer[…]`, `contains[…]` or data fact on the same element. It is given those
+  checks too, as "already on the list".
+- **It states the page's intent** (what question the Tableau page answers), reviews every element
+  against it, and rates by purpose: a difference that defeats what an element is for is at least
+  S2. The intent goes to the agent's evidence and back to the judge next time.
+
+**What was built:**
+- `refine/judge.py`: the inventory, the prompt (a fixed system prompt of about 1,100 tokens, then
+  the Tableau side, then the Power BI page, then what is known, so a provider can reuse a cached
+  start), the answer read item by item (an unusable item is dropped and listed, only an answer
+  with no JSON or no score leaves the page unjudged), `drop_covered`, and two pages judged at a
+  time (`ContextThreadPoolExecutor`, so the live log and the LLM breaker see each call).
+- `refine/facts.py`: `tableau_facts` moved out of `agent.py` and extended (filters, every
+  encoding with its palette, measure colours, the mark label, dual axes; for a dashboard every
+  sheet shown, its text and its layout in %). The agent gets them too.
+- **A graph node of its own, `judge_pages`**, after `assess`, which now only captures (`shots`).
+  Its model calls and tokens show on its own line in the live log.
+- `ReportFiles.overview` gives each visual's position and the page's size; the project reader
+  reads them, and a text box's text.
+- The whole judgement of each page goes to `<out>/.refine/judge/round-<k>/<page id>.json`.
+- `problems.findings` no longer takes the judge; `judge_problems` builds its problems at the
+  severity it gave. Copied problems of pages not judged again keep their severity.
+
+**Left out of this version** (BACKLOG 4.7, "The judge's follow-ups"): crops of each visual, the
+Bridge's `--scale 2`, and moving the corpus scorer (`scripts/fidelity.py`) off the old judge.
+
+**Verified offline.** 614 tests, ruff. The first pass is unchanged (`snapshot_outputs.py`
+compare: IDENTICAL). Book1's dashboard inventory: its four sheets and two of its three filter
+cards matched to their visuals; the third, on the measure profit ratio, has no slicer, as the
+first pass makes none for a card on a measure. Its prompt: about 3,000 tokens of text before the
+images.
+
 ## 2026-12-08 — Refinement runs on a fixed budget of rounds
 
 **The owner's decision.** Refinement no longer stops after a round that doesn't improve the

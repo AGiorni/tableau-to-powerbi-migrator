@@ -28,9 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from t2pbi.desktop.refusal import DesktopRefusal
-from t2pbi.fidelity.derived import field_spec
 from t2pbi.fidelity.visual import image_block
-from t2pbi.ir.tableau_ir import TableauWorkbook, strip_brackets
 from t2pbi.llm import message_text, provider_error_message
 from t2pbi.observe.usage import Usage, counting_usage
 from t2pbi.refine.model_files import ModelFileError, ModelFiles
@@ -168,49 +166,6 @@ def round_report(text: str, targets: list[str]) -> dict[str, tuple[str, str]]:
         if match and 1 <= int(match.group(2)) <= len(targets):
             found[targets[int(match.group(2)) - 1]] = (match.group(1).upper(), match.group(3).strip())
     return found
-
-
-def tableau_facts(workbook: TableauWorkbook, sheet: str) -> dict[str, Any]:
-    """What the Tableau sheet shows, as field specs ("Sales:sum", "Order Date:month")."""
-
-    calcs = {strip_brackets(c.name): c for ds in workbook.datasources for c in ds.calculated_fields}
-    names = workbook.display_names()
-    spec = lambda ref: str(field_spec(ref, calcs, names))
-    for ws in workbook.worksheets:
-        if ws.name != sheet:
-            continue
-        return {
-            "sheet": ws.name,
-            "mark": ws.mark_class,
-            "columns_shelf": [spec(r) for r in ws.cols],
-            "rows_shelf": [spec(r) for r in ws.rows],
-            "encodings": {e.kind: spec(e.field) for e in ws.encodings},
-            "measure_values": [spec(r) for r in ws.measure_names],
-            "map": ws.is_map,
-            "title": ws.title or ws.name,
-            "title_inserts_filter_values_of": ws.title_fields,
-            "sort": [
-                {"field": spec(s.by or s.dimension), "sorts": spec(s.dimension), "direction": s.direction}
-                for s in ws.sorts
-            ],
-            "shown_in_tooltip_of": [w.name for w in workbook.worksheets if ws.name in w.tooltip_sheets],
-            "embeds_in_its_tooltip": ws.tooltip_sheets,
-        }
-    for dash in workbook.dashboards:
-        if dash.name == sheet:
-            shown = [z.worksheet for z in dash.zones if z.kind == "worksheet"]
-            hidden = [ws.name for ws in workbook.worksheets if ws.hidden and ws.name in shown]
-            facts: dict[str, Any] = {
-                "dashboard": dash.name,
-                "shows_sheets": shown,
-                "filter_cards": [spec(z.field) for z in dash.zones if z.kind == "filter" and z.field],
-            }
-            if hidden:
-                # Hidden in Tableau: they have no page of their own, so this page is the only
-                # place their visuals are fixed.
-                facts["hidden_sheets_shown_here"] = {name: tableau_facts(workbook, name) for name in hidden}
-            return facts
-    return {"sheet": sheet, "note": "not found in the Tableau workbook"}
 
 
 def project_evidence(refusal: DesktopRefusal | None, model: ModelFiles) -> tuple[str, Path | None]:

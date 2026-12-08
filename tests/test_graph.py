@@ -65,6 +65,7 @@ def test_graph_shape():
         "close_desktop",
         "prepare_workspace",
         "assess",
+        "judge_pages",
         "reconcile",
         "plan_round",
         "fix_round",
@@ -98,7 +99,8 @@ def test_graph_shape():
     assert ("prepare_workspace", "assess", None, False) in edges
     # Refinement in rounds: measure, reconcile the issue list, fix the most severe, reopen Desktop,
     # measure again.
-    assert ("assess", "reconcile", None, False) in edges
+    assert ("assess", "judge_pages", None, False) in edges
+    assert ("judge_pages", "reconcile", None, False) in edges
     assert ("reconcile", "plan_round", "round", True) in edges
     assert ("reconcile", "finalize_refine", "done", True) in edges
     # ... and in refinement on its best round so far.
@@ -248,7 +250,7 @@ def test_refine_builds_a_workspace_and_an_issue_list(book1_twb, tmp_path, monkey
 
     visited, state = _run(book1_twb, tmp_path, context)
 
-    assert visited[-5:] == ["open_desktop", "prepare_workspace", "assess", "reconcile", "finalize_refine"]
+    assert visited[-6:] == ["open_desktop", "prepare_workspace", "assess", "judge_pages", "reconcile", "finalize_refine"]
     assert (tmp_path / ".git").is_dir() and state.refine_baseline
     keys = {p.key: p for p in state.problems}
     # From the workbook alone (no oracle). The first pass now binds every field Book1's sheets
@@ -454,8 +456,8 @@ def _judging(book1_sheets_twb, tmp_path, page: str):
     (shots / "view.png").write_bytes(b"")
     context = MigrationContext(chat_model=NoAnswerChat(), reference_images=str(shots.parent), max_page_wait=90)
     prepared = nodes.prepare_workspace(state, SimpleNamespace(context=context))
-    earlier = Problem(key=f"{page}::judge:colour", source=ProblemSource.JUDGE, level="page",
-                      severity=2, detail="no colour split")
+    earlier = Problem(key=f"{page}::judge: page colour", source=ProblemSource.JUDGE, level="page",
+                      severity=2, detail="no colour split", pages=[page])
     state = state.model_copy(update={**{k: v for k, v in prepared.items() if k != "issues"},
                                      "desktop_status": "open", "desktop_pid": 1, "problems": [earlier],
                                      "load_times": {"Other::visual 'x'": "kept"}})
@@ -467,18 +469,16 @@ def test_a_page_the_judge_cant_look_at_again_is_not_measured(book1_sheets_twb, t
     fix as a failed attempt), they're marked unmeasured for reconcile to carry over."""
 
     from t2pbi.desktop.capture import Capture
-    from t2pbi.refine import pictures
 
     state, context = _judging(book1_sheets_twb, tmp_path, "Sales by Category")
     moving = Capture(tmp_path / "x.png", settled=False, shots=5, change=0.1,
                      reason="the page never stopped changing, even in a Desktop opened on it", own_desktop=True)
     capturer = FakeCapturer({"Sales by Category": moving})
     monkeypatch.setattr(nodes, "PageCapturer", capturer)
-    monkeypatch.setattr(pictures, "judge_sheet", lambda *a, **k: pytest.fail("an unsettled picture was judged"))
 
     update = nodes.assess(state, SimpleNamespace(context=context))
 
-    assert update["unmeasured"] == ["Sales by Category::judge:"]
+    assert update["unmeasured"] == ["Sales by Category::judge:"] and update["shots"] == {}  # nothing to judge
     assert not any(p.source is ProblemSource.JUDGE for p in update["findings"])
     assert capturer.pbip == Path(state.pbip_path) and capturer.page_wait == 90
     note = next(i.message for i in update["issues"] if i.object_name == "Sales by Category")
@@ -486,8 +486,8 @@ def test_a_page_the_judge_cant_look_at_again_is_not_measured(book1_sheets_twb, t
 
 
 def test_slow_visuals_are_reported_and_kept_for_the_agent(book1_sheets_twb, tmp_path, fake_desktop, monkeypatch):
-    """A page captured while a visual was still loading is judged, the judge told; its slow visuals'
-    load times go in the report and in the state, for the agent's evidence."""
+    """A page captured while a visual was still loading is handed to the judge, which is told;
+    its slow visuals' load times go in the report and in the state, for the agent's evidence."""
 
     from t2pbi.desktop.capture import Capture, VisualLoad
 
@@ -495,26 +495,113 @@ def test_slow_visuals_are_reported_and_kept_for_the_agent(book1_sheets_twb, tmp_
     shot = Capture(tmp_path / "x.png", settled=True, shots=2, change=0.0, load_times=(
         VisualLoad("Sales by Category", "barChart", 181.0, False), VisualLoad("Totals", "card", 42.0, True)))
     monkeypatch.setattr(nodes, "PageCapturer", FakeCapturer({"Sales by Category": shot}))
-    told: list = []
-    monkeypatch.setattr(nodes.pictures, "judge_page", lambda chat, capture, *a: told.append(capture.loading) or
-                        nodes.pictures.PageJudgement(score=7, loading=capture.loading))
 
     update = nodes.assess(state, SimpleNamespace(context=context))
 
-    assert told == [["Sales by Category"]]
     assert update["load_times"] == {
         "Other::visual 'x'": "kept",  # a page not captured again keeps its entries
         "Sales by Category::visual 'Sales by Category'": "still loading after 181 s, when the page was captured anyway",
         "Sales by Category::visual 'Totals'": "its query took about 42 s in Desktop's model engine",
     }
+    assert update["shots"]["Sales by Category"].loading == ["Sales by Category"]
     lines = {(i.severity, i.message) for i in update["issues"] if i.object_name == "Sales by Category"}
     slow = ("Slow to load in Power BI Desktop: 'Sales by Category' (barChart) still loading after 181 s; "
             "'Totals' (card) about 42 s.")
     assert (IssueSeverity.WARNING, slow) in lines
-    assert (IssueSeverity.INFO, "Judge: 7/10 against Tableau (captured while 'Sales by Category' still loading).") in lines
 
 
-def test_the_agent_is_given_its_pages_slow_visuals_as_context(book1_sheets_twb, tmp_path):
+PAGE = "Sales by Category"
+COLOUR = f"{PAGE}::judge: page colour"
+
+
+def _to_judge(book1_sheets_twb, tmp_path, **more):
+    """A state after ``assess``: Desktop open, ``PAGE`` captured with a visual still loading, a
+    derived check failing on it, and earlier judge problems on it and on a page not captured again."""
+
+    from t2pbi.fidelity import read_project
+    from t2pbi.refine.pictures import PageShot
+
+    state, _ = _judging(book1_sheets_twb, tmp_path, PAGE)
+    page_id = read_project(Path(state.pbip_path).parent).page(PAGE).name
+    png = tmp_path / "shot.png"
+    png.write_bytes(b"")
+    derived = Problem(key=f"{PAGE}::fields[Order Date:month]", source=ProblemSource.DERIVED, level="page",
+                      severity=1, detail="bound: ['Order Date']", pages=[PAGE])
+    elsewhere = Problem(key="Other::judge: page title", source=ProblemSource.JUDGE, level="page", severity=3,
+                        detail="no title", pages=["Other"])
+    state = state.model_copy(update={
+        "measured": ["derived", "validator", "model", "desktop", "engine", "data", "judge"],
+        "findings": [derived], "problems": [*state.problems, elsewhere],
+        "shots": {PAGE: PageShot(page_id=page_id, path=str(png), loading=[PAGE])}, **more,
+    })
+    return state, page_id
+
+
+def _answer(**more) -> str:
+    return json.dumps({
+        "intent": "Compare monthly sales by category, split by whether orders were profitable.",
+        "elements": [{"element": "page", "purpose": "the trend per category", "doing_its_job": False, "note": "one colour"}],
+        "previous": [{"key": COLOUR, "still": True, "severity": 1, "note": "still one colour, the split is gone"}],
+        "findings": [
+            {"element": "page", "aspect": "axis", "severity": 4, "note": "no axis title"},
+            {"element": "page", "aspect": "fields", "severity": 2, "note": "by day, not by month"},  # measured exactly
+            {"element": "page", "aspect": "sparkle", "severity": 2, "note": "not an aspect"},
+        ],
+        "score": 6, "summary": "Close, but the colour split is missing.", **more,
+    })
+
+
+def test_the_judge_reviews_each_captured_page_and_rates_what_it_finds(book1_sheets_twb, tmp_path, fake_chat):
+    """judge_pages: the captured page is judged with its context; an earlier finding still there
+    keeps its key, at the more severe of its two ratings (the owner's decision); a finding an exact
+    check measures is dropped; a page not captured again keeps its judge problems as they were."""
+
+    state, page_id = _to_judge(book1_sheets_twb, tmp_path, agent_summary="the agent's own account")
+    chat = fake_chat(_answer())
+
+    update = nodes.judge_pages(state, SimpleNamespace(context=MigrationContext(chat_model=chat)))
+
+    found = {p.key: p for p in update["findings"]}
+    assert set(found) == {f"{PAGE}::fields[Order Date:month]", "Other::judge: page title", COLOUR, f"{PAGE}::judge: page axis"}
+    assert (found[COLOUR].severity, found[COLOUR].detail) == (1, "still one colour, the split is gone")  # made worse: shows
+    assert (found[f"{PAGE}::judge: page axis"].severity, found[f"{PAGE}::judge: page axis"].soft) == (4, True)
+    assert found["Other::judge: page title"].severity == 3  # copied, not re-rated
+    assert update["judge_scores"][PAGE] == 6 and update["intents"][PAGE].startswith("Compare monthly sales")
+    assert update["unmeasured"] == []
+    line = next(i for i in update["issues"] if i.object_name == PAGE)
+    assert line.message == f"Judge: 6/10 against Tableau (captured while '{PAGE}' still loading); 2 finding(s) (S1: 1, S4: 1)."
+
+    texts = "\n".join(b["text"] for b in chat.prompts[-1] if b["type"] == "text")
+    assert COLOUR in texts and "fields[Order Date:month]: bound: ['Order Date']" in texts  # to verify; already known
+    assert "still loading" in texts and "the agent's own account" not in texts  # independent of the agent
+    record = json.loads((Path(state.out_dir) / ".refine" / "judge" / "round-0" / f"{page_id}.json").read_text(encoding="utf-8"))
+    assert record["intent"] and record["elements"][0]["element"] == "page"
+    assert any("already measured by the check 'fields[Order Date:month]'" in d for d in record["dropped"])
+    assert any("aspect or severity not usable" in d for d in record["dropped"])
+
+
+def test_what_the_judge_doesnt_answer_isnt_measured(book1_sheets_twb, tmp_path, fake_chat):
+    """An earlier finding it didn't answer is carried over by its key; a page whose judgement
+    can't be read isn't measured at all. Neither is found again nor resolved."""
+
+    state, _ = _to_judge(book1_sheets_twb, tmp_path)
+
+    silent = nodes.judge_pages(state, SimpleNamespace(context=MigrationContext(chat_model=fake_chat(_answer(previous=[])))))
+    assert silent["unmeasured"] == [COLOUR] and COLOUR not in {p.key for p in silent["findings"]}
+
+    garbled = nodes.judge_pages(state, SimpleNamespace(context=MigrationContext(chat_model=fake_chat("no JSON here"))))
+    assert garbled["unmeasured"] == [f"{PAGE}::judge:"] and PAGE not in garbled.get("judge_scores", {})
+    assert next(i for i in garbled["issues"] if i.object_name == PAGE).message.startswith("Not judged: unreadable judgement")
+
+
+def test_nothing_is_judged_while_desktop_cant_measure(book1_sheets_twb, tmp_path):
+    state, _ = _to_judge(book1_sheets_twb, tmp_path, measured=["derived", "validator", "model", "desktop"])
+    chat = SimpleNamespace(invoke=lambda _messages: pytest.fail("judged while Desktop refuses the project"))
+
+    assert nodes.judge_pages(state, SimpleNamespace(context=MigrationContext(chat_model=chat))) == {"issues": []}
+
+
+def test_the_agent_is_given_its_pages_intent_and_slow_visuals_as_context(book1_sheets_twb, tmp_path):
     from t2pbi.mapping.model_mapper import map_model
     from t2pbi.mapping.report import MigrationReport
     from t2pbi.refine.model_files import ModelFiles
@@ -524,13 +611,15 @@ def test_the_agent_is_given_its_pages_slow_visuals_as_context(book1_sheets_twb, 
     state = state.model_copy(update={"model": map_model(state.workbook, MigrationReport()).model, "load_times": {
         "Sales by Category::visual 'Totals'": "its query took about 42 s in Desktop's model engine",
         "Other::visual 'x'": "elsewhere",
-    }})
-    target = Problem(key="Sales by Category::judge:colour", source=ProblemSource.JUDGE, level="page", severity=2)
+    }, "intents": {"Sales by Category": "Compare monthly sales by category."}})
+    target = Problem(key=COLOUR, source=ProblemSource.JUDGE, level="page", severity=2)
     project = Path(state.pbip_path).parent
 
     sections, _ = nodes._round_evidence(state, [target], ReportFiles(project), ModelFiles(project))
 
     page = dict(sections)["Page 'Sales by Category'"]
+    assert page.startswith("What the page is for (the visual judge's reading of the Tableau original): "
+                           "Compare monthly sales by category.")
     assert "Slow to load in Power BI Desktop (context" in page
     assert "- visual 'Totals': its query took about 42 s in Desktop's model engine" in page and "elsewhere" not in page
 
@@ -637,8 +726,8 @@ def test_a_round_fixes_a_cause_and_everything_it_caused(book1_sheets_twb, tmp_pa
     visited, state = _run(book1_sheets_twb, out, context)
 
     assert visited[visited.index("prepare_workspace"):] == [
-        "prepare_workspace", "assess", "reconcile",
-        "plan_round", "fix_round", "sync_desktop", "assess", "reconcile", "finalize_refine",
+        "prepare_workspace", "assess", "judge_pages", "reconcile",
+        "plan_round", "fix_round", "sync_desktop", "assess", "judge_pages", "reconcile", "finalize_refine",
     ]
     start, first = state.rounds
     assert {RATIO, fact} <= set(start.open)  # found at the start
@@ -844,7 +933,7 @@ def test_an_llm_lost_in_refinement_ends_on_the_best_round(book1_sheets_twb, tmp_
     visited, state = _run(book1_sheets_twb, tmp_path / "out", context)
 
     assert visited[visited.index("fix_round"):] == [
-        "fix_round", "sync_desktop", "assess", "reconcile", "stop_without_llm", "finalize_refine"]
+        "fix_round", "sync_desktop", "assess", "judge_pages", "reconcile", "stop_without_llm", "finalize_refine"]
     assert state.llm_stopped == "1 model call(s) in a row got no answer (the last: ModelTimeoutError: Request timed out.)"
     assert [r.round for r in state.rounds] == [0, 1] and state.best_round is not None
     stop = [i for i in state.issues if i.stage == "llm"]  # once: finalize_refine doesn't repeat it

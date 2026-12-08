@@ -47,16 +47,19 @@ from t2pbi.refine.agent import (
     project_evidence,
     round_report,
     run_agent,
-    tableau_facts,
 )
+from t2pbi.refine.facts import tableau_facts
+from t2pbi.refine.judge import JudgeInputs, drop_covered, inventory, judge_all, write_judgement
 from t2pbi.refine.model_files import ModelFiles
 from t2pbi.refine.problems import (
+    JUDGE_CHECK,
     PROJECT,
     Problem,
     ProblemSource,
     RoundOutcome,
     best_round,
     findings,
+    judge_problems,
     object_name,
     rank,
 )
@@ -593,16 +596,17 @@ def sync_desktop(state: MigrationState) -> dict:
 
 
 def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
-    """Measure the project: every source of evidence, as one list of problems (refine.problems).
+    """Measure the project: every source of evidence but the visual judge, as one list of problems
+    (refine.problems); and capture the pages the judge is to look at (``judge_pages`` judges them).
 
     From the files: the checks derived from the workbook, the validators, and the calculations the
     first pass left untranslated. With Desktop open, also its engine (broken measures, a refresh
-    that failed: measured when it opened the project), the data facts of every page and the visual
-    judge. The judge looks again only at pages the round changed (every page after a model change,
-    or the first time): the others keep their findings, so its noise doesn't move problems nobody
-    touched. A page the judge was due to look at again but couldn't (its picture never came out
-    done, DEVLOG 2026-12-08) isn't measured either. While Desktop refuses the project, what only
-    Desktop measures isn't measured. Reconcile carries the problems that weren't measured over.
+    that failed: measured when it opened the project), the data facts of every page and the
+    captures. The judge looks again only at pages the round changed (every page after a model
+    change, or the first time): the others keep their findings, so its noise doesn't move problems
+    nobody touched. A page due that can't be captured (its picture never came out done, DEVLOG
+    2026-12-08) isn't measured either. While Desktop refuses the project, what only Desktop
+    measures isn't measured. Reconcile carries the problems that weren't measured over.
     """
 
     assert state.workbook is not None and state.pbip_path is not None
@@ -614,9 +618,8 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     if state.desktop_status in ("open", "refused"):
         measured.append("desktop")
     data: dict[str, str] = {}
-    judge: dict[str, str] = {}
+    shots: dict[str, pictures.PageShot] = {}
     unmeasured: list[str] = []
-    scores = dict(state.judge_scores)
     load_times = dict(state.load_times)
     if state.desktop_status == "open" and state.desktop_pid is not None:
         measured.append("engine")
@@ -625,7 +628,7 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
             report.add(IssueSeverity.INFO, "refine", "data", note)
         else:
             measured.append("data")
-        judge, scores, unmeasured, load_times = _judge_pages(state, runtime, project, expected.sheets, data, report)
+        shots, unmeasured, load_times = _capture_pages(state, runtime, project, expected.sheets, report)
         measured.append("judge")
     found = findings(
         project,
@@ -634,18 +637,17 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
         desktop=state.model_facts,
         untranslated=untranslated_failures(state.untranslated, project_dir),
         data=data,
-        judge=judge,
     )
-    return {"findings": found, "measured": measured, "unmeasured": unmeasured, "judge_scores": scores,
+    return {"findings": found, "measured": measured, "unmeasured": unmeasured, "shots": shots,
             "load_times": load_times, "issues": report.issues}
 
 
-def _judge_pages(
+def _capture_pages(
     state: MigrationState, runtime: Runtime[MigrationContext], project: Project, sheets: list,
-    data: dict[str, str], report: MigrationReport,
-) -> tuple[dict[str, str], dict[str, int], list[str], dict[str, str]]:
-    """The judge's findings per page ("<page>::judge:<criterion>" -> note), its scores, the key
-    prefixes of the pages it couldn't judge ("<page>::judge:"), and the slow visuals' load times
+    report: MigrationReport,
+) -> tuple[dict[str, pictures.PageShot], list[str], dict[str, str]]:
+    """The pages the judge is to look at, captured (page -> its capture); the key prefixes of the
+    pages due that can't be judged ("<page>::judge:"); and the slow visuals' load times
     ("<page>::visual '<name>'" -> detail).
 
     A page is judged again where the round changed it (or the model, or it was never judged);
@@ -656,40 +658,32 @@ def _judge_pages(
     they were, neither found again nor resolved."""
 
     assert state.pbip_path is not None and state.desktop_pid is not None
-    chat = runtime.context.chat_model
-    by_sheet = {sheet.name: sheet for sheet in sheets}
+    by_sheet = {sheet.name for sheet in sheets}
     work = pictures.work_dir(state.out_dir)
     workspace = Workspace(state.pbip_path)
     # The definition only: Desktop writes its own settings beside it (.pbi) whenever it opens.
     model_changed = workspace.changed(f"{workspace.model_folder}/definition")
-    carried = {p.key: p.detail for p in state.problems if p.source is ProblemSource.JUDGE and p.status != "resolved"}
-    found: dict[str, str] = {}
+    shots: dict[str, pictures.PageShot] = {}
     unmeasured: list[str] = []
-    scores = dict(state.judge_scores)
     due = []
     for page in project.pages:
-        references = [Path(ref) for ref in state.references.get(page.display_name, [])]
-        sheet = by_sheet.get(page.display_name)
-        if not references or sheet is None:
+        if not state.references.get(page.display_name) or page.display_name not in by_sheet:
             continue
-        again = (page.display_name not in state.judge_scores or model_changed
-                 or workspace.changed(f"{workspace.report_folder}/definition/pages/{page.name}"))
-        if again:
-            due.append((page, sheet, references))
-        else:
-            found |= {k: v for k, v in carried.items() if k.startswith(f"{page.display_name}::")}
-    captured = tuple(f"{page.display_name}::" for page, _, _ in due)
+        if (page.display_name not in state.judge_scores or model_changed
+                or workspace.changed(f"{workspace.report_folder}/definition/pages/{page.name}")):
+            due.append(page)
+    captured = tuple(f"{page.display_name}::" for page in due)
     load_times = {k: v for k, v in state.load_times.items() if not k.startswith(captured)} if captured else dict(state.load_times)
     if not due:
-        return found, scores, unmeasured, load_times
+        return shots, unmeasured, load_times
     with PageCapturer(state.desktop_pid, Path(state.pbip_path), work / "desktops",
                       page_wait=runtime.context.max_page_wait) as capturer:
-        for page, sheet, references in due:
+        for page in due:
             try:
                 capture = capturer.capture(page, pictures.shot_path(work, page.name))
             except bridge.BridgeError as exc:
                 report.add(IssueSeverity.INFO, "refine", page.display_name, f"Not judged: screenshot failed: {exc}.")
-                unmeasured.append(f"{page.display_name}::judge:")
+                unmeasured.append(f"{page.display_name}::{JUDGE_CHECK}")
                 continue
             if capture.load_times:
                 load_times |= {f"{page.display_name}::visual '{load.visual}'": load.describe() for load in capture.load_times}
@@ -700,21 +694,90 @@ def _judge_pages(
                         + (f"about {load.seconds:.0f} s" if load.done else f"still loading after {load.seconds:.0f} s")
                         for load in capture.load_times) + ".",
                 )
-            judged = pictures.judge_page(chat, capture, sheet, references, _facts_on(data, page.display_name))
-            where = " (captured in a Desktop opened on the page: it never held still in the run's)" if judged.own_desktop else ""
-            if judged.loading:
-                where += f" (captured while {', '.join(repr(v) for v in judged.loading)} still loading)"
-            if judged.score is None:
-                report.add(IssueSeverity.INFO, "refine", page.display_name, f"Not judged: {judged.error}{where}.")
-                unmeasured.append(f"{page.display_name}::judge:")
+            shot = pictures.PageShot(page_id=page.name, path=str(capture.path), loading=capture.loading,
+                                     own_desktop=capture.own_desktop)
+            why = pictures.judgeable(capture)
+            if why is not None:
+                report.add(IssueSeverity.INFO, "refine", page.display_name,
+                           f"Not judged: {why}{pictures.captured_where(shot)}.")
+                unmeasured.append(f"{page.display_name}::{JUDGE_CHECK}")
                 continue
-            scores[page.display_name] = judged.score
-            found |= {f"{page.display_name}::judge:{criterion}": note for criterion, note in judged.mismatches}
-            report.add(
-                IssueSeverity.INFO, "refine", page.display_name, f"Judge: {judged.score}/10 against Tableau{where}.",
-                detail="; ".join(f"{c}: {note}" for c, note in judged.mismatches) or None,
-            )
-    return found, scores, unmeasured, load_times
+            shots[page.display_name] = shot
+    return shots, unmeasured, load_times
+
+
+def judge_pages(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
+    """The visual judge (refine.judge): each page ``assess`` captured, against the user's Tableau
+    screenshots and the workbook's facts, element by element, two pages at a time. Its findings
+    join the assessment's, at the severity it gives them.
+
+    Independent of the refinement agent (the owner's decision, 2026-12-08): it is given the
+    project the agent left, never what the agent said. Pages not judged again keep their judge
+    problems as they were (copied, severity and all). A page whose judgement fails isn't
+    measured, and an earlier finding the judge didn't answer is carried over: reconcile neither
+    finds them again nor resolves them. While Desktop can't measure, nothing is judged."""
+
+    assert state.workbook is not None and state.pbip_path is not None
+    if "judge" not in state.measured:
+        return {"issues": []}
+    project_dir = Path(state.pbip_path).parent
+    project = read_project(project_dir)
+    files = ReportFiles(project_dir)
+    earlier = [p for p in state.problems if p.source is ProblemSource.JUDGE and p.status != "resolved"]
+    not_measured = tuple(state.unmeasured)
+    carried = [p for p in earlier if p.scope not in state.shots and not (not_measured and p.key.startswith(not_measured))]
+    inputs = []
+    for name, shot in state.shots.items():
+        try:
+            powerbi = files.overview(name)
+        except ReportFileError as exc:
+            powerbi = {"error": str(exc)}
+        inputs.append(JudgeInputs(
+            page=name,
+            page_id=shot.page_id,
+            tableau_images=[Path(ref) for ref in state.references.get(name, [])],
+            tableau=tableau_facts(state.workbook, name),
+            inventory=inventory(state.workbook, project.page(name), name),
+            powerbi_image=Path(shot.path),
+            powerbi=powerbi,
+            data_facts=[p.detail for p in state.findings if p.source is ProblemSource.DATA and p.scope == name],
+            loading=shot.loading,
+            known={p.key: p.detail for p in state.findings if p.scope == name},
+            previous={p.key: (p.severity, p.detail) for p in earlier if p.scope == name},
+            intent=state.intents.get(name, ""),
+        ))
+    judged = judge_all(runtime.context.chat_model, inputs)
+
+    report = MigrationReport()
+    work = pictures.work_dir(state.out_dir)
+    scores, intents = dict(state.judge_scores), dict(state.intents)
+    unmeasured = list(state.unmeasured)
+    found: dict[str, tuple[int, str]] = {}
+    for page, judgement in zip(inputs, judged):
+        where = pictures.captured_where(state.shots[page.page])
+        if judgement.score is None:
+            report.add(IssueSeverity.INFO, "refine", page.page, f"Not judged: {judgement.error}{where}.")
+            unmeasured.append(f"{page.page}::{JUDGE_CHECK}")
+            continue
+        kept, dropped = drop_covered(judgement.found, page.page, page.inventory, page.known)
+        scores[page.page] = judgement.score
+        if judgement.intent:
+            intents[page.page] = judgement.intent
+        unmeasured += judgement.unanswered
+        found |= kept
+        record = pictures.judgement_path(work, state.round, page.page_id)
+        write_judgement(record, page, judgement, kept, dropped)
+        counts = ", ".join(f"S{n}: {sum(sev == n for sev, _ in kept.values())}" for n in range(1, 5)
+                           if any(sev == n for sev, _ in kept.values()))
+        report.add(
+            IssueSeverity.INFO, "refine", page.page,
+            f"Judge: {judgement.score}/10 against Tableau{where}; {len(kept)} finding(s)"
+            + (f" ({counts})" if counts else "") + ".",
+            detail="; ".join([*(f"S{sev} {key.split('::', 1)[1]}: {note}" for key, (sev, note) in kept.items()),
+                              f"the whole judgement: {record}"]),
+        )
+    return {"findings": [*state.findings, *carried, *judge_problems(project, found)], "unmeasured": unmeasured,
+            "judge_scores": scores, "intents": intents, "issues": report.issues}
 
 
 def reconcile(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
@@ -890,7 +953,10 @@ def _round_evidence(
             now = {"error": str(exc)}
         reported = [f"- {i.severity.value}: {i.message}" for i in state.issues
                     if i.stage in ("visual", "dashboard") and i.object_name == page and i.severity is not IssueSeverity.INFO]
-        text = "Tableau original (facts from the workbook):\n" + json.dumps(tableau_facts(workbook, page), indent=1, ensure_ascii=False)
+        text = ""
+        if state.intents.get(page):
+            text += f"What the page is for (the visual judge's reading of the Tableau original): {state.intents[page]}\n\n"
+        text += "Tableau original (facts from the workbook):\n" + json.dumps(tableau_facts(workbook, page), indent=1, ensure_ascii=False)
         text += "\n\nPower BI page now:\n" + json.dumps(now, indent=1, ensure_ascii=False)
         if reported:
             text += "\n\nWhat the first pass reported about it:\n" + "\n".join(reported)
@@ -1030,10 +1096,6 @@ def _engine_facts(pid: int, project_dir: Path, refresh_error: str | None = None)
     except Exception as exc:  # noqa: BLE001 - unchecked measures degrade to the other checks
         return engine_failures({}, refresh_error), f"Measures not checked: the model engine couldn't be queried ({exc})"
     return engine_failures(broken, refresh_error), None
-
-
-def _facts_on(data: dict[str, str], page: str) -> list[str]:
-    return [detail for key, detail in data.items() if key.startswith(f"{page}::")]
 
 
 def _page_id(project: Project, display_name: str) -> str | None:

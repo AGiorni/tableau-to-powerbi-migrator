@@ -20,9 +20,9 @@ from t2pbi.refine.agent import (
     make_tools,
     round_report,
     run_agent,
-    tableau_facts,
     where_json_breaks,
 )
+from t2pbi.refine.facts import tableau_facts
 from t2pbi.refine.problems import Problem, ProblemSource
 from t2pbi.refine.report_files import ReportFileError, ReportFiles
 

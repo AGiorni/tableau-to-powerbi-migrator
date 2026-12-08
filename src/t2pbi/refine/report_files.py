@@ -68,7 +68,8 @@ class ReportFiles:
         return found
 
     def overview(self, page: str) -> dict:
-        """What a page shows now, compactly: each visual's type, title, fields per role, sort."""
+        """What a page shows now, compactly: its size, and each visual's type, title, fields per
+        role, sort and position (x, y, width, height, in the page's units)."""
 
         page_json, page_raw = self._page(page)
         visuals = []
@@ -77,6 +78,7 @@ class ReportFiles:
             body = raw.get("visual", {}) if isinstance(raw.get("visual"), dict) else {}
             query = body.get("query", {})
             title = title_text(body)
+            position = raw.get("position") if isinstance(raw.get("position"), dict) else {}
             visuals.append({
                 "name": raw.get("name"),
                 "sheet": sheet_annotation(raw),
@@ -88,8 +90,15 @@ class ReportFiles:
                 },
                 "sort": [f"{describe(s['field'])} {s.get('direction', 'Ascending').lower()}"
                          for s in query.get("sortDefinition", {}).get("sort", []) if "field" in s],
+                "position": [_round(position.get(k)) for k in ("x", "y", "width", "height")],
             })
-        return {"page": page, "page_type": page_raw.get("type", "Default"), "visuals": visuals}
+        return {
+            "page": page,
+            "page_type": page_raw.get("type", "Default"),
+            "size": [_round(page_raw.get("width")), _round(page_raw.get("height"))],
+            "display": page_raw.get("displayOption"),
+            "visuals": visuals,
+        }
 
     def model_fields(self) -> dict[str, dict[str, list[str]]]:
         """Table -> its columns and measures: the names a field reference may use."""
@@ -188,6 +197,12 @@ def _object(content: Any) -> dict:
     if not isinstance(content, dict):
         raise ReportFileError("the file must be one JSON object; nothing was saved")
     return content
+
+
+def _round(value: Any) -> int | None:
+    """A position or size, to the unit: fractions of a pixel say nothing about a layout."""
+
+    return round(value) if isinstance(value, (int, float)) else None
 
 
 def _load(path: Path) -> dict:

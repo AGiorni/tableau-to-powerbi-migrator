@@ -39,7 +39,9 @@ class LiveLog(BaseCallbackHandler):
     def __init__(self, stream: TextIO | None = None, max_round_steps: int | None = None) -> None:
         self.stream = stream or sys.stderr
         self.max_round_steps = max_round_steps
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # one line printed at a time
+        # The counts: a step may make its model calls in parallel (the judge: refine.judge).
+        self._count_lock = threading.Lock()
         self._steps: dict[UUID, tuple[str, float]] = {}  # run id of a graph step -> (name, start)
         self._calls: dict[str, int] = {}  # graph step -> model calls made in it
         self._usage: dict[str, Usage] = {}  # graph step -> tokens its model calls used
@@ -76,10 +78,11 @@ class LiveLog(BaseCallbackHandler):
 
     def on_chat_model_start(self, serialized, messages, *, metadata=None, **kwargs) -> None:
         step = _step_of(metadata)
-        self._calls[step] = self._calls.get(step, 0) + 1
+        with self._count_lock:
+            self._calls[step] = calls = self._calls.get(step, 0) + 1
         if step == "fix_round":
             budget = f"/{self.max_round_steps}" if self.max_round_steps else ""
-            self._print(f"    model call {self._calls[step]}{budget}")
+            self._print(f"    model call {calls}{budget}")
 
     def on_llm_end(self, response, **kwargs) -> None:
         usage = Usage()
@@ -95,7 +98,8 @@ class LiveLog(BaseCallbackHandler):
         # This event carries no metadata; graph steps run one at a time, so it's the running one's.
         running = [name for name, _ in self._steps.values()]
         step = running[-1] if running else "?"
-        self._usage[step] = self._usage.get(step, Usage()) + usage
+        with self._count_lock:
+            self._usage[step] = self._usage.get(step, Usage()) + usage
 
     def on_llm_error(self, error, **kwargs) -> None:
         # After the OpenAI client's own retries, which no event shows: a call that got no answer

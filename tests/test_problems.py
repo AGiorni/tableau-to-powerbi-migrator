@@ -11,6 +11,8 @@ from t2pbi.refine.problems import (
     RoundOutcome,
     best_round,
     findings,
+    judge_key,
+    judge_problems,
     rank,
     reconcile,
     score,
@@ -44,12 +46,24 @@ def test_severity_follows_the_scale_from_not_opening_to_looking_different():
     assert severity(S.DERIVED, "visual 'Sales by Category': fields[Sales:sum]") == 1  # a sheet on a dashboard
     assert severity(S.DERIVED, "visual-type") == 2
     assert severity(S.DERIVED, "fields:no-extras") == 2
-    assert severity(S.JUDGE, "judge:chart_type") == 2
     assert severity(S.DERIVED, "sort") == 3
     assert severity(S.DERIVED, "tooltip-link[Map]") == 3
-    assert severity(S.JUDGE, "judge:layout") == 3
     assert severity(S.DERIVED, "title") == 4
-    assert severity(S.JUDGE, "judge:title") == 4
+
+
+def test_the_judge_rates_its_own_findings_from_s1_to_s4():
+    """The owner's decision (2026-12-08): the judge gives each finding its severity on the same
+    scale; S0 stays code's (the project doesn't open or validate)."""
+
+    page, element = judge_key("Trend", "page", "colour"), judge_key("Overview", "sheet 'Sales'", "title")
+    assert (page, element) == ("Trend::judge: page colour", "Overview::judge: sheet 'Sales' title")
+    rated = {p.key: p for p in judge_problems(PROJECT, {page: (0, "no colour split"), element: (9, "no title")})}
+    assert (rated[page].severity, rated[page].level, rated[page].soft) == (1, "page", True)
+    assert (rated[element].severity, rated[element].level) == (4, "visual")  # about one element of the page
+    assert rated[element].pages == ["Overview"] and not rated[element].error
+
+
+COLOUR = "Trend::judge: page colour"
 
 
 def _found() -> list[Problem]:
@@ -62,8 +76,7 @@ def _found() -> list[Problem]:
                  "(model)::validator: engine: data refresh": "the data didn't load"},
         untranslated={"(model)::untranslated: column 'Orders'[Margin]": "still BLANK()"},
         data={"Map::data: visual 'v' value[profit ratio]": "no data"},
-        judge={"Trend::judge:colour": "no colour split"},
-    )
+    ) + judge_problems(PROJECT, {COLOUR: (2, "no colour split")})
 
 
 def test_findings_place_each_problem_with_its_level_breadth_and_class():
@@ -79,7 +92,7 @@ def test_findings_place_each_problem_with_its_level_breadth_and_class():
     assert found["Map::data: visual 'v' value[profit ratio]"].level == "visual"
     assert found["KPIs::visual 'Totals': sort"].level == "visual"
     assert found["Trend::title"].level == "page" and found["Trend::title"].pages == ["Trend"]
-    assert found["Trend::judge:colour"].soft
+    assert found[COLOUR].soft
 
 
 def test_the_round_takes_the_most_severe_first_then_the_widest():
@@ -91,7 +104,7 @@ def test_the_round_takes_the_most_severe_first_then_the_widest():
         "Map::data: visual 'v' value[profit ratio]",                # S1, on 1 page
         "Trend::fields[Order Date:month]",
         "(model)::untranslated: column 'Orders'[Margin]",           # S1, on no page: nothing shows it yet
-        "Trend::judge:colour",                                      # S2
+        COLOUR,                                      # S2
         "KPIs::visual 'Totals': sort",                              # S3
         "Trend::title",                                             # S4
     ]  # the refresh failure isn't the agent's to fix
@@ -102,7 +115,7 @@ ALL = {"derived", "validator", "engine", "model", "data", "desktop", "judge"}
 
 def test_reconciling_goes_through_the_whole_list():
     start, _ = reconcile([], _found(), ALL, round_no=0)
-    targets = ["(model)::validator: engine: measure 'profit ratio'", "Trend::title", "Trend::judge:colour"]
+    targets = ["(model)::validator: engine: measure 'profit ratio'", "Trend::title", COLOUR]
     after = [p for p in _found() if p.key not in {
         "(model)::validator: engine: measure 'profit ratio'",  # fixed
         "Map::data: visual 'v' value[profit ratio]",           # fixed with it: the same cause
@@ -110,18 +123,18 @@ def test_reconciling_goes_through_the_whole_list():
     after += findings(PROJECT, derived={"Map::sort": "no sort"})  # a regression
 
     problems, outcome = reconcile(start, after, ALL, round_no=1, targets=targets,
-                                  skipped={"Trend::judge:colour": "the palette is the theme's"})
+                                  skipped={COLOUR: "the palette is the theme's"})
 
     status = {p.key: (p.status, p.attempts, p.since_round) for p in problems}
     assert status["(model)::validator: engine: measure 'profit ratio'"] == ("resolved", 0, 0)
     assert status["Map::data: visual 'v' value[profit ratio]"] == ("resolved", 0, 0)
     assert status["Trend::title"] == ("open", 1, 0)
-    assert status["Trend::judge:colour"][0] == "parked"
+    assert status[COLOUR][0] == "parked"
     assert status["Map::sort"] == ("open", 0, 1)
     assert sorted(outcome.resolved) == ["(model)::validator: engine: measure 'profit ratio'",
                                         "Map::data: visual 'v' value[profit ratio]"]
     assert outcome.new == ["Map::sort"] and outcome.still_open == ["Trend::title"]
-    assert outcome.parked == ["Trend::judge:colour"]
+    assert outcome.parked == [COLOUR]
     assert outcome.score == score(problems)
 
 
@@ -148,7 +161,7 @@ def test_what_wasnt_measured_this_time_is_carried_over_not_resolved():
     status = {p.key: p.status for p in after}
     assert status["(model)::validator: engine: measure 'profit ratio'"] == "open"
     assert status["Map::data: visual 'v' value[profit ratio]"] == "open"
-    assert status["Trend::judge:colour"] == "open"
+    assert status[COLOUR] == "open"
     assert status["Trend::fields[Order Date:month]"] == "resolved"  # a derived check: measured
     assert outcome.new == ["(project)::opens in Desktop"]
 
@@ -161,14 +174,14 @@ def test_a_page_the_judge_couldnt_look_at_again_keeps_its_problems_as_they_were(
     without_judge = [p for p in _found() if p.source is not ProblemSource.JUDGE]
 
     for n in (1, 2):  # targeted twice, never measured: still open, with no attempts counted
-        problems, outcome = reconcile(problems, without_judge, ALL, round_no=n, targets=["Trend::judge:colour"],
+        problems, outcome = reconcile(problems, without_judge, ALL, round_no=n, targets=[COLOUR],
                                       unmeasured=["Trend::judge:"])
-        colour = next(p for p in problems if p.key == "Trend::judge:colour")
+        colour = next(p for p in problems if p.key == COLOUR)
         assert (colour.status, colour.attempts) == ("open", 0)
-        assert "Trend::judge:colour" not in outcome.resolved + outcome.still_open + outcome.parked
+        assert COLOUR not in outcome.resolved + outcome.still_open + outcome.parked
 
     problems, outcome = reconcile(problems, without_judge, ALL, round_no=3)  # judged now, and gone
-    assert outcome.resolved == ["Trend::judge:colour"]
+    assert outcome.resolved == [COLOUR]
 
 
 def test_a_resolved_problem_that_comes_back_is_open_again():

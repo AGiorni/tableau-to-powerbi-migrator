@@ -7,13 +7,16 @@ resolved, what is still open and what is new (DEVLOG 2026-12-07).
 
 **Identity.** A problem's key is the failing check's key, so the same problem is recognized round
 after round without guessing: ``"<page>::<check>"``, ``"(model)::<check>"``,
-``"(project)::opens in Desktop"``. The judge's findings are keyed by page and rubric criterion
-(``"<page>::judge:colour"``).
+``"(project)::opens in Desktop"``. The judge's findings are keyed by page, element and aspect
+(``"<page>::judge: sheet 'Sales' colour"``, ``"<page>::judge: page layout"``; refine.judge), the
+element an id from the Tableau workbook, which never changes.
 
-**Severity** is decided by code, from the check, on the scale the first-pass loop uses: S0 the
-project doesn't open or validate, S1 something is missing or empty, S2 it means something else,
-S3 it behaves or slices differently, S4 it looks different. Ties go to the problem that reaches
-more pages: a measure shown on four pages before a title on one.
+**Severity** is on the scale the first-pass loop uses: S0 the project doesn't open or validate,
+S1 something is missing or empty, S2 it means something else, S3 it behaves or slices
+differently, S4 it looks different. Code decides it from the check, except for the judge's
+findings: the judge rates them on the same scale, S1 to S4 (the owner's decision, 2026-12-08).
+Ties go to the problem that reaches more pages: a measure shown on four pages before a title on
+one.
 
 Everything here is plain data, so the list lives in the graph state.
 """
@@ -48,8 +51,6 @@ _DERIVED = {
     "sort": 3, "tooltip-page": 3, "hidden": 3, "tooltip-link": 3, "no-own-page": 3,
     "title": 4,
 }
-# Severity of a judge's finding, by the rubric criterion (fidelity.visual.RUBRIC).
-_JUDGE = {"chart_type": 2, "fields": 2, "date_granularity": 2, "colour": 2, "layout": 3, "title": 4}
 
 
 class ProblemSource(str, Enum):
@@ -118,7 +119,7 @@ def severity(source: ProblemSource, check: str) -> int:
     if source in (ProblemSource.ENGINE, ProblemSource.DATA, ProblemSource.MODEL):
         return 1
     if source is ProblemSource.JUDGE:
-        return _JUDGE.get(check.removeprefix(JUDGE_CHECK), 4)
+        return 4  # the judge rates its own findings (judge_problems); unrated, it looks different
     name = _visual_check(check).split("[", 1)[0]
     return _DERIVED.get(name, 3)
 
@@ -131,50 +132,64 @@ def findings(
     desktop: dict[str, str] | None = None,
     untranslated: dict[str, str] | None = None,
     data: dict[str, str] | None = None,
-    judge: dict[str, str] | None = None,
 ) -> list[Problem]:
     """What one assessment found, as problems: each source's failing checks, keyed as the source
     keys them (``"<scope>::<check>" -> detail``). ``desktop`` is what Desktop found: that it
-    refuses the project, or its engine's findings (broken measures, a refresh that failed)."""
+    refuses the project, or its engine's findings (broken measures, a refresh that failed). The
+    judge's findings come after, from another node (:func:`judge_problems`)."""
 
     found: dict[str, Problem] = {}
-    every_page = [p.display_name for p in project.pages]
-
-    def add(source: ProblemSource, key: str, detail: str) -> None:
-        scope, _, check = key.partition("::")
-        if scope == PROJECT and check == OPENS_CHECK:
-            source = ProblemSource.DESKTOP
-        elif check.startswith(ENGINE_CHECK):
-            source = ProblemSource.ENGINE
-        elif check.startswith(VALIDATOR_CHECK):
-            source = ProblemSource.VALIDATOR
-        level = _level(scope, check, source)
-        if scope == MODEL:
-            name = object_name(check)
-            pages = pages_using(project, name) if name else []
-        elif scope in (PROJECT, REPORT):
-            pages = every_page
-        else:
-            pages = [scope]
-        sev = severity(source, check)
-        found[key] = Problem(
-            key=key, source=source, level=level, severity=sev, detail=detail, pages=pages,
-            error=sev == 0 or source is ProblemSource.MODEL
-            or (source is ProblemSource.ENGINE and check != REFRESH_CHECK),
-            soft=source is ProblemSource.JUDGE,
-            # A refresh that fails is about the data source or this machine: nothing the agent's
-            # measures and visuals can change.
-            actionable=check != REFRESH_CHECK,
-        )
-
     for source, failures in (
         (ProblemSource.DERIVED, derived), (ProblemSource.VALIDATOR, validators),
         (ProblemSource.VALIDATOR, desktop), (ProblemSource.MODEL, untranslated),
-        (ProblemSource.DATA, data), (ProblemSource.JUDGE, judge),
+        (ProblemSource.DATA, data),
     ):
         for key, detail in (failures or {}).items():
-            add(source, key, detail)
+            found[key] = _problem(project, source, key, detail)
     return list(found.values())
+
+
+def judge_key(page: str, element: str, aspect: str) -> str:
+    """A judge finding's key: ``"<page>::judge: <element> <aspect>"``. Pages the judge couldn't
+    look at again are carried over by the ``"<page>::judge:"`` prefix."""
+
+    return f"{page}::{JUDGE_CHECK} {element} {aspect}"
+
+
+def judge_problems(project: Project, found: dict[str, tuple[int, str]]) -> list[Problem]:
+    """The judge's findings (key -> (severity, note)) as problems, at the severity the judge gave
+    them, kept to S1–S4 (S0 is code's: the project doesn't open or validate)."""
+
+    return [_problem(project, ProblemSource.JUDGE, key, note, rated=min(4, max(1, sev)))
+            for key, (sev, note) in found.items()]
+
+
+def _problem(project: Project, source: ProblemSource, key: str, detail: str, rated: int | None = None) -> Problem:
+    """One failing check as a problem; ``rated``: its severity, when its source rated it."""
+
+    scope, _, check = key.partition("::")
+    if scope == PROJECT and check == OPENS_CHECK:
+        source = ProblemSource.DESKTOP
+    elif check.startswith(ENGINE_CHECK):
+        source = ProblemSource.ENGINE
+    elif check.startswith(VALIDATOR_CHECK):
+        source = ProblemSource.VALIDATOR
+    if scope == MODEL:
+        name = object_name(check)
+        pages = pages_using(project, name) if name else []
+    elif scope in (PROJECT, REPORT):
+        pages = [p.display_name for p in project.pages]
+    else:
+        pages = [scope]
+    sev = severity(source, check) if rated is None else rated
+    return Problem(
+        key=key, source=source, level=_level(scope, check, source), severity=sev, detail=detail, pages=pages,
+        error=sev == 0 or source is ProblemSource.MODEL or (source is ProblemSource.ENGINE and check != REFRESH_CHECK),
+        soft=source is ProblemSource.JUDGE,
+        # A refresh that fails is about the data source or this machine: nothing the agent's
+        # measures and visuals can change.
+        actionable=check != REFRESH_CHECK,
+    )
 
 
 def rank(problems: Iterable[Problem]) -> list[Problem]:
@@ -298,6 +313,8 @@ def _level(scope: str, check: str, source: ProblemSource) -> str:
         return "model"
     if source is ProblemSource.DATA or check.startswith("visual '"):
         return "visual"
+    if source is ProblemSource.JUDGE and not check.startswith(f"{JUDGE_CHECK} page "):
+        return "visual"  # about one element of the page (judge_key)
     return "page"
 
 

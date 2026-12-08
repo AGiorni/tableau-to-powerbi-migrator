@@ -86,6 +86,27 @@ def test_the_live_log_gives_each_steps_tokens_by_kind():
     assert done.endswith("s, 2 model call(s), 3,000 tokens: in 2,400 (cached 2,048), out 600 (reasoning 500))")
 
 
+def test_the_live_log_counts_calls_a_step_makes_in_parallel():
+    """The judge makes its calls two at a time (refine.judge): none may be lost from the count."""
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    out = io.StringIO()
+    log = LiveLog(stream=out)
+    step = uuid4()
+    log.on_chain_start({}, {}, run_id=step, metadata={"langgraph_node": "judge_pages"}, name="judge_pages")
+
+    def call(_):
+        log.on_chat_model_start({}, [], metadata={"checkpoint_ns": "judge_pages:1"})
+        log.on_llm_end(LLMResult(generations=[[ChatGeneration(message=AIMessage(content="", usage_metadata=USAGE))]]))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(call, range(200)))
+    log.on_chain_end({}, run_id=step)
+
+    assert "200 model call(s), 300,000 tokens" in out.getvalue().splitlines()[-1]
+
+
 def test_the_live_log_shows_a_call_whose_arguments_dont_parse():
     out = io.StringIO()
     message = AIMessage(content="", invalid_tool_calls=[
