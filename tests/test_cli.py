@@ -34,6 +34,41 @@ def test_a_run_without_desktops_tools_is_refused(monkeypatch, capsys, superstore
     assert not any(tmp_path.iterdir())
 
 
+def _tools_present(monkeypatch):
+    monkeypatch.setattr(cli, "missing_validators", list)
+    monkeypatch.setattr(cli, "missing_desktop", list)
+
+
+def test_a_run_whose_llm_doesnt_answer_a_test_call_is_refused(monkeypatch, capsys, superstore_twb, tmp_path,
+                                                              unavailable_chat):
+    _tools_present(monkeypatch)
+    monkeypatch.setattr(cli, "build_chat_model", unavailable_chat)
+    monkeypatch.setattr(cli, "migrate", lambda *_args: pytest.fail("a migration started with an LLM that doesn't answer"))
+
+    assert cli.main(["migrate", str(superstore_twb), "--out", str(tmp_path / "out")]) == 2
+    assert ("t2pbi needs an LLM, and Azure OpenAI didn't answer a test call: ModelTimeoutError: Request timed out. "
+            "Check T2PBI_AZURE_OPENAI_*") in capsys.readouterr().err
+    assert not any(tmp_path.iterdir())
+
+
+def test_a_run_whose_llm_stops_answering_stops_loudly(monkeypatch, capsys, book1_sheets_twb, tmp_path, unavailable_chat):
+    """It answers the test call, then nothing: the run stops in the translator, with no project,
+    exit 2 and the reason on stderr; the report is still written."""
+
+    _tools_present(monkeypatch)
+    monkeypatch.setattr(cli, "build_chat_model", lambda: unavailable_chat(answers=1))
+    report = tmp_path / "report.json"
+
+    assert cli.main(["migrate", str(book1_sheets_twb), "--out", str(tmp_path / "out"), "--report", str(report),
+                     "--quiet"]) == 2
+    out, err = capsys.readouterr()
+    assert ("t2pbi stopped: the LLM (Azure OpenAI) isn't answering: 2 model call(s) in a row got no answer (the "
+            "last: ModelTimeoutError: Request timed out.). No project was written.") in err
+    assert "Wrote project" not in out
+    assert not list(tmp_path.rglob("*.pbip"))
+    assert "isn't answering" in report.read_text(encoding="utf-8")
+
+
 def test_the_eula_is_asked_of_the_user_never_accepted(monkeypatch):
     from t2pbi import desktop
     from t2pbi.desktop import bridge, modeling

@@ -14,7 +14,7 @@ Two deliberately separate things:
 from __future__ import annotations
 
 import operator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
@@ -23,6 +23,7 @@ from t2pbi.desktop.refusal import DesktopRefusal
 from t2pbi.ingest.extracts import ExportedTable
 from t2pbi.ir.powerbi_ir import PBIModel, PBIReportPage
 from t2pbi.ir.tableau_ir import TableauCalculatedField, TableauWorkbook
+from t2pbi.llm.breaker import LLMBreaker
 from t2pbi.mapping.report import MigrationIssue
 from t2pbi.refine.problems import Problem, RoundOutcome
 
@@ -109,6 +110,9 @@ class MigrationState(BaseModel):
     best_round: int | None = None
 
     # Every node may append; the reducer concatenates instead of overwriting.
+    # stop_without_llm (first pass) or finalize_refine (refinement): why the run stopped, when the
+    # LLM stopped answering (MigrationContext.llm_breaker). None: it didn't.
+    llm_stopped: str | None = None
     issues: Annotated[list[MigrationIssue], operator.add] = Field(default_factory=list)
 
 
@@ -158,3 +162,7 @@ class MigrationContext:
     # LangChain callback handlers that watch the run (t2pbi.observe.LiveLog for the live log);
     # migrate() passes them to the graph, which hands them every node's events.
     callbacks: tuple[Any, ...] = ()
+    # Watches every model call of the run; trips after calls in a row that got no answer, and the
+    # routers then take the llm_lost route: an LLM that stops answering stops the run
+    # (t2pbi.llm.breaker). migrate() puts it first among the callbacks. One per run.
+    llm_breaker: LLMBreaker = field(default_factory=LLMBreaker)

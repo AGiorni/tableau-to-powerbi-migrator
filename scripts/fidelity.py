@@ -46,7 +46,7 @@ from t2pbi.fidelity.derived import derive_expectations
 from t2pbi.fidelity.references import match_screenshots
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.ingest import load_workbook
-from t2pbi.llm import NoAnswerChat, build_chat_model
+from t2pbi.llm import NoAnswerChat, build_chat_model, check_available
 from t2pbi.observe import LiveLog
 from t2pbi.observe.phoenix import enable_phoenix
 from t2pbi.parse import parse_workbook
@@ -90,6 +90,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.llm and chat is None:
         print("--llm given but no Azure OpenAI configured (T2PBI_AZURE_OPENAI_*).", file=sys.stderr)
         return 2
+    problem = check_available(chat) if chat is not None and (args.llm or args.render) else None
+    if problem is not None:
+        print(f"Azure OpenAI didn't answer a test call: {problem.rstrip('.')}.", file=sys.stderr)
+        return 2
 
     enable_phoenix()  # traces to a local Phoenix, if T2PBI_PHOENIX=true
     live = () if args.quiet else (LiveLog(max_round_steps=MigrationContext.max_round_steps),)
@@ -117,6 +121,9 @@ def main(argv: list[str] | None = None) -> int:
                 callbacks=live,
             ),
         )
+        if result.stopped is not None:  # the LLM stopped answering: nothing more can be scored
+            print(f"{name}: stopped, the LLM isn't answering: {result.stopped}", file=sys.stderr)
+            return 2
         if args.refine:
             print(f"\n{name}: refinement")
             for issue in result.report.issues:
@@ -233,6 +240,9 @@ def _score_corpus(root: Path, out_root: Path, chat, live, names: list[str], rend
             kinds["crash"] += 1
             print(f"  {folder.name[:28]:28} CRASHED: {crash['error'][:150]}")
             continue
+        if result.stopped is not None:  # the LLM stopped answering: nothing more can be scored
+            print(f"  {folder.name[:28]:28} STOPPED: the LLM isn't answering: {result.stopped}", file=sys.stderr)
+            return 2
         corpus.assert_first_pass_only(result)
         workbook = parse_workbook(load_workbook(book))
         expected = derive_expectations(workbook, book.name)

@@ -355,6 +355,7 @@ html { scroll-behavior: smooth; }
     "local": "local"
   },
   "changes": [
+    {"date": "8 Dec", "text": "An LLM that stops answering stops the run (the owner's decision): after 2 calls in a row with no answer, llm_lost goes to stop_without_llm, which records why and exits 2. The first pass ends with no project written; refinement ends on its best round. The CLI makes one test call before a run starts. An unusable answer still only degrades its step.", "nodes": ["stop_without_llm", "validate_expressions", "map_visuals", "reconcile", "finalize_refine"]},
     {"date": "8 Dec", "text": "Every model call has a time limit: each attempt waits at most 120 s (T2PBI_AZURE_OPENAI_TIMEOUT), with 2 retries, so a call Azure never answers fails like any provider error after about 6 minutes, instead of holding the run (one waited 3 hours). The live log shows a failed call.", "nodes": ["translate_expressions", "map_visuals", "assess", "fix_round"]},
     {"date": "8 Dec", "text": "A page is captured once its own visuals have loaded: assess watches Desktop's model engine and waits while the page's queries run, up to 3 minutes per page (max_page_wait), then captures it anyway and tells the judge which visuals were still loading. A page that never holds still (a map) is captured in a second Desktop opened on it. Visuals taking 5 s or more are timed (load_times), in the report and as the agent's context. A page that couldn't be judged keeps its problems as they were (unmeasured). The project opens on its first page that isn't a tooltip.", "nodes": ["assess", "reconcile", "fix_round", "assemble"]},
     {"date": "7 Dec", "text": "Refinement works in rounds (the owner's design): assess everything into one issue list ranked by severity, let the agent fix the most severe five at once, reopen Desktop, assess everything again and reconcile the whole list. Every round is kept as one commit; a regression is a new problem; the run ends on the best round Desktop opened. Untranslated calculations and broken measures are model problems of their own. pick_item, fix_item and review_item (the per-change gate) are gone.", "nodes": ["assess", "reconcile", "plan_round", "fix_round", "sync_desktop", "finalize_refine"]},
@@ -400,6 +401,7 @@ html { scroll-behavior: smooth; }
     "agent_error": "Why the agent's run ended early, if it did.",
     "round_skipped": "The targets the agent skipped with a reason; they are set aside.",
     "best_round": "The round the project ends on: the best Desktop opened.",
+    "llm_stopped": "Why the run stopped, when the LLM stopped answering (2 calls in a row with no answer): the CLI exits 2. None: it didn't.",
     "issues": "Everything any node found: the migration report. Appended to, never replaced."
   },
   "context": {
@@ -416,11 +418,12 @@ html { scroll-behavior: smooth; }
     "use_desktop": "Open the project in Power BI Desktop after validation. Always on from the CLI (Desktop's tools are required); off only in tests and offline scoring. Refinement needs it.",
     "reference_images": "Folder of the user's Tableau screenshots, one subfolder per sheet (--reference-images).",
     "use_packaged_data": "Load a .twbx's packaged extract instead of its live connections (--use-packaged-data).",
-    "callbacks": "LangChain callback handlers watching the run (the live log); every node's events go to them."
+    "callbacks": "LangChain callback handlers watching the run (the live log); every node's events go to them.",
+    "llm_breaker": "Watches every model call of the run (a callback, first in line). After 2 calls in a row with no answer it trips: every later call fails at once, and the routers take llm_lost. One per run."
   },
   "nodes": [
     {"id": "__start__", "label": "START", "row": 0, "col": 1, "kind": "terminal", "card": "t2pbi migrate · tests → migrate()",
-     "does": "The CLI (or a test) builds a MigrationContext and invokes the graph with the two inputs. There is no other way to run a migration. The chat model is required: the CLI stops when Azure OpenAI isn't configured, and ingest refuses a context without one. So are both validators and Desktop's tools (the Bridge, the Authoring MCP and its accepted EULA): the CLI stops when any is missing.",
+     "does": "The CLI (or a test) builds a MigrationContext and invokes the graph with the two inputs. There is no other way to run a migration. The chat model is required: the CLI stops when Azure OpenAI isn't configured or doesn't answer a test call (exit 2), and ingest refuses a context without one. So are both validators and Desktop's tools (the Bridge, the Authoring MCP and its accepted EULA): the CLI stops when any is missing.",
      "reads": [], "writes": ["input_path", "out_dir"], "context": ["callbacks"], "tools": [],
      "code": ["cli.py", "graph/pipeline.py migrate()"]},
     {"id": "ingest", "row": 1, "col": 1, "card": "read .twb / .twbx → Tableau IR",
@@ -456,6 +459,11 @@ html { scroll-behavior: smooth; }
      "tools": [["llm", "picks a visual for sheets no rule matches"], ["catalog", "the roles and field kinds each visual type takes"]],
      "code": ["mapping/visual_mapper.py", "mapping/visual_decision.py", "mapping/visual_router_llm.py", "mapping/visual_catalog.py"],
      "fails": "When the LLM gives no usable answer, an unmatched sheet is skipped with a warning; a visual missing a required role falls back to a card or a table."},
+    {"id": "stop_without_llm", "row": 8, "col": 2, "card": "the LLM stopped answering", "changed": "8 Dec",
+     "eyebrow": "Exit: the LLM stopped answering",
+     "does": "Reached when the LLM breaker has tripped: 2 model calls in a row got no answer (a timeout, no connection, refused credentials, a missing deployment, or still a rate limit or server error after the client's retries). Records why, as the run's ERROR (stage llm), and the CLI exits 2, as for an LLM that isn't configured: an unusable answer only degrades a step, no answer stops the run (the owner's decision, 8 Dec). In the first pass the run ends here, with no project written; in refinement it ends on its best round so far.",
+     "reads": ["pbip_path"], "writes": ["llm_stopped", "issues"], "context": ["llm_breaker"], "tools": [],
+     "code": ["graph/nodes.py", "llm/breaker.py"]},
     {"id": "assemble", "row": 7, "col": 1, "card": "write TMDL + PBIR files", "changed": "8 Dec",
      "does": "Writes the project: <name>.pbip, the semantic model as TMDL (a file per table) and the report as PBIR (a page.json per page, a visual.json per visual), UTF-8 without BOM. The report opens on its first page people see, not on a hidden tooltip page. From here on the graph works on files.",
      "reads": ["model", "pages", "out_dir"], "writes": ["pbip_path"], "context": [], "tools": [],
@@ -512,14 +520,14 @@ html { scroll-behavior: smooth; }
      "tools": [["bridge", "closes and reopens Desktop"], ["mcp", "loads the data; checks every measure"]],
      "code": ["graph/nodes.py", "desktop/bridge.py", "desktop/refusal.py", "desktop/session.py"],
      "fails": "Desktop can't be used any more (a hang, a crash, a sign-in): the round can't be assessed, and refinement ends on the best round before it."},
-    {"id": "finalize_refine", "row": 16, "col": 1, "card": "end on the best round", "changed": "7 Dec",
-     "does": "Rounds are never reverted along the way, so this ends on the best assessed round: the lowest score among those Desktop opened. A later round that scored worse is undone, its commit kept in the history. Closes Desktop and reports the rounds and the problems still open.",
-     "reads": ["desktop_pid", "pbip_path", "problems", "rounds"], "writes": ["best_round", "desktop_pid", "issues"], "context": [],
+    {"id": "finalize_refine", "row": 16, "col": 1, "card": "end on the best round", "changed": "8 Dec",
+     "does": "Rounds are never reverted along the way, so this ends on the best assessed round: the lowest score among those Desktop opened. A later round that scored worse is undone, its commit kept in the history. Closes Desktop and reports the rounds and the problems still open. If the LLM stopped answering on the way to another end (Desktop lost after the agent lost the LLM), it records that as the run's error too, as stop_without_llm would.",
+     "reads": ["desktop_pid", "pbip_path", "problems", "rounds", "llm_stopped"], "writes": ["best_round", "desktop_pid", "llm_stopped", "issues"], "context": ["llm_breaker"],
      "tools": [["bridge", "closes Desktop"], ["git", "returns to the best round's files"]],
      "code": ["graph/nodes.py", "refine/problems.py", "refine/workspace.py"]},
-    {"id": "__end__", "label": "END", "row": 17, "col": 1, "kind": "terminal", "card": "MigrationResult · exit 1 on errors",
-     "does": "migrate() returns the .pbip path, the model and the report. Errors still in the project at the end (after refinement, the error-class problems still open in the round the project ends on) make the CLI exit 1.",
-     "reads": ["pbip_path", "model", "issues", "refine_baseline", "rounds", "best_round", "problems"], "writes": [], "context": [], "tools": [],
+    {"id": "__end__", "label": "END", "row": 17, "col": 1, "kind": "terminal", "card": "MigrationResult · exit 1 / 2 stopped",
+     "does": "migrate() returns the .pbip path, the model and the report. Errors still in the project at the end (after refinement, the error-class problems still open in the round the project ends on) make the CLI exit 1. A run the LLM stopped (llm_stopped) makes it exit 2, with the reason on stderr; in the first pass there is no .pbip.",
+     "reads": ["pbip_path", "model", "issues", "refine_baseline", "rounds", "best_round", "problems", "llm_stopped"], "writes": [], "context": [], "tools": [],
      "code": ["graph/pipeline.py migrate()", "cli.py"]}
   ],
   "edges": [
@@ -532,7 +540,11 @@ html { scroll-behavior: smooth; }
     {"from": "translate_expressions", "to": "validate_expressions", "shape": ["down"]},
     {"from": "validate_expressions", "to": "translate_expressions", "route": "repair", "when": "a field is still pending (cleared once the attempts are spent)", "ctx": ["max_translation_attempts"], "shape": ["chanR", 620, 35, 35, 4]},
     {"from": "validate_expressions", "to": "map_visuals", "route": "done", "when": "nothing pending", "ctx": [], "shape": ["down"]},
-    {"from": "map_visuals", "to": "assemble", "shape": ["down"]},
+    {"from": "validate_expressions", "to": "stop_without_llm", "route": "llm_lost", "when": "the LLM stopped answering: 2 calls in a row with no answer", "ctx": ["llm_breaker"], "shape": ["hook", 55, 40]},
+    {"from": "map_visuals", "to": "assemble", "route": "done", "when": "always, unless the LLM stopped answering", "ctx": ["llm_breaker"], "shape": ["down"]},
+    {"from": "map_visuals", "to": "stop_without_llm", "route": "llm_lost", "when": "the LLM stopped answering while sheets were routed", "ctx": ["llm_breaker"], "shape": ["hook", 50, -40]},
+    {"from": "stop_without_llm", "to": "__end__", "route": "end", "when": "the first pass: no project written; the CLI exits 2", "ctx": [], "shape": ["stubDown", 30, 28]},
+    {"from": "stop_without_llm", "to": "finalize_refine", "route": "finalize", "when": "refinement: the project is written; end on its best round, exit 2", "ctx": [], "shape": ["chanR", 994, 30, 55, 11]},
     {"from": "assemble", "to": "validate_tmdl", "route": "validate", "when": "always, from the CLI", "ctx": ["run_output_validation"], "shape": ["down"]},
     {"from": "assemble", "to": "__end__", "route": "skip", "when": "tests and offline scoring only; the CLI always validates", "ctx": ["run_output_validation"], "shape": ["stub", 35]},
     {"from": "validate_tmdl", "to": "validate_pbir", "shape": ["down"]},
@@ -545,6 +557,7 @@ html { scroll-behavior: smooth; }
     {"from": "assess", "to": "reconcile", "shape": ["down"]},
     {"from": "reconcile", "to": "plan_round", "route": "round", "when": "problems the agent can work on, rounds left, and the last round improved the score", "ctx": ["max_rounds"], "shape": ["down"]},
     {"from": "reconcile", "to": "finalize_refine", "route": "done", "when": "nothing to work on, out of rounds, no improvement, or Desktop unavailable", "ctx": ["max_rounds"], "shape": ["chanL", 286, 35, 35, 14]},
+    {"from": "reconcile", "to": "stop_without_llm", "route": "llm_lost", "when": "the LLM stopped answering (the judge or the agent); checked first, after the round is committed", "ctx": ["llm_breaker"], "shape": ["chanR", 952, 55, 50, 10]},
     {"from": "plan_round", "to": "fix_round", "shape": ["down"]},
     {"from": "fix_round", "to": "sync_desktop", "shape": ["right", 35]},
     {"from": "sync_desktop", "to": "assess", "route": "measure", "when": "Desktop opened the project, or refused it: assess the round", "ctx": [], "shape": ["chanR", 924, 35, 35, 13]},
@@ -558,7 +571,7 @@ html { scroll-behavior: smooth; }
 (() => {
   const spec = JSON.parse(document.getElementById("graph-spec").textContent);
   const NS = "http://www.w3.org/2000/svg";
-  const W = 240, H = 70, PITCH = 98, TOP = 20, VIEW_W = 960;
+  const W = 240, H = 70, PITCH = 98, TOP = 20, VIEW_W = 1032;
   const COLX = { 1: 340, 2: 660 };
   const rowY = (r) => TOP + r * PITCH;
   const gapY = (r) => rowY(r) + H + (PITCH - H) / 2;
@@ -593,9 +606,10 @@ html { scroll-behavior: smooth; }
       const ex = COLX[2], yy = a.y + s[1];
       return { pts: [[a.x + a.w, yy], [ex, yy]], lab: [(a.x + a.w + ex) / 2, yy], end: [ex, yy] };
     }
-    if (s[0] === "stubDown") {
+    if (s[0] === "stubDown") {  // [, length, label offset to the right (a route's label, if any)]
       const yy = a.y + a.h + s[1];
-      return { pts: [[a.cx, a.y + a.h], [a.cx, yy]], lab: null, end: [a.cx - 26, yy + 11] };
+      const lab = s[2] != null ? [a.cx + s[2], a.y + a.h + s[1] / 2] : null;
+      return { pts: [[a.cx, a.y + a.h], [a.cx, yy]], lab, end: [a.cx - 26, yy + 11] };
     }
     const b = box(nodes.get(e.to));
     switch (s[0]) {
@@ -715,7 +729,8 @@ html { scroll-behavior: smooth; }
 
   function renderDetails(id) {
     const n = nodes.get(id);
-    const stage = spec.stages.find((s) => n.row >= s.rows[0] && n.row <= s.rows[1]);
+    // A node drawn in a stage's band without belonging to it says what it is instead (its eyebrow).
+    const stage = n.eyebrow ? null : spec.stages.find((s) => n.row >= s.rows[0] && n.row <= s.rows[1]);
     const out = spec.edges.filter((e) => e.from === id);
     const inn = spec.edges.filter((e) => e.to === id);
     const routes = out.map((e) => `<li>${e.route ? `<span class="route-pill">${esc(e.route)}</span>` : '<span class="next-mark">next</span>'} → ${nodeBtn(e.to)}${e.when ? `<span class="when">${esc(e.when)}</span>` : ""}</li>`).join("");
@@ -723,7 +738,7 @@ html { scroll-behavior: smooth; }
     const tools = (n.tools || []).map(([t, why]) => `<li>${toolBadge(t)}<span><strong>${esc(spec.tools[t].name)}</strong>: ${esc(why)}</span></li>`).join("");
     details.innerHTML = `
       <div class="dt-head">
-        <span class="eyebrow">${esc(stage ? stage.label : n.kind === "terminal" ? "Entry and exit" : "")}${n.changed ? ` · <span class="dt-new">changed ${esc(n.changed)}</span>` : ""}</span>
+        <span class="eyebrow">${esc(n.eyebrow || (stage ? stage.label : n.kind === "terminal" ? "Entry and exit" : ""))}${n.changed ? ` · <span class="dt-new">changed ${esc(n.changed)}</span>` : ""}</span>
         <h3 class="dt-name">${esc(nameOf(id))}</h3>
         <p>${esc(n.does)}</p>
       </div>
@@ -904,7 +919,7 @@ html { scroll-behavior: smooth; }
 <section id="llm">
   <div class="section-head">
     <h2>Where the LLM is called</h2>
-    <p>Two places in the first pass, two more in refinement (<code>--refine</code>), all reading the chat model from <code>runtime.context</code>. The LLM is required: the CLI won't run without Azure OpenAI. Every answer is re-checked in code, and an unusable one takes a failure path that is reported, so a misbehaving LLM never produces a broken file. So does no answer: each attempt at a call waits at most 120 s (<code>T2PBI_AZURE_OPENAI_TIMEOUT</code>), with 2 retries, so a call Azure never answers fails after about 6 minutes instead of holding the run (one waited 3 hours before the limit). Tests and offline scoring use <code>NoAnswerChat</code>, a stand-in that never answers, which takes exactly those paths.</p>
+    <p>Two places in the first pass, two more in refinement (<code>--refine</code>), all reading the chat model from <code>runtime.context</code>. The LLM is required: the CLI won't run without Azure OpenAI. Every answer is re-checked in code, and an unusable one takes a failure path that is reported, so a misbehaving LLM never produces a broken file. A call that gets no answer fails like any provider error: each attempt waits at most 120 s (<code>T2PBI_AZURE_OPENAI_TIMEOUT</code>), with 2 retries (one call waited 3 hours before the limit). But an LLM that <em>stops</em> answering stops the run, loudly: after 2 calls in a row with no answer the breaker (<code>llm/breaker.py</code>) trips, no later call is made, and the run takes <code>llm_lost</code> to <code>stop_without_llm</code> and exits 2: the first pass without writing a project, refinement on its best round. The CLI also makes one test call before a run starts. Tests and offline scoring use <code>NoAnswerChat</code>, a stand-in that never answers, which takes exactly those paths.</p>
   </div>
   <div class="table-wrap">
     <table>
@@ -1093,7 +1108,7 @@ python scripts\snapshot_outputs.py compare a.json b.json</pre>
 </section>
 
 <footer>
-  Checked against <span class="mono">main</span> after every model call got a time limit (120 s per attempt, 2 retries) and the LLM table was brought up to date with refinement in rounds, 8 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
+  Checked against <span class="mono">main</span> after an LLM that stops answering began stopping the run (<span class="mono">stop_without_llm</span>, exit 2), 8 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
 </footer>
 
 </div>

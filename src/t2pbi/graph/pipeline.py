@@ -7,10 +7,16 @@
            [packaged_data]      -> unpack_extracts -> map_model
            [source_connections] -> map_model
            [translate]            -> translate_expressions -> validate_expressions
-                                                                 [repair] -> translate_expressions
-                                                                 [done]   -> map_visuals
+                                                                 [repair]   -> translate_expressions
+                                                                 [done]     -> map_visuals
+                                                                 [llm_lost] -> stop_without_llm
            [nothing_to_translate] -> map_visuals
-      -> map_visuals -> assemble
+      -> map_visuals
+           [done]     -> assemble
+           [llm_lost] -> stop_without_llm
+                           [end]      -> END              (first pass: no project written)
+                           [finalize] -> finalize_refine  (refinement: its best round)
+    assemble
            [validate] -> validate_tmdl -> validate_pbir
                             [desktop] -> open_desktop
                                            [refine] -> prepare_workspace -> assess
@@ -18,10 +24,11 @@
                             [skip]    -> END
            [skip]     -> END
     assess -> reconcile
-                [round] -> plan_round -> fix_round -> sync_desktop
-                                                        [measure] -> assess
-                                                        [lost]    -> finalize_refine
-                [done]  -> finalize_refine -> END
+                [round]    -> plan_round -> fix_round -> sync_desktop
+                                                           [measure] -> assess
+                                                           [lost]    -> finalize_refine
+                [done]     -> finalize_refine -> END
+                [llm_lost] -> stop_without_llm
 
 Every run proves the project opens in Power BI Desktop (``open_desktop``): a project the
 validators pass can still be one Desktop won't load. The ``skip`` routes are for tests and
@@ -34,6 +41,10 @@ what is new (refine.problems). ``plan_round`` takes the most severe problems, ``
 them to the agent in one conversation (it plans which share a cause), and ``sync_desktop`` reopens
 Desktop for the next assessment. Every round is kept, as one git commit; a regression is a new
 problem on the list. ``finalize_refine`` ends on the best round Desktop opened.
+
+An LLM that stops answering stops the run (``llm_lost`` -> ``stop_without_llm``, which records
+why; t2pbi.llm.breaker): in the first pass before the project is written, in refinement on its
+best round so far. An unusable *answer* still only degrades the step that asked.
 
 New stages are new nodes; new decisions are new conditional edges. Keep loops and gates in the
 graph, not inside nodes, so they stay visible (``build_graph().get_graph().draw_mermaid()``) and
@@ -63,7 +74,8 @@ _REMEASURED_STAGES = {"tmdl", "pbir", "desktop", "expression"}
 class MigrationResult:
     """Typed view of the graph's final state, for callers that just want the outcome."""
 
-    pbip_path: Path
+    # None only when the run stopped (``stopped``) before writing the project.
+    pbip_path: Path | None
     model: PBIModel
     report: MigrationReport
     # Errors still in the project when the run ended: ERROR issues, except that after refinement
@@ -71,6 +83,9 @@ class MigrationResult:
     # replaced by the error-class problems still open in the round the project ends on (the agent
     # may have fixed some). Empty = a clean migration; the CLI exits 1 otherwise.
     errors: list[str] = field(default_factory=list)
+    # Why the run stopped: the LLM stopped answering (in the first pass, with no project; in
+    # refinement, on its best round). The CLI exits 2. None: the run went to its end.
+    stopped: str | None = None
 
 
 MigrationGraph = CompiledStateGraph[MigrationState, MigrationContext, MigrationState, MigrationState]
@@ -87,6 +102,7 @@ def build_graph() -> MigrationGraph:
     graph.add_node("translate_expressions", nodes.translate_expressions)
     graph.add_node("validate_expressions", nodes.validate_expressions)
     graph.add_node("map_visuals", nodes.map_visuals)
+    graph.add_node("stop_without_llm", nodes.stop_without_llm)
     graph.add_node("assemble", nodes.assemble)
     graph.add_node("validate_tmdl", nodes.validate_tmdl)
     graph.add_node("validate_pbir", nodes.validate_pbir)
@@ -119,9 +135,18 @@ def build_graph() -> MigrationGraph:
     graph.add_conditional_edges(
         "validate_expressions",
         nodes.route_after_expression_validation,
-        {"repair": "translate_expressions", "done": "map_visuals"},
+        {"repair": "translate_expressions", "done": "map_visuals", "llm_lost": "stop_without_llm"},
     )
-    graph.add_edge("map_visuals", "assemble")
+    graph.add_conditional_edges(
+        "map_visuals",
+        nodes.route_after_visuals,
+        {"done": "assemble", "llm_lost": "stop_without_llm"},
+    )
+    graph.add_conditional_edges(
+        "stop_without_llm",
+        nodes.route_after_llm_stop,
+        {"finalize": "finalize_refine", "end": END},
+    )
     graph.add_conditional_edges(
         "assemble",
         nodes.route_output_validation,
@@ -141,7 +166,11 @@ def build_graph() -> MigrationGraph:
     graph.add_edge("close_desktop", END)
     graph.add_edge("prepare_workspace", "assess")
     graph.add_edge("assess", "reconcile")
-    graph.add_conditional_edges("reconcile", nodes.route_rounds, {"round": "plan_round", "done": "finalize_refine"})
+    graph.add_conditional_edges(
+        "reconcile",
+        nodes.route_rounds,
+        {"round": "plan_round", "done": "finalize_refine", "llm_lost": "stop_without_llm"},
+    )
     graph.add_edge("plan_round", "fix_round")
     graph.add_edge("fix_round", "sync_desktop")
     graph.add_conditional_edges("sync_desktop", nodes.route_after_sync, {"measure": "assess", "lost": "finalize_refine"})
@@ -157,6 +186,14 @@ def recursion_limit(context: MigrationContext) -> int:
     return 32 + 2 * context.max_translation_attempts + 5 * context.max_rounds
 
 
+def run_config(context: MigrationContext) -> dict:
+    """The graph's run config for ``context``: its step limit, and the callbacks every model call
+    reports to. The LLM breaker comes first: a call it stops never starts, so the other watchers
+    (the live log) don't see it begin. Whatever runs the graph passes this."""
+
+    return {"recursion_limit": recursion_limit(context), "callbacks": [context.llm_breaker, *context.callbacks]}
+
+
 def migrate(
     input_path: str | Path,
     out_dir: str | Path,
@@ -167,19 +204,18 @@ def migrate(
 
     try:
         final = build_graph().invoke(
-            MigrationState(input_path=str(input_path), out_dir=str(out_dir)),
-            {"recursion_limit": recursion_limit(context), "callbacks": list(context.callbacks)},
-            context=context,
+            MigrationState(input_path=str(input_path), out_dir=str(out_dir)), run_config(context), context=context
         )
     finally:
         bridge.close_all()  # a Power BI Desktop the refinement opened, if a node failed before closing it
     state = MigrationState.model_validate(final)
-    assert state.pbip_path is not None and state.model is not None
+    assert state.model is not None and (state.pbip_path is not None or state.llm_stopped is not None)
     return MigrationResult(
-        pbip_path=Path(state.pbip_path),
+        pbip_path=Path(state.pbip_path) if state.pbip_path is not None else None,
         model=state.model,
         report=MigrationReport(issues=state.issues),
         errors=_remaining_errors(state),
+        stopped=state.llm_stopped,
     )
 
 

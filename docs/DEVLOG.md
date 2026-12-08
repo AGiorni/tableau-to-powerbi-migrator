@@ -9,6 +9,106 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-08 — An LLM that stops answering stops the run
+
+**The question** (the owner's): what happens if the LLM isn't available and keeps not answering?
+With the time limit (the next entry), each call failed after about 6 minutes, and every step
+degraded and moved on. Nothing noticed that *every* call was failing:
+- Book1 would have taken about 80 minutes (8 translator calls, 2 judge calls, an agent call,
+  the judge again), and a workbook with 50 calculated fields about 10 hours in the translator
+  alone;
+- it would have ended with a project of `BLANK()` measures and dozens of
+  `OpenAITimeoutError: Request timed out.` lines, no single line naming the cause;
+- and it would have exited 1, like a run with ordinary problems.
+
+**The owner's decisions:**
+- **Fail loudly.** An LLM that isn't available is treated like one that isn't configured: a stop,
+  exit 2 ("t2pbi couldn't do its work"). An unusable *answer* still only degrades its step, as
+  decided on 2026-12-01: that is a judgement about one calculation or one sheet, while no answer
+  says nothing about the workbook and would fail every step after it the same way.
+- **In the first pass,** stop with no project written: a project whose every LLM step failed
+  isn't a migration.
+- **In refinement,** stop and end on the best round so far: the first-pass project is already
+  written and proven in Desktop, as when Desktop is lost.
+- **The trip:** 2 calls in a row with no answer.
+- **A check before starting:** one tiny call per run.
+
+**What was built:**
+- **`llm/breaker.LLMBreaker`, a LangChain callback handler.** It covers every caller (the
+  translator, the visual router, the judge, the agent) with none of them changing:
+  - `migrate()` passes the run's callbacks to the graph, and every model call in every node
+    reports to them (`graph.run_config`, which the tests use too).
+  - It counts calls in a row that got no answer, and an answer resets the count.
+  - Once tripped, its `on_chat_model_start` raises `LLMUnavailable`. With `raise_error = True`,
+    LangChain lets that stop the call before the model is reached (checked, through `bind` too,
+    which the agent uses). So no later call waits; each fails at once, and its step's usual
+    failure path runs.
+  - It comes first among the callbacks, so the live log doesn't print a blocked call as a
+    model call.
+- **"No answer" is LangChain's own classification** (`langchain_core.exceptions`), which
+  langchain-openai raises:
+  - timeout, connection, 401, 403, 404 (a missing deployment), and 429 or 5xx after the client's
+    retries;
+  - plus azure-identity's `ClientAuthenticationError` (a failed Entra ID sign-in).
+  - An invalid request (400) or a context overflow is an answer, and resets the count.
+  - These types are provider-neutral, and test fakes can raise them without OpenAI's internals.
+- **The graph.** Three routers take `llm_lost`, all to `stop_without_llm`:
+  - `route_after_expression_validation`;
+  - `route_after_visuals` (`map_visuals` → `assemble` was a plain edge);
+  - `route_rounds`, which checks it first, after `reconcile` has committed the round. A round
+    whose agent lost the LLM is still measured by everything but the judge before the run stops.
+
+  `stop_without_llm` records why, as the run's ERROR (stage `llm`), and sets `llm_stopped`. It
+  then routes `end` (no project yet) or `finalize` → `finalize_refine`. `finalize_refine` also
+  records the stop if the breaker tripped on the way to another end (Desktop lost after the agent
+  lost the LLM).
+- **`MigrationResult.stopped`.** `pbip_path` is None when the first pass stopped.
+- **The CLI:**
+  - `check_available` runs after the "configured" check. A silent service takes the full limit
+    (about 6 minutes) to fail it; a wrong endpoint, key or deployment fails in seconds.
+  - After `migrate()`, a stopped run prints the reason to stderr, still writes `--report`, and
+    returns 2.
+  - `scripts/fidelity.py` does the same.
+- **LangChain logs a warning for every exception a callback raises.** A logging filter drops the
+  breaker's own warning, so the run's stop says it once.
+
+**Changed from the plan: refinement's stop goes through the same node.** The plan sent
+`reconcile`'s `llm_lost` straight to `finalize_refine`. But `get_graph()` keeps **one edge per
+source and target**, so two routes to one node draw as one: `llm_lost` vanished behind `done`,
+from the drawn graph, the README's mermaid and the architecture page's test. Routing through
+`stop_without_llm` gives every route its own edge, and puts the recording in one place. A route
+to a node another route already reaches can't be drawn; that's worth remembering for the next
+one.
+
+**A known edge:** the count is in calls, and each call has already been tried 3 times. A
+sustained 5xx burst lasting a few seconds could still trip it. That was accepted: the owner chose
+loud over lenient.
+
+**Verified:**
+- **Tests:**
+  - the classification;
+  - the breaker over a real `BaseChatModel`: 2 failures trip it; an answer or a 400 in between
+    doesn't; a tripped call never reaches the model; no warning is logged for it;
+  - the graph:
+    - a first pass with a silent model visits `translate_expressions`, `validate_expressions`
+      and `stop_without_llm`; the model is reached exactly 2 times, and no `.pbip` is written;
+    - in refinement, the agent's lost call ends on the best round with one ERROR, and Desktop is
+      closed;
+  - the CLI: the refused test call, and a run stopped in the translator (exit 2; the report
+    still written).
+- **The first pass's output:** `scripts/snapshot_outputs.py` IDENTICAL before and after (12 runs).
+- **The real CLI against a local endpoint** (environment variables over `.env`; 1 s limit):
+  - **Answers the test call, then nothing:**
+    - the translator's 2 calls made 6 attempts and timed out;
+    - the live log printed "model call failed" twice;
+    - Book1's other 2 fields never reached the server;
+    - the run went through `stop_without_llm` and exited 2 after 15 s, with no project and the
+      report written.
+  - **Never answers:** the test call failed after 3 attempts, and the run exited 2 after 11 s,
+    with nothing written.
+
+---
+
 ## 2026-12-08 — Model calls get a time limit
 
 **The problem.** A Book1 refinement sat on the agent's 8th model call of round 1 for over 3 hours

@@ -235,6 +235,36 @@ def fake_chat() -> type[FakeChat]:
     return FakeChat
 
 
+class UnavailableChat(BaseChatModel):
+    """A LangChain chat model whose service stops answering: the first ``answers`` calls get an
+    empty answer, every later one raises ``ModelTimeoutError``, as langchain-openai does when a
+    call gets no answer within its time limit. ``calls`` counts the calls that reached it (a call
+    the LLM breaker stops never does). Being a real chat model, it reports to the run's
+    callbacks, which :class:`FakeChat` doesn't."""
+
+    answers: int = 0
+    calls: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "unavailable"
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        from langchain_core.exceptions import ModelTimeoutError
+
+        self.calls += 1
+        if self.calls <= self.answers:
+            return ChatResult(generations=[ChatGeneration(message=AIMessage(content=""))])
+        raise ModelTimeoutError("Request timed out.")
+
+
+@pytest.fixture
+def unavailable_chat() -> type[UnavailableChat]:
+    """The :class:`UnavailableChat` class."""
+
+    return UnavailableChat
+
+
 class ScriptedAgentChat(BaseChatModel):
     """A chat model that plays the refinement agent from a script, one entry per agent run.
 

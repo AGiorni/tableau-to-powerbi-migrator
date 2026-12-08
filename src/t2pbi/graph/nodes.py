@@ -270,6 +270,23 @@ def map_visuals(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
     return {"pages": pages, "issues": report.issues}
 
 
+def stop_without_llm(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
+    """The LLM stopped answering: record why, as the run's error. The CLI exits 2, as for an LLM
+    that isn't configured (the owner's decision, 2026-12-08: fail loudly).
+
+    In the first pass the run ends here, with no project written: a project whose every LLM step
+    failed isn't a migration, and each step after would wait out its own time limit to fail the
+    same way. In refinement the project is written and opens: it ends on its best round so far
+    (``finalize_refine``)."""
+
+    reason = runtime.context.llm_breaker.reason or "it stopped answering"
+    then = ("Refinement stopped; the project ends on its best round so far." if state.pbip_path is not None
+            else "The run stopped before writing the project.")
+    report = MigrationReport()
+    report.add(IssueSeverity.ERROR, "llm", "LLM", f"The LLM (Azure OpenAI) isn't answering: {reason}. {then}")
+    return {"llm_stopped": reason, "issues": report.issues}
+
+
 def assemble(state: MigrationState) -> dict:
     """Write the .pbip project (TMDL semantic model + PBIR report) to disk."""
 
@@ -921,12 +938,15 @@ def finalize_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -
     """End refinement on the best assessed round: the lowest score among the rounds after which
     Desktop opened the project. Rounds are never reverted along the way, so a late round that made
     things worse, or that Desktop refuses, is undone here (its commit stays in the history). Close
-    Desktop and report the rounds and what's left."""
+    Desktop and report the rounds and what's left. If the LLM stopped answering on the way to
+    another end than ``stop_without_llm`` (Desktop lost after the agent lost the LLM), say so as
+    the run's error too: the CLI exits 2."""
 
     assert state.pbip_path is not None
     if state.desktop_pid is not None:
         bridge.close(state.desktop_pid)
     report = MigrationReport()
+    stopped = runtime.context.llm_breaker.reason if state.llm_stopped is None else None
     workspace = Workspace(state.pbip_path)
     best = best_round(state.rounds)
     last = state.rounds[-1] if state.rounds else None
@@ -964,7 +984,12 @@ def finalize_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -
                 f"Still open: S{problem.severity} {problem.check}" + (f" (set aside: {problem.note})" if problem.status == "parked" else ""),
                 detail=problem.detail or None,
             )
-    return {"desktop_pid": None, "best_round": best.round if best else None, "issues": report.issues}
+    update: dict = {"desktop_pid": None, "best_round": best.round if best else None}
+    if stopped is not None:
+        report.add(IssueSeverity.ERROR, "llm", "LLM", f"The LLM (Azure OpenAI) isn't answering: {stopped}. "
+                   "Refinement stopped; the project ends on its best round so far.")
+        update["llm_stopped"] = stopped
+    return {**update, "issues": report.issues}
 
 
 def _round_message(outcome: RoundOutcome, before: int | None) -> str:
@@ -1020,12 +1045,14 @@ def _page_id(project: Project, display_name: str) -> str | None:
 # --------------------------------------------------------------------------------------------
 
 ExpressionRoute = Literal["translate", "nothing_to_translate"]
-RepairRoute = Literal["repair", "done"]
+RepairRoute = Literal["repair", "done", "llm_lost"]
+VisualsRoute = Literal["done", "llm_lost"]
+LLMStopRoute = Literal["finalize", "end"]
 OutputValidationRoute = Literal["validate", "skip"]
 RefineRoute = Literal["refine", "done"]
 DataRoute = Literal["packaged_data", "source_connections"]
 DesktopRoute = Literal["desktop", "skip"]
-RoundRoute = Literal["round", "done"]
+RoundRoute = Literal["round", "done", "llm_lost"]
 SyncRoute = Literal["measure", "lost"]
 
 
@@ -1037,11 +1064,27 @@ def route_expressions(
     return "translate" if state.pending_expressions else "nothing_to_translate"
 
 
-def route_after_expression_validation(state: MigrationState) -> RepairRoute:
+def route_after_expression_validation(state: MigrationState, runtime: Runtime[MigrationContext]) -> RepairRoute:
     """Loop back for a repair pass while any field is still pending (validation clears the
-    pending set once the attempt budget is spent, so this always terminates)."""
+    pending set once the attempt budget is spent, so this always terminates). Stop if the LLM
+    stopped answering: a repair pass, and every step after, would only fail the same way."""
 
+    if runtime.context.llm_breaker.reason is not None:
+        return "llm_lost"
     return "repair" if state.pending_expressions else "done"
+
+
+def route_after_visuals(state: MigrationState, runtime: Runtime[MigrationContext]) -> VisualsRoute:
+    """Write the project, unless the LLM stopped answering while sheets were being routed."""
+
+    return "llm_lost" if runtime.context.llm_breaker.reason is not None else "done"
+
+
+def route_after_llm_stop(state: MigrationState) -> LLMStopRoute:
+    """No project yet (the first pass): the run ends. A project written (refinement): it ends on
+    its best round."""
+
+    return "finalize" if state.pbip_path is not None else "end"
 
 
 def route_output_validation(
@@ -1079,9 +1122,12 @@ def route_rounds(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
     """After reconciling the list: another round while there are problems the agent can work on,
     rounds are left, and the last round improved the score (compared only when Desktop opened the
     project both times: before it opens, less can be measured, so more problems appear as it
-    does)."""
+    does). Not if the LLM stopped answering (the judge or the agent): refinement ends on its best
+    round so far, the round just reconciled included."""
 
     context = runtime.context
+    if context.llm_breaker.reason is not None:
+        return "llm_lost"
     if state.desktop_status == "unavailable" or not rank(state.problems) or state.round >= context.max_rounds:
         return "done"
     if len(state.rounds) >= 2:

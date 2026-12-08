@@ -12,6 +12,7 @@ import pytest
 
 from t2pbi.config import AzureOpenAIConfig
 from t2pbi.llm import build_chat_model
+from t2pbi.llm.breaker import unanswered
 from t2pbi.llm.client import CONNECT_TIMEOUT, MAX_RETRIES
 from t2pbi.observe import LiveLog
 
@@ -71,9 +72,10 @@ def test_a_call_that_gets_no_answer_fails_within_its_limit(silent_server):
     model = build_chat_model(_config(f"http://127.0.0.1:{silent_server.port}", timeout=0.3))
     out = io.StringIO()
     started = time.monotonic()
-    with pytest.raises(APITimeoutError):
+    with pytest.raises(APITimeoutError) as raised:
         model.invoke("Translate SUM([Sales])", config={"callbacks": [LiveLog(stream=out)]})
     elapsed = time.monotonic() - started
+    assert unanswered(raised.value)  # what the LLM breaker counts (t2pbi.llm.breaker)
 
     # The first attempt and its retries, each given up after 0.3 s, with the client's backoff
     # (about 0.5 s, then 1 s) between them.

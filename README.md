@@ -20,7 +20,11 @@ graph TD
     translate_expressions --> validate_expressions
     validate_expressions -.->|repair| translate_expressions
     validate_expressions -.->|done| map_visuals
-    map_visuals --> assemble
+    validate_expressions -.->|llm_lost| stop_without_llm
+    map_visuals -.->|done| assemble
+    map_visuals -.->|llm_lost| stop_without_llm
+    stop_without_llm -.->|end| END
+    stop_without_llm -.->|finalize| finalize_refine
     assemble -.->|validate| validate_tmdl
     assemble -.->|skip| END([end])
     validate_tmdl --> validate_pbir
@@ -33,6 +37,7 @@ graph TD
     assess --> reconcile
     reconcile -.->|round| plan_round
     reconcile -.->|done| finalize_refine
+    reconcile -.->|llm_lost| stop_without_llm
     plan_round --> fix_round
     fix_round --> sync_desktop
     sync_desktop -.->|measure| assess
@@ -48,9 +53,11 @@ workbook is genuinely ambiguous: calculated field → DAX translation (with a va
 loop) and visual mapping for worksheets no rule matches. t2pbi is an agentic accelerator, so the
 LLM is required: the CLI won't run without it. An unusable answer still degrades and is reported
 (the calculation stays `BLANK()` with an error, the sheet is skipped with a warning), so the
-project always opens. So does no answer: each attempt at a model call waits at most 2 minutes
-(`T2PBI_AZURE_OPENAI_TIMEOUT`), with 2 retries, so a call Azure never answers fails after about
-6 minutes.
+project always opens. A call that gets no answer fails the same way: each attempt waits at most
+2 minutes (`T2PBI_AZURE_OPENAI_TIMEOUT`), with 2 retries. But an LLM that stops answering stops
+the run, loudly: the CLI checks with one test call before it starts, and after 2 calls in a row
+with no answer the run stops (`stop_without_llm`) and exits 2. In the first pass no project is
+written; in refinement the project ends on its best round so far.
 
 ## Status
 
@@ -180,8 +187,10 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
   each round is one commit, with what it resolved and what it broke (`git log`, `git diff`).
   Rounds are kept as they come; the run then ends on the best round assessed, among those
   Desktop opened, with a commit returning to it if a later round was worse.
-- **The project is always written.** The CLI exits with 1 when errors remain in it at the end:
-  after refinement, the errors still open in the round the project ends on. That lets scripts
+- **The project is always written, unless the LLM stops answering in the first pass.** The CLI
+  exits with 1 when errors remain in it at the end: after refinement, the errors still open in
+  the round the project ends on. It exits with 2 when t2pbi couldn't do its work: a required tool
+  or the LLM missing, or the LLM not answering, before the run or during it. That lets scripts
   and CI tell.
 - **A project Desktop refuses is the first problem (S0).** The agent gets what Desktop said, and
   can open the project to try a fix; once it opens, the pages are measured with Desktop's

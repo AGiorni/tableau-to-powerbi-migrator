@@ -10,7 +10,7 @@ from pathlib import Path
 from t2pbi.config import load_env_file
 from t2pbi.desktop import missing_desktop
 from t2pbi.graph import MigrationContext, migrate
-from t2pbi.llm import build_chat_model
+from t2pbi.llm import build_chat_model, check_available
 from t2pbi.mapping.report import IssueSeverity
 from t2pbi.observe import LiveLog
 from t2pbi.observe.phoenix import enable_phoenix
@@ -81,6 +81,17 @@ def _run_migrate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    # Configured isn't answering: one tiny call proves it before any work (an LLM that stops
+    # answering during the run stops it too: t2pbi.llm.breaker).
+    problem = check_available(chat_model)
+    if problem is not None:
+        print(
+            f"t2pbi needs an LLM, and Azure OpenAI didn't answer a test call: {problem.rstrip('.')}. Check "
+            "T2PBI_AZURE_OPENAI_* in .env (endpoint, deployment, key or your Azure sign-in) and the "
+            "service's status.",
+            file=sys.stderr,
+        )
+        return 2
     enable_phoenix()  # traces to a local Phoenix, if T2PBI_PHOENIX=true
     context = MigrationContext(
         chat_model=chat_model,
@@ -91,7 +102,8 @@ def _run_migrate(args: argparse.Namespace) -> int:
     )
     result = migrate(args.input, args.out, context)
 
-    print(f"Wrote project: {result.pbip_path}")
+    if result.pbip_path is not None:
+        print(f"Wrote project: {result.pbip_path}")
     warnings = [i for i in result.report.issues if i.severity is IssueSeverity.WARNING]
     print(f"Issues: {len(result.errors)} error(s) remaining, {len(warnings)} warning(s).")
     for error in result.errors[:10]:
@@ -103,6 +115,15 @@ def _run_migrate(args: argparse.Namespace) -> int:
         )
         print(f"Report written: {args.report}")
 
+    if result.stopped is not None:
+        # The LLM stopped answering: t2pbi couldn't do its work, as without an LLM at all.
+        print(
+            f"t2pbi stopped: the LLM (Azure OpenAI) isn't answering: {result.stopped}. "
+            + ("No project was written." if result.pbip_path is None
+               else "Refinement stopped; the project ends on its best round so far."),
+            file=sys.stderr,
+        )
+        return 2
     # The project is written either way (a partial migration that opens beats none); the exit
     # code tells a script or CI whether errors remain in it.
     return 1 if result.errors else 0

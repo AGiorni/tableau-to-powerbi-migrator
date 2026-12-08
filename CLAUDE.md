@@ -60,8 +60,12 @@ orchestration path.
 - The LLM is **required** (the user's decision, 2026-12-01): there is no no-LLM mode or route, the
   CLI stops without Azure OpenAI, and `MigrationContext.chat_model` has no default. An unusable
   answer still degrades and is reported (a calculation stays `BLANK()`, a sheet is skipped), never
-  breaks the project. Tests and offline scoring pass `t2pbi.llm.NoAnswerChat`, a stand-in that
-  never answers, so they stay offline and repeatable; don't add a user-facing way around the LLM.
+  breaks the project. But an LLM that stops *answering* stops the run, loudly (the user's
+  decision, 2026-12-08): after 2 calls in a row with no answer, `llm_lost` → `stop_without_llm`,
+  exit 2; in the first pass with no project, in refinement on its best round (`t2pbi.llm.breaker`).
+  Tests and offline scoring pass `t2pbi.llm.NoAnswerChat`, a stand-in that never answers (an
+  empty answer, not an error), so they stay offline and repeatable; don't add a user-facing way
+  around the LLM.
 - Unmappable input degrades with a report warning; it does not raise. A partial migration that
   opens beats a clean failure.
 - The visual catalog JSON is generated, not hand-edited — refresh it with

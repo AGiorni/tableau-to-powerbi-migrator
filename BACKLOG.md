@@ -214,6 +214,14 @@ doesn't diff every file.
   agent's 8th call of round 1 for over 3 hours, its only open connection the Azure OpenAI
   endpoint, its Desktop held open. Each attempt now waits at most `T2PBI_AZURE_OPENAI_TIMEOUT`
   (default 120 s), with 2 retries; a call that gets no answer fails like any provider error.
+- [x] **An LLM that stops answering should fail loudly.** *(raised and resolved 2026-12-08, the
+  owner's decision, DEVLOG "An LLM that stops answering stops the run"; verified 2026-12-08 with
+  the real CLI against a local endpoint that stops answering)*
+  - **Before:** with the time limit, every step still degraded and moved on: about 80 minutes on
+    Book1, a project of `BLANK()` measures, the cause spread over dozens of lines, and exit 1.
+  - **Now:** the CLI checks with one test call before it starts, and after 2 calls in a row with
+    no answer the run stops (`stop_without_llm`, exit 2). In the first pass no project is
+    written; in refinement the project ends on its best round.
 - [ ] **A run that measured nothing reads as a clean one.** *(seen 2026-12-08, DEVLOG)* Both of
   Book1's captures failed ("Host is not ready to accept operations", about 150 s each). The run
   reported them as INFO, found 0 problems, ran 0 rounds, "score 0 -> 0", and exited 0. On Book1

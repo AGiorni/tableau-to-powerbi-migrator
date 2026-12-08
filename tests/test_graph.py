@@ -14,7 +14,7 @@ from t2pbi.graph import (
     build_graph,
     migrate,
     nodes,
-    recursion_limit,
+    run_config,
 )
 from t2pbi.ingest import load_workbook
 from t2pbi.ir.tableau_ir import TableauCalculatedField
@@ -36,7 +36,7 @@ def _run(twb, out_dir, context: MigrationContext) -> tuple[list[str], MigrationS
     final: dict = {}
     for mode, chunk in build_graph().stream(
         MigrationState(input_path=str(twb), out_dir=str(out_dir)),
-        {"recursion_limit": recursion_limit(context)},
+        run_config(context),  # as migrate() runs it: the LLM breaker among the callbacks
         context=context,
         stream_mode=["updates", "values"],
     ):
@@ -57,6 +57,7 @@ def test_graph_shape():
         "translate_expressions",
         "validate_expressions",
         "map_visuals",
+        "stop_without_llm",
         "assemble",
         "validate_tmdl",
         "validate_pbir",
@@ -80,7 +81,11 @@ def test_graph_shape():
     assert ("map_model", "map_visuals", "nothing_to_translate", True) in edges
     assert ("validate_expressions", "translate_expressions", "repair", True) in edges
     assert ("validate_expressions", "map_visuals", "done", True) in edges
-    assert ("map_visuals", "assemble", None, False) in edges
+    assert ("map_visuals", "assemble", "done", True) in edges
+    # An LLM that stops answering stops the run: in the first pass before the project is written.
+    assert ("validate_expressions", "stop_without_llm", "llm_lost", True) in edges
+    assert ("map_visuals", "stop_without_llm", "llm_lost", True) in edges
+    assert ("stop_without_llm", "__end__", "end", True) in edges
     assert ("assemble", "validate_tmdl", "validate", True) in edges
     assert ("assemble", "__end__", "skip", True) in edges
     assert ("validate_tmdl", "validate_pbir", None, False) in edges
@@ -96,6 +101,9 @@ def test_graph_shape():
     assert ("assess", "reconcile", None, False) in edges
     assert ("reconcile", "plan_round", "round", True) in edges
     assert ("reconcile", "finalize_refine", "done", True) in edges
+    # ... and in refinement on its best round so far.
+    assert ("reconcile", "stop_without_llm", "llm_lost", True) in edges
+    assert ("stop_without_llm", "finalize_refine", "finalize", True) in edges
     assert ("plan_round", "fix_round", None, False) in edges
     assert ("fix_round", "sync_desktop", None, False) in edges
     assert ("sync_desktop", "assess", "measure", True) in edges
@@ -769,6 +777,82 @@ def test_a_desktop_lost_after_a_round_ends_on_the_best_round_before(book1_sheets
     assert state.desktop_status == "unavailable" and state.best_round == 0
     assert "measure 'profit ratio' = BLANK()" in _orders_tmdl(out)  # the unassessed round was undone
     assert any(i.message.startswith("Refinement stopped after round 1") for i in state.issues)
+
+
+NO_ANSWER = "2 model call(s) in a row got no answer (the last: ModelTimeoutError: Request timed out.)"
+
+
+def test_an_llm_that_stops_answering_stops_the_first_pass_before_the_project_is_written(book1_sheets_twb, tmp_path,
+                                                                                         unavailable_chat):
+    """Fail loudly (the owner's decision, 2026-12-08): two calls in a row with no answer trip the
+    breaker, the translator's later calls never reach the model, and the run ends with no project."""
+
+    chat = unavailable_chat()
+    visited, state = _run(book1_sheets_twb, tmp_path / "out",
+                          MigrationContext(chat_model=chat, run_output_validation=False, use_desktop=False))
+
+    assert visited[-3:] == ["translate_expressions", "validate_expressions", "stop_without_llm"]
+    assert "map_visuals" not in visited
+    assert chat.calls == 2  # the rest were stopped by the breaker: no more waiting
+    assert state.llm_stopped == NO_ANSWER
+    assert not list(tmp_path.rglob("*.pbip"))
+
+    result = migrate(book1_sheets_twb, tmp_path / "again",
+                     MigrationContext(chat_model=unavailable_chat(), run_output_validation=False, use_desktop=False))
+    assert result.stopped == NO_ANSWER and result.pbip_path is None
+    assert any(e.startswith(f"llm LLM: The LLM (Azure OpenAI) isn't answering: {NO_ANSWER}") for e in result.errors)
+
+
+def test_the_routers_stop_once_the_llm_stopped_answering():
+    from t2pbi.llm import LLMBreaker
+
+    tripped = LLMBreaker()
+    tripped.reason = NO_ANSWER
+    lost = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), llm_breaker=tripped))
+    answering = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat()))
+    state = MigrationState(input_path="x.twb", out_dir="out")
+
+    assert nodes.route_after_expression_validation(state, lost) == "llm_lost"
+    assert nodes.route_after_visuals(state, lost) == "llm_lost"
+    assert nodes.route_rounds(state, lost) == "llm_lost"
+    assert nodes.route_after_visuals(state, answering) == "done"
+    assert nodes.route_after_llm_stop(state) == "end"  # no project yet: the first pass
+    assert nodes.route_after_llm_stop(state.model_copy(update={"pbip_path": "out/x.pbip"})) == "finalize"
+    assert MigrationContext(chat_model=None).llm_breaker is not MigrationContext(chat_model=None).llm_breaker
+
+
+def test_an_llm_lost_in_refinement_ends_on_the_best_round(book1_sheets_twb, tmp_path, monkeypatch,
+                                                          scripted_agent_chat, fake_desktop):
+    """The first-pass project is written and opens: refinement stops, the round the LLM was lost in
+    is still measured (by everything but the judge) and committed, and the run ends on its best
+    round with the reason as its error."""
+
+    from langchain_core.exceptions import ModelTimeoutError
+    from langchain_core.messages import SystemMessage
+
+    from t2pbi.llm import LLMBreaker
+    from t2pbi.refine.agent import SYSTEM_PROMPT
+
+    class AgentUnanswered(scripted_agent_chat):
+        def _generate(self, messages, *args, **kwargs):
+            if messages and isinstance(messages[0], SystemMessage) and messages[0].content == SYSTEM_PROMPT:
+                raise ModelTimeoutError("Request timed out.")
+            return super()._generate(messages, *args, **kwargs)  # the translator: an empty answer
+
+    _no_validators(monkeypatch)
+    context = MigrationContext(chat_model=AgentUnanswered(scripts=[]), refine=True, max_rounds=3,
+                               max_translation_attempts=1, llm_breaker=LLMBreaker(threshold=1))
+
+    visited, state = _run(book1_sheets_twb, tmp_path / "out", context)
+
+    assert visited[visited.index("fix_round"):] == [
+        "fix_round", "sync_desktop", "assess", "reconcile", "stop_without_llm", "finalize_refine"]
+    assert state.llm_stopped == "1 model call(s) in a row got no answer (the last: ModelTimeoutError: Request timed out.)"
+    assert [r.round for r in state.rounds] == [0, 1] and state.best_round is not None
+    stop = [i for i in state.issues if i.stage == "llm"]  # once: finalize_refine doesn't repeat it
+    assert len(stop) == 1 and stop[0].severity is IssueSeverity.ERROR
+    assert stop[0].message.endswith("Refinement stopped; the project ends on its best round so far.")
+    assert fake_desktop.opened[-1] in fake_desktop.closed
 
 
 def test_a_validator_error_left_by_the_first_pass_is_the_first_problem(book1_sheets_twb, tmp_path, monkeypatch,
