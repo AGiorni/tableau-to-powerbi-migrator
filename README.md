@@ -48,7 +48,9 @@ workbook is genuinely ambiguous: calculated field → DAX translation (with a va
 loop) and visual mapping for worksheets no rule matches. t2pbi is an agentic accelerator, so the
 LLM is required: the CLI won't run without it. An unusable answer still degrades and is reported
 (the calculation stays `BLANK()` with an error, the sheet is skipped with a warning), so the
-project always opens.
+project always opens. So does no answer: each attempt at a model call waits at most 2 minutes
+(`T2PBI_AZURE_OPENAI_TIMEOUT`), with 2 retries, so a call Azure never answers fails after about
+6 minutes.
 
 ## Status
 

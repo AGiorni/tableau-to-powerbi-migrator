@@ -14,6 +14,7 @@ _KEYS = (
     "T2PBI_AZURE_OPENAI_API_VERSION",
     "T2PBI_AZURE_OPENAI_API_KEY",
     "T2PBI_AZURE_OPENAI_TEMPERATURE",
+    "T2PBI_AZURE_OPENAI_TIMEOUT",
     "T2PBI_TEST_PATH",
 )
 
@@ -70,6 +71,7 @@ def test_empty_values_mean_default(monkeypatch, tmp_path):
     assert config.api_version == "2024-08-01-preview"
     assert config.api_key is None
     assert config.temperature == 0.0
+    assert config.timeout == 120.0
     assert not config.is_configured
 
 
@@ -98,6 +100,22 @@ def test_bad_responses_api_setting_is_a_clear_error(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("T2PBI_AZURE_OPENAI_RESPONSES_API", "maybe")
     with pytest.raises(ValueError, match="true or false"):
+        load_azure_openai_config()
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("", 120.0), ("45", 45.0), ("2.5", 2.5)])
+def test_timeout_setting(raw, expected, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("T2PBI_AZURE_OPENAI_TIMEOUT", raw)
+    assert load_azure_openai_config().timeout == expected
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-5", "inf", "nan", "none"])
+def test_a_timeout_must_be_a_positive_number_of_seconds(raw, monkeypatch, tmp_path):
+    # No "no limit": waiting forever is what hung a run for 3 hours.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("T2PBI_AZURE_OPENAI_TIMEOUT", raw)
+    with pytest.raises(ValueError, match="positive number of seconds"):
         load_azure_openai_config()
 
 

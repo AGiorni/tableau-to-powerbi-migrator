@@ -94,6 +94,27 @@ def test_the_live_log_shows_a_call_whose_arguments_dont_parse():
     assert out.getvalue().splitlines() == ["      -> write_visual(<arguments that aren't valid JSON, 11 chars>)"]
 
 
+def test_the_live_log_shows_a_model_call_that_failed():
+    from langchain_core.language_models.chat_models import BaseChatModel
+
+    class Unavailable(BaseChatModel):
+        @property
+        def _llm_type(self) -> str:
+            return "unavailable"
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            raise RuntimeError("the service said: " + "no " * 200)
+
+    out = io.StringIO()
+    try:
+        Unavailable().invoke("hi", config={"callbacks": [LiveLog(stream=out)]})
+    except RuntimeError:
+        pass
+    [line] = out.getvalue().splitlines()
+    assert line.startswith("    model call failed: RuntimeError: the service said: no no")
+    assert len(line) <= 160
+
+
 def test_the_live_log_never_breaks_a_run_on_an_unprintable_character():
     class Cp1252(io.StringIO):
         encoding = "cp1252"

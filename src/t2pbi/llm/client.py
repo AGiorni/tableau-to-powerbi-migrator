@@ -3,6 +3,13 @@
 Prefers Entra ID (passwordless) auth via ``DefaultAzureCredential``; falls back to an API key
 only when ``T2PBI_AZURE_OPENAI_API_KEY`` is set. Returns ``None`` when Azure OpenAI is not
 configured; the CLI then stops, since a migration needs the LLM.
+
+**Every call has a time limit.** ``AzureChatOpenAI`` defaults to ``timeout=None``, which the
+OpenAI client takes as "wait forever": one request Azure never answered held a run for over 3
+hours (DEVLOG 2026-12-08). Each attempt now waits at most ``AzureOpenAIConfig.timeout`` for its
+answer (the read limit; our calls don't stream, so no byte arrives before the whole answer), and
+the client retries a timed-out attempt ``MAX_RETRIES`` times. A call that still gets no answer
+raises like any provider error, and its step degrades as it does for those.
 """
 
 from __future__ import annotations
@@ -10,6 +17,13 @@ from __future__ import annotations
 from typing import Any
 
 from t2pbi.config import AzureOpenAIConfig, load_azure_openai_config
+
+# Retries of a failed attempt (a timeout, a dropped connection, a 429 or a 5xx), by the OpenAI
+# client itself: its default, set here so the worst case is visible. Worst case per call:
+# (1 + MAX_RETRIES) x the timeout, plus a few seconds of backoff.
+MAX_RETRIES = 2
+# Seconds to open the connection: an unreachable endpoint fails fast, not after the answer limit.
+CONNECT_TIMEOUT = 10.0
 
 
 def provider_error_message(exc: Exception, limit: int = 300) -> str:
@@ -45,11 +59,14 @@ def build_chat_model(config: AzureOpenAIConfig | None = None) -> Any | None:
     # Imported here, not at module level, so the deterministic path never pays to load them.
     from azure.identity import DefaultAzureCredential, get_bearer_token_provider
     from langchain_openai import AzureChatOpenAI
+    from openai import Timeout
 
     common: dict[str, Any] = {
         "azure_endpoint": config.endpoint,
         "azure_deployment": config.deployment,
         "api_version": config.api_version,
+        "timeout": Timeout(config.timeout, connect=min(CONNECT_TIMEOUT, config.timeout)),
+        "max_retries": MAX_RETRIES,
     }
     if config.temperature is not None:  # reasoning models accept only their default
         common["temperature"] = config.temperature

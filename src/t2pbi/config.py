@@ -63,6 +63,10 @@ class AzureOpenAIConfig:
     # Call the Responses API instead of Chat Completions. Reasoning models take tool calls (the
     # refinement agent) only there; needs API version 2025-03-01-preview or later.
     use_responses_api: bool = False
+    # Seconds one attempt of a model call may wait for its answer. Without a limit the client
+    # waits forever: a request Azure never answered held a run for over 3 hours (DEVLOG
+    # 2026-12-08). The slowest of 116 real calls took 39 s.
+    timeout: float = 120.0
 
     @property
     def is_configured(self) -> bool:
@@ -78,6 +82,7 @@ def load_azure_openai_config() -> AzureOpenAIConfig:
         api_key=_setting("T2PBI_AZURE_OPENAI_API_KEY") or None,
         temperature=_temperature(_setting("T2PBI_AZURE_OPENAI_TEMPERATURE", "0")),
         use_responses_api=_flag("T2PBI_AZURE_OPENAI_RESPONSES_API"),
+        timeout=_seconds("T2PBI_AZURE_OPENAI_TIMEOUT", 120.0),
     )
 
 
@@ -106,6 +111,21 @@ def _flag(name: str) -> bool:
     if raw in ("0", "false", "no"):
         return False
     raise ValueError(f"{name} must be true or false, got {raw!r}")
+
+
+def _seconds(name: str, default: float) -> float:
+    """A positive number of seconds. There is no "no limit": that is what hangs a run."""
+
+    raw = _setting(name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not value > 0 or value == float("inf"):  # also NaN
+        raise ValueError(f"{name} must be a positive number of seconds, got {raw!r}")
+    return value
 
 
 def _temperature(raw: str) -> float | None:

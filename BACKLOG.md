@@ -207,13 +207,13 @@ doesn't diff every file.
 - [ ] **Time visuals on pages without a screenshot.** *(2026-12-08)* Load times come from the
   judge's captures, so only pages with a Tableau screenshot are timed. Drawing every page once,
   with the same engine watch, would time them all, at about 5 s per page plus the slow ones.
-- [ ] **A model call that never answers hangs the run forever.** *(seen 2026-12-08, DEVLOG)*
-  `llm/client.build_chat_model` sets no timeout, and `AzureChatOpenAI` defaults to
+- [x] **A model call that never answers hangs the run forever.** *(seen and resolved 2026-12-08,
+  DEVLOG "Model calls get a time limit"; verified 2026-12-08 against a local server that never
+  answers)* `llm/client.build_chat_model` set no timeout, and `AzureChatOpenAI` defaults to
   `timeout=None`, which the OpenAI client takes as "wait forever". A Book1 refinement sat on the
   agent's 8th call of round 1 for over 3 hours, its only open connection the Azure OpenAI
-  endpoint, its Desktop held open. Give every call a timeout (a setting in `.env`, kept in sync
-  with `.env.example`), so an unanswered call fails like any other provider error and the step
-  degrades as it already does. The value has to allow a long reasoning call with images.
+  endpoint, its Desktop held open. Each attempt now waits at most `T2PBI_AZURE_OPENAI_TIMEOUT`
+  (default 120 s), with 2 retries; a call that gets no answer fails like any provider error.
 - [ ] **A run that measured nothing reads as a clean one.** *(seen 2026-12-08, DEVLOG)* Both of
   Book1's captures failed ("Host is not ready to accept operations", about 150 s each). The run
   reported them as INFO, found 0 problems, ran 0 rounds, "score 0 -> 0", and exited 0. On Book1

@@ -339,7 +339,7 @@ html { scroll-behavior: smooth; }
     {"label": "Refine, in rounds", "note": "opt-in: --refine", "rows": [11, 16]}
   ],
   "tools": {
-    "llm": {"short": "LLM", "name": "Azure OpenAI", "family": "llm", "what": "The chat model in MigrationContext.chat_model. Required; an unusable answer takes the step's failure path, which is reported."},
+    "llm": {"short": "LLM", "name": "Azure OpenAI", "family": "llm", "what": "The chat model in MigrationContext.chat_model. Required; an unusable answer takes the step's failure path, which is reported, and so does no answer: each attempt waits at most 120 s (T2PBI_AZURE_OPENAI_TIMEOUT), with 2 retries."},
     "bridge": {"short": "Bridge", "name": "Desktop Bridge CLI", "family": "pbi", "what": "Microsoft's @microsoft/powerbi-desktop-bridge-cli: opens, reloads, screenshots and closes Power BI Desktop. Reloads the report from disk, never the model."},
     "mcp": {"short": "MCP", "name": "Authoring MCP server", "family": "pbi", "what": "Microsoft's @microsoft/powerbi-modeling-mcp, connected to a running Desktop's model engine: loads the data, runs and validates DAX. Needs its EULA accepted by the operator."},
     "tom": {"short": "TOM", "name": "tmdl-validate", "family": "pbi", "what": "tools/tmdl-validate: a .NET 8 program that loads the TMDL with Microsoft's serializer (TOM) and reports errors with file and line."},
@@ -355,6 +355,7 @@ html { scroll-behavior: smooth; }
     "local": "local"
   },
   "changes": [
+    {"date": "8 Dec", "text": "Every model call has a time limit: each attempt waits at most 120 s (T2PBI_AZURE_OPENAI_TIMEOUT), with 2 retries, so a call Azure never answers fails like any provider error after about 6 minutes, instead of holding the run (one waited 3 hours). The live log shows a failed call.", "nodes": ["translate_expressions", "map_visuals", "assess", "fix_round"]},
     {"date": "8 Dec", "text": "A page is captured once its own visuals have loaded: assess watches Desktop's model engine and waits while the page's queries run, up to 3 minutes per page (max_page_wait), then captures it anyway and tells the judge which visuals were still loading. A page that never holds still (a map) is captured in a second Desktop opened on it. Visuals taking 5 s or more are timed (load_times), in the report and as the agent's context. A page that couldn't be judged keeps its problems as they were (unmeasured). The project opens on its first page that isn't a tooltip.", "nodes": ["assess", "reconcile", "fix_round", "assemble"]},
     {"date": "7 Dec", "text": "Refinement works in rounds (the owner's design): assess everything into one issue list ranked by severity, let the agent fix the most severe five at once, reopen Desktop, assess everything again and reconcile the whole list. Every round is kept as one commit; a regression is a new problem; the run ends on the best round Desktop opened. Untranslated calculations and broken measures are model problems of their own. pick_item, fix_item and review_item (the per-change gate) are gone.", "nodes": ["assess", "reconcile", "plan_round", "fix_round", "sync_desktop", "finalize_refine"]},
     {"date": "7 Dec", "text": "A project Desktop refuses is refined: it is the agent's only work item (Desktop's message, the TMDL of the objects it names, an image of the dialog, and open_in_desktop to try a fix). Once a change makes it open, assess runs again for the pages.", "nodes": ["assess", "fix_item", "review_item", "finalize_refine"]},
@@ -499,7 +500,7 @@ html { scroll-behavior: smooth; }
      "reads": ["problems", "round"], "writes": ["round", "round_targets", "agent_summary", "agent_error", "round_skipped", "issues"], "context": ["round_size"],
      "tools": [],
      "code": ["refine/problems.py"]},
-    {"id": "fix_round", "row": 15, "col": 1, "kind": "agent", "card": "agent fixes them together", "changed": "7 Dec",
+    {"id": "fix_round", "row": 15, "col": 1, "kind": "agent", "card": "agent fixes them together", "changed": "8 Dec",
      "does": "One agent conversation for the round: the numbered targets, the rest of the list as context, and their evidence: per page the Tableau facts, what the page shows now, both pictures and its slow visuals' load times (as context); per model object its TMDL, what Tableau computes and the translator's rules; what Desktop said if it refuses the project. It plans which targets share a cause, edits the report's PBIR files (each saved whole, as a JSON object) and the model's measures and calculated columns (each save validated, a model save also by Desktop's engine), and reports on each: fixed, tried, or skipped with a reason. The round's line in the report gives its model calls and tokens by kind: input, of which cached, and output, of which reasoning.",
      "reads": ["problems", "findings", "round", "round_targets", "workbook", "model", "input_path", "pbip_path", "out_dir", "issues", "untranslated", "references", "load_times", "desktop_status", "desktop_pid", "desktop_refusal"], "writes": ["agent_summary", "agent_error", "round_skipped", "issues"], "context": ["chat_model", "max_round_steps", "max_desktop_probes"],
      "tools": [["llm", "the agent: plans and makes tool calls"], ["author", "looks up roles, formatting, literals; validates each report save"], ["tom", "validates each model save"], ["mcp", "the engine checks the DAX changed since the last commit"], ["bridge", "open_in_desktop: does the project open now? (while refused)"]],
@@ -821,7 +822,7 @@ html { scroll-behavior: smooth; }
     const h = location.hash.replace(/^#/, "");
     return h.startsWith("node-") ? fromSlug(h.slice(5)) : null;
   };
-  select(nodes.has(fromAddress()) ? fromAddress() : "fix_item", true);
+  select(nodes.has(fromAddress()) ? fromAddress() : "fix_round", true);
   window.addEventListener("hashchange", () => { const id = fromAddress(); if (id && nodes.has(id)) select(id, true); });
 })();
 </script>
@@ -903,7 +904,7 @@ html { scroll-behavior: smooth; }
 <section id="llm">
   <div class="section-head">
     <h2>Where the LLM is called</h2>
-    <p>Two places in the first pass, two more in refinement (<code>--refine</code>), all reading the chat model from <code>runtime.context</code>. The LLM is required: the CLI won't run without Azure OpenAI. Every answer is re-checked in code, and an unusable one takes a failure path that is reported, so a misbehaving LLM never produces a broken file. Tests and offline scoring use <code>NoAnswerChat</code>, a stand-in that never answers, which takes exactly those paths.</p>
+    <p>Two places in the first pass, two more in refinement (<code>--refine</code>), all reading the chat model from <code>runtime.context</code>. The LLM is required: the CLI won't run without Azure OpenAI. Every answer is re-checked in code, and an unusable one takes a failure path that is reported, so a misbehaving LLM never produces a broken file. So does no answer: each attempt at a call waits at most 120 s (<code>T2PBI_AZURE_OPENAI_TIMEOUT</code>), with 2 retries, so a call Azure never answers fails after about 6 minutes instead of holding the run (one waited 3 hours before the limit). Tests and offline scoring use <code>NoAnswerChat</code>, a stand-in that never answers, which takes exactly those paths.</p>
   </div>
   <div class="table-wrap">
     <table>
@@ -913,7 +914,7 @@ html { scroll-behavior: smooth; }
           <td class="llm">translate_expressions ⇄ validate_expressions</td>
           <td>One Tableau formula → one DAX expression (a measure, or a calculated column with the row-context prompt), given every table, column, measure and parameter name, each datasource's own field names, and, for a table calculation, the columns each sheet computes it along and their order (<span class="mono">view_contexts</span>, up to 10 views). Constants and quick table calcs are never asked: they're written in code.</td>
           <td><code>check_dax</code> in <code>validate_expressions</code> rejects, with a recipe, then sends back on the <code>repair</code> route, up to <code>max_translation_attempts</code> (default 2): empty or BLANK() answers, unbalanced delimiters, a circular dependency (self-reference, a column grouping its own table, a CALCULATE keeping the row's filters), a bare column in a measure, a DATE day before the 1st, reserved VAR names, juxtaposed operands, Tableau's row count as a column, RELATED with no relationship, a measure in a CALCULATE True/False filter. Unknown references → warning only.</td>
-          <td><code>no_llm</code> route → <code>flag_untranslated</code>: stays <code>BLANK()</code>, warning. Budget spent → ERROR, still <code>BLANK()</code>.</td>
+          <td>A provider error, no answer or an empty one is recorded per field and sent back for repair like a rejected one; after the last attempt it is an ERROR and the calculation stays <code>BLANK()</code>.</td>
         </tr>
         <tr>
           <td class="llm">LLMVisualRouter</td>
@@ -922,21 +923,21 @@ html { scroll-behavior: smooth; }
           <td>The rules' own decision (<code>DefaultRouter</code>, the router's fallback): the worksheet is skipped with a warning.</td>
         </tr>
         <tr>
-          <td class="llm">fix_item (refinement agent)</td>
-          <td>Fix one page: given the Tableau facts, the page as it is, the problems, the review's reasons on a retry and, with Desktop, both pictures. Reads and writes the report's <code>page.json</code> / <code>visual.json</code> files whole (<code>refine/report_files.py</code>, page and visual files only), looking up roles, formatting and literals with Microsoft's <code>powerbi-report-author</code>; adds, replaces or deletes the model's measures and calculated columns one TMDL object at a time (<code>refine/model_files.py</code>); at most <code>max_agent_steps</code> model calls (default 25).</td>
-          <td>Every save is validated (PBIR validator + model references; a model save also by the TMDL validator and, with Desktop open, by the model engine on what changed since the last commit) and the errors go back to the agent to repair. Writes outside the page files, invalid JSON, a renamed file, a data column or a partition are refused. Then <code>review_item</code>: no new validator error, no passing check broken, a target fixed (a check or a validator error), picture not worse — else <code>git</code> revert.</td>
-          <td>The run ends early (provider error or budget); whatever it changed still goes to the review.</td>
+          <td class="llm">fix_round (refinement agent)</td>
+          <td>Fix the round's targets, the most severe problems on the list (<code>round_size</code>, default 5), together, with the rest of the list as context. Given their evidence: per page the Tableau facts, the page as it is, both pictures and its slow visuals' load times; per model object its TMDL, what Tableau computes and the translator's rules; what Desktop said if it refuses the project. Reads and writes the report's <code>page.json</code> / <code>visual.json</code> files whole (<code>refine/report_files.py</code>, page and visual files only), looking up roles, formatting and literals with Microsoft's <code>powerbi-report-author</code>; adds, replaces or deletes the model's measures and calculated columns one TMDL object at a time (<code>refine/model_files.py</code>); at most <code>max_round_steps</code> model calls per round (default 60). Ends by saying, per target, FIXED, TRIED or SKIPPED with a reason.</td>
+          <td>Every save is validated (PBIR validator + model references; a model save also by the TMDL validator and, with Desktop open, by the model engine on what changed since the last commit) and the errors go back to the agent to repair. Writes outside the page files, content that isn't one JSON object, a renamed file, a visual's changed <code>t2pbi.sheet</code> annotation, a data column or a partition are refused; a tool call whose arguments aren't valid JSON is answered with where it breaks. What it said isn't taken on trust: the next assessment measures every target (resolved, still open) and finds what it broke (new).</td>
+          <td>The run ends early (a provider error, no answer within the time limit, or the budget); whatever it changed is assessed like any round.</td>
         </tr>
         <tr>
-          <td class="llm">visual judge (assess, review_item)</td>
-          <td>Compare the user's screenshots of the Tableau sheet (one folder per sheet, one or more views) with the Desktop screenshot of the page on a fixed rubric: score 0–10 and the mismatches. Told the page's data facts (which visuals the model engine says have no data), so an empty visual isn't guessed at.</td>
-          <td>JSON parsed and clamped; a soft gate only (a drop of more than 1 point refuses a change), never the only evidence for a fix that checks can measure.</td>
-          <td>No Desktop or no user screenshot of the page (thumbnails don't count), or a page that never stops changing (a map still drawing: captured until two shots agree, at most 5): that page is reviewed with the checks and data facts alone.</td>
+          <td class="llm">visual judge (assess)</td>
+          <td>Compare the user's screenshots of the Tableau sheet (one folder per sheet, one or more views) with the Desktop screenshot of the page on a fixed rubric: score 0–10 and the mismatches. Told the page's data facts (which visuals the model engine says have no data), so an empty visual isn't guessed at, and which visuals were still loading when the page was captured.</td>
+          <td>JSON parsed and clamped. Each mismatch is a problem on the list, by criterion (chart type, fields, date granularity, colour S2; layout S3; title S4), marked soft: an LLM's finding is noisy.</td>
+          <td>No Desktop or no user screenshot of the page (thumbnails don't count): not compared with a picture. A page with no picture of it done (it never held still, even in a Desktop opened on it), every visual on it still loading after <code>max_page_wait</code> (3 minutes), a provider error or no answer: not judged this round, and its judge problems carried over as they were.</td>
         </tr>
       </tbody>
     </table>
   </div>
-  <p class="mono" style="font-size:13px;color:var(--muted)">env: T2PBI_AZURE_OPENAI_ENDPOINT (required) · _DEPLOYMENT (gpt-4o) · _API_VERSION · _API_KEY (else Entra ID via DefaultAzureCredential) · _TEMPERATURE (0; "default" for reasoning models) · refinement needs a deployment that takes tool calls and images</p>
+  <p class="mono" style="font-size:13px;color:var(--muted)">env: T2PBI_AZURE_OPENAI_ENDPOINT (required) · _DEPLOYMENT (gpt-4o) · _API_VERSION · _API_KEY (else Entra ID via DefaultAzureCredential) · _TEMPERATURE (0; "default" for reasoning models) · _RESPONSES_API (false; reasoning models need it for the agent's tool calls) · _TIMEOUT (120 s per attempt, 2 retries) · refinement needs a deployment that takes tool calls and images</p>
 </section>
 
 <!-- 5. GOTCHAS -->
@@ -1092,7 +1093,7 @@ python scripts\snapshot_outputs.py compare a.json b.json</pre>
 </section>
 
 <footer>
-  Checked against <span class="mono">main</span> after page captures began waiting for their own visuals' queries (3 minutes per page), timing slow visuals, and getting a Desktop of their own when they won't hold still, 8 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
+  Checked against <span class="mono">main</span> after every model call got a time limit (120 s per attempt, 2 retries) and the LLM table was brought up to date with refinement in rounds, 8 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
 </footer>
 
 </div>

@@ -23,6 +23,7 @@ from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
 
+from t2pbi.llm.client import provider_error_message
 from t2pbi.observe.usage import Usage
 
 # Report issues from these stages are printed as they're produced (the refinement's decisions).
@@ -95,6 +96,11 @@ class LiveLog(BaseCallbackHandler):
         running = [name for name, _ in self._steps.values()]
         step = running[-1] if running else "?"
         self._usage[step] = self._usage.get(step, Usage()) + usage
+
+    def on_llm_error(self, error, **kwargs) -> None:
+        # After the OpenAI client's own retries, which no event shows: a call that got no answer
+        # within its time limit, every attempt (t2pbi.llm.client), ends here.
+        self._print(f"    model call failed: {provider_error_message(error)}")
 
     def on_tool_start(self, serialized, input_str, *, run_id, inputs=None, **kwargs) -> None:
         name = (serialized or {}).get("name") or "tool"

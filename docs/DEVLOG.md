@@ -9,6 +9,57 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-08 — Model calls get a time limit
+
+**The problem.** A Book1 refinement sat on the agent's 8th model call of round 1 for over 3 hours
+(the next entry). Its only open connection was to the Azure OpenAI endpoint, with no Bridge or MCP
+process running, and its Desktop stayed open. `build_chat_model` set no timeout, and
+`AzureChatOpenAI` defaults to `timeout=None`. The OpenAI client takes an explicit `None` as "no
+limit" (its own default, when nothing is passed, is 600 s). So one request Azure never answered
+stopped the run for good.
+
+**What was decided:**
+- **Each attempt waits at most `T2PBI_AZURE_OPENAI_TIMEOUT` seconds, default 120.** The
+  default comes from 116 real calls in the 7 Dec runs (Phoenix), agent and judge included:
+  median 6.2 s, p90 17.5 s, p99 31.8 s, max 38.7 s. So 120 s is about three times the slowest.
+- **The client's 2 retries stay, now set explicitly** (`llm/client.MAX_RETRIES`). A hung request
+  is most likely a lost answer, and a new attempt usually gets one. Worst case per call: 3 × 120 s
+  plus about 1.5 s of backoff, about 6 minutes.
+- **Connecting gets 10 s**, so an endpoint that can't be reached fails fast, not after the answer
+  limit.
+- **There is no "unlimited".** A value that isn't a positive number is an error: unlimited is
+  what hung the run.
+
+**Why the limit is per attempt, and why it works as one for the whole answer.** The timeout is
+httpx's read limit: the longest wait for the next bytes. Our calls don't stream, so nothing
+arrives until the whole answer is ready. A streaming call would need a total limit instead.
+
+**Nothing else had to change.** Every caller already catches any exception and degrades:
+- the translator: the calculation stays `BLANK()`, with the error;
+- the router: the rules' own decision;
+- the judge: "Not judged", and the page is unmeasured;
+- the agent: "Agent run ended early", and the round's changes are assessed.
+
+A timeout is one more such exception. langchain-openai re-raises the client's `APITimeoutError` as
+its own subclass, `OpenAITimeoutError`, which is the name in the report. The live log now prints
+`model call failed: …` (`on_llm_error`). The OpenAI client's retries happen inside it, so no event
+shows them: the line comes after the last one.
+
+**Verified** (`tests/test_llm_client.py`): a local server that accepts connections and never
+answers, as the endpoint, with a 0.3 s limit. The call raised a timeout after 2.3 s, the server
+saw 3 connections (the first attempt and 2 retries), and the live log printed the failure.
+
+**A full Book1 refinement with the limit** (real Desktop and Azure) ran end to end, the first of
+the capture work's version to do so:
+- Both pages were judged (8/10, 5/10) in 61.5 s.
+- Round 1 made 27 model calls in 744 s (873 k tokens, 95% read from the cache). None timed out.
+- Desktop was reopened, and the dashboard was judged again at 5/10.
+- Score 32 → 32, 0 resolved, so the run ended on round 0 and exited 0.
+- **Not explained:** that reassessment took 143 s for one page, against 61.5 s for two. The
+  report lists no slow visual and no second Desktop.
+
+---
+
 ## 2026-12-08 — What a page capture waits for: maps, slow visuals, and a Desktop per page
 
 **The question.** Book1's dashboard was judged in 3 of its 10 assessments (the next entry): "the
@@ -178,8 +229,8 @@ samples/Book1/screenshots`, real Desktop and Azure OpenAI):
 - **Then it hung on a model call for over 3 hours.** The agent's 8th call never returned. The
   run's only open connection was to the Azure OpenAI endpoint, with no Bridge or MCP process
   running. `AzureChatOpenAI` defaults to `timeout=None`, which the OpenAI client takes as no
-  timeout, and `build_chat_model` sets none. Stopped by hand (BACKLOG). Unrelated to the
-  captures, but it means no round of this version has been seen end to end.
+  timeout, and `build_chat_model` sets none. Stopped by hand; fixed the same day (the entry
+  above), where a later run did complete a round.
 
 ## 2026-12-07 — Refinement's cost: what a round spends, and the calls it wasted
 
