@@ -27,7 +27,7 @@ from t2pbi.llm.client import provider_error_message
 from t2pbi.observe.usage import Usage
 
 # Report issues from these stages are printed as they're produced (the refinement's decisions).
-_LIVE_STAGES = {"refine"}
+_LIVE_STAGES = {"refine", "handover"}
 _WIDTH = 160
 
 
@@ -105,6 +105,12 @@ class LiveLog(BaseCallbackHandler):
         # After the OpenAI client's own retries, which no event shows: a call that got no answer
         # within its time limit, every attempt (t2pbi.llm.client), ends here.
         self._print(f"    model call failed: {provider_error_message(error)}")
+
+    def on_custom_event(self, name, data, *, run_id, **kwargs) -> None:
+        from t2pbi.llm.events import UNUSABLE
+
+        if name == UNUSABLE and isinstance(data, dict):  # never silent: the owner's call, 2026-12-09
+            self._print(f"  ! LLM: {data.get('where')}: {data.get('why')}")
 
     def on_tool_start(self, serialized, input_str, *, run_id, inputs=None, **kwargs) -> None:
         name = (serialized or {}).get("name") or "tool"

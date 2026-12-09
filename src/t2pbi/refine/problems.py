@@ -108,6 +108,11 @@ class RoundOutcome(BaseModel):
     opened: bool = Field(default=True, description="Whether Desktop opened the project after the round.")
     commit: str | None = None
     summary: str = Field(default="", description="The agent's own account of the round.")
+    said: dict[str, tuple[str, str]] = Field(
+        default_factory=dict,
+        description="The agent's report on each target: key -> (FIXED | TRIED | SKIPPED, what it said).",
+    )
+    changed: list[str] = Field(default_factory=list, description="The project files the round's commit changed.")
 
 
 def severity(source: ProblemSource, check: str) -> int:

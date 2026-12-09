@@ -43,7 +43,8 @@ def test_the_live_log_follows_steps_agent_calls_and_decisions(book1_sheets_twb, 
 
     log = out.getvalue().splitlines()
     starts = [line[2:] for line in log if line.startswith("> ")]
-    assert starts[0] == "ingest" and starts[-1] == "finalize_refine"
+    assert starts[0] == "ingest" and starts[-2:] == ["finalize_refine", "write_handover"]
+    assert any(line.startswith("  * handover: Handover written") for line in log)
     assert "route_refine" not in starts  # routers aren't steps
     assert any(step.startswith("fix_round: round 1 (") and step.endswith(" problem(s))") for step in starts)
     assert "    model call 1/60" in log

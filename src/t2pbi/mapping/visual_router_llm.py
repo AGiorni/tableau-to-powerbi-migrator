@@ -4,7 +4,8 @@ Implements the ``VisualRouter`` protocol. Given an ambiguous :class:`MappingDeci
 configured chat model to choose the visual type and role assignment from the valid options in the
 catalog, then reconstructs the decision from the model's field names and re-validates it. Any
 failure (no model, provider error, unparseable or worse answer) falls back to the deterministic
-guess, so this can never produce an invalid visual.
+guess, so this can never produce an invalid visual; the decision then says why the LLM's choice
+wasn't used (``llm_unused``), and the mapper reports it (never silently, DEVLOG 2026-12-09).
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import json
 from typing import Any
 
 from t2pbi.ir.powerbi_ir import PBIFieldRef
-from t2pbi.llm import message_text
+from t2pbi.llm import message_text, provider_error_message
 from t2pbi.mapping.visual_catalog import VISUAL_CATALOG, enforce_wells
 from t2pbi.mapping.visual_decision import DecisionSource, DefaultRouter, MappingDecision
 
@@ -47,15 +48,22 @@ class LLMVisualRouter:
         for field in decision.ambiguity.available_fields:
             index.setdefault(field.property, field)
         parsed = self._ask(decision, index)
-        if parsed is None:
-            return self._fallback.resolve(decision)
+        if isinstance(parsed, str):
+            return self._fallback.resolve(decision).model_copy(update={"llm_unused": parsed})
 
         visual_type, wells, rationale, confidence = parsed
         wells, _ = enforce_wells(visual_type, wells)
         spec = VISUAL_CATALOG.get(visual_type)
         # Reject an unknown, empty, or under-specified answer; keep the deterministic guess instead.
-        if spec is None or not wells or any(not wells.get(r) for r in spec.required):
-            return self._fallback.resolve(decision)
+        why = None
+        if spec is None:
+            why = f"it chose {visual_type!r}, which isn't a known visual type"
+        elif not wells:
+            why = f"it bound no field it was given to {visual_type!r}"
+        elif missing := [r for r in spec.required if not wells.get(r)]:
+            why = f"it left {visual_type!r}'s required role(s) {', '.join(missing)} empty"
+        if why is not None:
+            return self._fallback.resolve(decision).model_copy(update={"llm_unused": why})
 
         return decision.model_copy(
             update={
@@ -69,7 +77,9 @@ class LLMVisualRouter:
 
     def _ask(
         self, decision: MappingDecision, index: dict[str, PBIFieldRef]
-    ) -> tuple[str, dict[str, list[PBIFieldRef]], str, float] | None:
+    ) -> tuple[str, dict[str, list[PBIFieldRef]], str, float] | str:
+        """The model's choice, or why there is none to use."""
+
         from langchain_core.messages import HumanMessage, SystemMessage
 
         assert decision.ambiguity is not None
@@ -91,12 +101,13 @@ class LLMVisualRouter:
             response = self._chat.invoke(
                 [SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=user)]
             )
-        except Exception:  # noqa: BLE001 - degrade gracefully on any provider error
-            return None
+        except Exception as exc:  # noqa: BLE001 - degrade gracefully on any provider error, and say so
+            return f"the model call failed: {provider_error_message(exc)}"
         content = message_text(response)
         if not content:
-            return None
-        return _parse(content, index)
+            return "the answer was empty"
+        parsed = _parse(content, index)
+        return parsed if parsed is not None else f"the answer wasn't the JSON asked for: {content[:160]!r}"
 
 
 def _parse(

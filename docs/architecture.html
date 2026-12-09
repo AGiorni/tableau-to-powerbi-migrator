@@ -336,7 +336,8 @@ html { scroll-behavior: smooth; }
     {"label": "Write the project", "note": "first pass", "rows": [6, 7]},
     {"label": "Validate the files", "note": "first pass", "rows": [8, 9]},
     {"label": "Open in Desktop", "note": "every run", "rows": [10, 10]},
-    {"label": "Refine, in rounds", "note": "opt-in: --refine", "rows": [11, 17]}
+    {"label": "Refine, in rounds", "note": "opt-in: --refine", "rows": [11, 17]},
+    {"label": "Hand over", "note": "every run that opened Desktop", "rows": [18, 18]}
   ],
   "tools": {
     "llm": {"short": "LLM", "name": "Azure OpenAI", "family": "llm", "what": "The chat model in MigrationContext.chat_model. Required; an unusable answer takes the step's failure path, which is reported, and so does no answer: each attempt waits at most 120 s (T2PBI_AZURE_OPENAI_TIMEOUT), with 2 retries."},
@@ -355,6 +356,7 @@ html { scroll-behavior: smooth; }
     "local": "local"
   },
   "changes": [
+    {"date": "9 Dec", "text": "Every run that opened Desktop ends with write_handover: the developer's brief (handover.md: what each page is for, data, model, what's still open and why) and the problem ledger (problems.csv/json: every problem, when and how it was addressed). Every LLM failure is shown (the owner's call): an answer a step couldn't use is a custom event the live log prints (! LLM) and the run recorder lists, with failed calls and the OpenAI client's retried attempts; the visual router no longer hides its failures. The agent's report per target and each round's changed files are kept (round_said; RoundOutcome.said, .changed). scripts/run_example.py runs local examples into a folder per run.", "nodes": ["write_handover", "fix_round", "reconcile", "map_visuals", "validate_expressions", "judge_pages"]},
     {"date": "9 Dec", "text": "Rounds aren't scored any more (the owner's decision): each look of the judge finds differences the last one didn't, mostly ones that were always there, and comparing scores ended both real Book1 runs on round 0, the agent's work undone. Refinement runs 5 rounds (max_rounds) and ends on the latest round that opens and validates (final_round).", "nodes": ["reconcile", "finalize_refine"]},
     {"date": "9 Dec", "text": "The visual judge is a node of its own (judge_pages) and reviews each page element by element: it is given the Tableau facts and the Power BI page's files besides both pictures, states what the page is for, reviews every element (a dashboard's sheets, filter cards and text objects, ids from the workbook), and rates each difference S1–S4 itself (the owner's decision). Its earlier findings come back by key to confirm or clear; a finding an exact check measures is dropped. Two pages at a time. assess now only captures; the agent gets each page's intent. Independent of the agent: it never sees its conversation.", "nodes": ["assess", "judge_pages", "fix_round"]},
     {"date": "8 Dec", "text": "Refinement runs on a fixed budget of rounds (max_rounds, now 7; the owner's decision): a round that doesn't improve the score no longer stops the run, since the judge may find more on the pages a round changed. The project still ends on the best round Desktop opened.", "nodes": ["reconcile", "finalize_refine"]},
@@ -405,6 +407,7 @@ html { scroll-behavior: smooth; }
     "agent_summary": "The agent's one-line account of the round; the commit message.",
     "agent_error": "Why the agent's run ended early, if it did.",
     "round_skipped": "The targets the agent skipped with a reason; they are set aside.",
+    "round_said": "The agent's report on each target: FIXED, TRIED or SKIPPED, and what it said; reconcile keeps it with the round, for the problem ledger.",
     "final_round": "The round the project ends on: the latest that opens and validates (Desktop opens it, no S0 open after it).",
     "llm_stopped": "Why the run stopped, when the LLM stopped answering (2 calls in a row with no answer): the CLI exits 2. None: it didn't.",
     "issues": "Everything any node found: the migration report. Appended to, never replaced."
@@ -511,17 +514,17 @@ html { scroll-behavior: smooth; }
      "fails": "A provider error, no answer, or an answer with no readable JSON or no score: the page isn't judged this round, and its judge problems are carried over as they were. Items of an answer it can't use (an unknown aspect, no severity) are dropped one by one and listed in the record. While Desktop can't measure, nothing is judged."},
     {"id": "reconcile", "row": 14, "col": 1, "card": "revise the list, commit the round", "changed": "9 Dec",
      "does": "Goes through the whole issue list again with what the assessment found (a problem it couldn't measure is carried over as it was): a problem no longer found is resolved, one still found is open (an attempt more if the round targeted it), one found for the first time is new. A problem targeted twice without success, or skipped by the agent with a reason, is set aside. Ranks by severity (S0 doesn't open or validate, S1 missing or empty, S2 wrong meaning, S3 wrong behaviour or slice, S4 looks different), then by the pages it reaches. Commits the round's files, with what was resolved and what is new. Rounds aren't scored (the owner's decision, 9 Dec): each look of the judge finds more, mostly what was always there.",
-     "reads": ["problems", "findings", "measured", "unmeasured", "round", "round_targets", "round_skipped", "rounds", "desktop_status", "agent_summary", "pbip_path", "refine_baseline"], "writes": ["problems", "rounds", "issues"], "context": ["max_attempts"],
+     "reads": ["problems", "findings", "measured", "unmeasured", "round", "round_targets", "round_skipped", "round_said", "rounds", "desktop_status", "agent_summary", "pbip_path", "refine_baseline"], "writes": ["problems", "rounds", "issues"], "context": ["max_attempts"],
      "tools": [["git", "one commit per round"]],
      "code": ["refine/problems.py", "refine/workspace.py"]},
     {"id": "plan_round", "row": 15, "col": 1, "card": "the most severe five", "changed": "7 Dec",
      "does": "Takes the most severe open problems the agent can work on (then the ones reaching more pages) as the next round's targets. The agent decides how to group them.",
-     "reads": ["problems", "round"], "writes": ["round", "round_targets", "agent_summary", "agent_error", "round_skipped", "issues"], "context": ["round_size"],
+     "reads": ["problems", "round"], "writes": ["round", "round_targets", "agent_summary", "agent_error", "round_skipped", "round_said", "issues"], "context": ["round_size"],
      "tools": [],
      "code": ["refine/problems.py"]},
     {"id": "fix_round", "row": 16, "col": 1, "kind": "agent", "card": "agent fixes them together", "changed": "9 Dec",
      "does": "One agent conversation for the round: the numbered targets, the rest of the list as context, and their evidence: per page what it is for (the judge's reading), the Tableau facts, what the page shows now, both pictures and its slow visuals' load times (as context); per model object its TMDL, what Tableau computes and the translator's rules; what Desktop said if it refuses the project. It plans which targets share a cause, edits the report's PBIR files (each saved whole, as a JSON object) and the model's measures and calculated columns (each save validated, a model save also by Desktop's engine), and reports on each: fixed, tried, or skipped with a reason. The round's line in the report gives its model calls and tokens by kind: input, of which cached, and output, of which reasoning.",
-     "reads": ["problems", "findings", "round", "round_targets", "workbook", "model", "input_path", "pbip_path", "out_dir", "issues", "untranslated", "references", "load_times", "intents", "desktop_status", "desktop_pid", "desktop_refusal"], "writes": ["agent_summary", "agent_error", "round_skipped", "issues"], "context": ["chat_model", "max_round_steps", "max_desktop_probes"],
+     "reads": ["problems", "findings", "round", "round_targets", "workbook", "model", "input_path", "pbip_path", "out_dir", "issues", "untranslated", "references", "load_times", "intents", "desktop_status", "desktop_pid", "desktop_refusal"], "writes": ["agent_summary", "agent_error", "round_skipped", "round_said", "issues"], "context": ["chat_model", "max_round_steps", "max_desktop_probes"],
      "tools": [["llm", "the agent: plans and makes tool calls"], ["author", "looks up roles, formatting, literals; validates each report save"], ["tom", "validates each model save"], ["mcp", "the engine checks the DAX changed since the last commit"], ["bridge", "open_in_desktop: does the project open now? (while refused)"]],
      "code": ["refine/agent.py", "refine/report_files.py", "refine/model_files.py", "mapping/expression_translator.py"],
      "fails": "A provider error or the step budget ends the run; whatever it changed is assessed like any round. A tool call whose arguments aren't valid JSON is answered with where the JSON breaks, and the agent goes on; before, such a message was taken for its final answer."},
@@ -536,7 +539,11 @@ html { scroll-behavior: smooth; }
      "reads": ["desktop_pid", "pbip_path", "problems", "rounds", "llm_stopped"], "writes": ["final_round", "desktop_pid", "llm_stopped", "issues"], "context": ["llm_breaker"],
      "tools": [["bridge", "closes Desktop"], ["git", "returns to the latest sound round's files, when the last round isn't one"]],
      "code": ["graph/nodes.py", "refine/problems.py", "refine/workspace.py"]},
-    {"id": "__end__", "label": "END", "row": 18, "col": 1, "kind": "terminal", "card": "MigrationResult · exit 1 / 2 stopped",
+    {"id": "write_handover", "row": 18, "col": 1, "card": "handover brief, problem ledger", "changed": "9 Dec",
+     "does": "Writes the run's deliverables beside the project, at the end of every run that opened Desktop. handover.md, the brief a developer picks the work up from: what each page is for (the judge's reading of the Tableau original), the Tableau sheets on it and the Power BI visuals standing for them; the data (each table's source, columns, relationships); the model (measures and calculated columns as the final build has them, the untranslated ones marked); what is still open and why the accelerator didn't fix it; what each round changed; the first pass's known gaps. problems.csv / problems.json, the ledger: every problem found, where it is, its severity, when it was found, the rounds that targeted it and what the agent said, the round that resolved it and how (the agent's words, the files it changed, its commit), and why it is still open. Assembled from the run's state and files, with no model call.",
+     "reads": ["desktop_status", "final_round", "input_path", "intents", "issues", "judge_scores", "model", "pbip_path", "problems", "references", "rounds", "workbook"], "writes": ["issues"], "context": [], "tools": [],
+     "code": ["refine/handover.py", "refine/ledger.py", "refine/facts.py"]},
+    {"id": "__end__", "label": "END", "row": 19, "col": 1, "kind": "terminal", "card": "MigrationResult · exit 1 / 2 stopped",
      "does": "migrate() returns the .pbip path, the model and the report. Errors still in the project at the end (after refinement, the error-class problems still open in the round the project ends on) make the CLI exit 1. A run the LLM stopped (llm_stopped) makes it exit 2, with the reason on stderr; in the first pass there is no .pbip.",
      "reads": ["pbip_path", "model", "issues", "refine_baseline", "rounds", "final_round", "problems", "llm_stopped"], "writes": [], "context": [], "tools": [],
      "code": ["graph/pipeline.py migrate()", "cli.py"]}
@@ -563,7 +570,7 @@ html { scroll-behavior: smooth; }
     {"from": "validate_pbir", "to": "__end__", "route": "skip", "when": "tests and offline scoring only", "ctx": ["use_desktop"], "shape": ["stub", 35]},
     {"from": "open_desktop", "to": "prepare_workspace", "route": "refine", "when": "--refine, and Desktop opened the project", "ctx": ["refine"], "shape": ["down"]},
     {"from": "open_desktop", "to": "close_desktop", "route": "done", "when": "no --refine, or Desktop refused the project or couldn't be used", "ctx": ["refine"], "shape": ["right", 35]},
-    {"from": "close_desktop", "to": "__end__", "shape": ["stubDown", 14]},
+    {"from": "close_desktop", "to": "write_handover", "shape": ["chanR", 1014, 40, 35, 17]},
     {"from": "prepare_workspace", "to": "assess", "shape": ["down"]},
     {"from": "assess", "to": "judge_pages", "shape": ["down"]},
     {"from": "judge_pages", "to": "reconcile", "shape": ["down"]},
@@ -574,7 +581,8 @@ html { scroll-behavior: smooth; }
     {"from": "fix_round", "to": "sync_desktop", "shape": ["right", 35]},
     {"from": "sync_desktop", "to": "assess", "route": "measure", "when": "Desktop opened the project, or refused it: assess the round", "ctx": [], "shape": ["chanR", 924, 35, 35, 14]},
     {"from": "sync_desktop", "to": "finalize_refine", "route": "lost", "when": "Desktop can't be used any more", "ctx": [], "shape": ["drop", 0, 35, "R", 16]},
-    {"from": "finalize_refine", "to": "__end__", "shape": ["down"]}
+    {"from": "finalize_refine", "to": "write_handover", "shape": ["down"]},
+    {"from": "write_handover", "to": "__end__", "shape": ["down"]}
   ]
 }
 </script>
@@ -947,7 +955,7 @@ html { scroll-behavior: smooth; }
           <td class="llm">LLMVisualRouter</td>
           <td>For worksheets no rule matched: pick a visual type and assign fields to roles, as JSON.</td>
           <td>Rebuilt from field names it was given, run through <code>enforce_wells</code>, rejected if the type is unknown or a required role is empty.</td>
-          <td>The rules' own decision (<code>DefaultRouter</code>, the router's fallback): the worksheet is skipped with a warning.</td>
+          <td>The rules' own decision (<code>DefaultRouter</code>, the router's fallback), and never silently: a WARNING per sheet says why the LLM's choice wasn't used (a failed call, no JSON, a type the catalog doesn't know, a required role left empty).</td>
         </tr>
         <tr>
           <td class="llm">fix_round (refinement agent)</td>
@@ -1054,8 +1062,8 @@ html { scroll-behavior: smooth; }
         <tr><td>llm/client.py</td><td>Builds <code>AzureChatOpenAI</code>, or returns None.</td></tr>
         <tr><td>toolchain.py</td><td>Finds Microsoft's pinned tools (<code>tools/package.json</code>) before anything on PATH.</td></tr>
         <tr><td>fidelity/</td><td>Scores the emitted project against <code>samples/&lt;workbook&gt;/expected.toml</code>: <code>structural</code> (pages, visual types, field bindings, read from the files), <code>numeric</code> (values queried in Desktop vs Tableau's numbers), <code>data</code> (which visuals have no data at all, asked of the model engine: a blank measure, no rows) and <code>visual</code> (LLM judge: Desktop screenshot vs the user's Tableau screenshot; <code>references</code> matches the screenshot folders, one per sheet, to sheets by name); known gaps listed per check. <code>derived</code> builds coverage checks from any workbook, with no oracle: the refinement agent's work list.</td></tr>
-        <tr><td>refine/</td><td><code>problems</code> (the issue list: severity, ranking, reconciling the rounds), <code>review</code> (each source's failing checks, keyed), <code>judge</code> (the visual judge: a page's elements, its prompt, its answer as findings), <code>facts</code> (what a Tableau sheet or dashboard shows, for the agent and the judge), <code>workspace</code> (the output folder as a git repo: baseline, one commit per round), <code>report_files</code> (the page and visual files the agent may read and write), <code>model_files</code> (the model's measures and calculated columns, one TMDL object at a time), <code>agent</code> (the round's brief, tools, one <code>create_agent</code> run per round), <code>pictures</code> (the pages captured for the judge, and where its records go).</td></tr>
-        <tr><td>observe/</td><td>Watching a run: <code>live</code> (a LangChain callback handler printing each graph step and the agent's model and tool calls; passed through <code>MigrationContext.callbacks</code>), <code>phoenix</code> (opt-in OpenTelemetry traces to a local Arize Phoenix, <code>T2PBI_PHOENIX=true</code>).</td></tr>
+        <tr><td>refine/</td><td><code>problems</code> (the issue list: severity, ranking, reconciling the rounds), <code>review</code> (each source's failing checks, keyed), <code>judge</code> (the visual judge: a page's elements, its prompt, its answer as findings), <code>facts</code> (what a Tableau sheet or dashboard shows, for the agent and the judge), <code>ledger</code> (every problem found and what became of it), <code>handover</code> (the developer's brief),<code>workspace</code> (the output folder as a git repo: baseline, one commit per round), <code>report_files</code> (the page and visual files the agent may read and write), <code>model_files</code> (the model's measures and calculated columns, one TMDL object at a time), <code>agent</code> (the round's brief, tools, one <code>create_agent</code> run per round), <code>pictures</code> (the pages captured for the judge, and where its records go).</td></tr>
+        <tr><td>observe/</td><td>Watching a run: <code>live</code> (a LangChain callback handler printing each graph step and the agent's model and tool calls; passed through <code>MigrationContext.callbacks</code>), <code>recorder</code> (the same events as a record: each step's time and phase, each model and tool call, tokens, and every LLM failure: failed calls, retried attempts read from the OpenAI client's log, unusable answers, invalid tool calls), <code>run_report</code> (a run's <code>costs.md</code> and LLM health box), <code>phoenix</code> (opt-in OpenTelemetry traces to a local Arize Phoenix, <code>T2PBI_PHOENIX=true</code>). <code>scripts/run_example.py</code> runs local examples, each into a folder of its own.</td></tr>
         <tr><td>desktop/</td><td>Drives a running Power BI Desktop: <code>bridge</code> (open, screenshot, close via the Desktop Bridge CLI), <code>capture</code> (a page's picture only once two captures in a row agree; a page that never settles is "unsettled" and isn't judged), <code>modeling</code> (refresh, DAX via the Authoring MCP server), <code>session</code> (both, always closing Desktop). Several runs can each have a Desktop of their own: a run's Desktop is the new one with its project file open, and its engine is the one that Desktop started, never "the first Desktop found" or a window title. Windows only; not in CI.</td></tr>
       </tbody>
     </table>
@@ -1120,7 +1128,7 @@ python scripts\snapshot_outputs.py compare a.json b.json</pre>
 </section>
 
 <footer>
-  Checked against <span class="mono">main</span> after refinement stopped scoring rounds and began ending on the latest build that opens and validates (<span class="mono">finalize_refine</span>, <span class="mono">final_round</span>), 9 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
+  Checked against <span class="mono">main</span> after every run began ending with its handover brief and problem ledger (<span class="mono">write_handover</span>), and every LLM failure began being shown (<span class="mono">llm/events.py</span>, <span class="mono">observe/recorder.py</span>), 9 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
 </footer>
 
 </div>

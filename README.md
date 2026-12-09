@@ -196,6 +196,24 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
 - **A project Desktop refuses is the first problem (S0).** The agent gets what Desktop said, and
   can open the project to try a fix; once it opens, the pages are measured with Desktop's
   evidence.
+- **Every run that opens Desktop leaves a handover beside the project:** `handover.md`, a brief
+  for the developer who finishes the work (what each page is for, the data, the model with its
+  untranslated calculations, what's still open and why), and `problems.csv` / `problems.json`,
+  every problem found and what became of it.
+
+### Test runs on the local examples
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_example.py hr_attrition web_traffic
+```
+
+Each example in `samples/local/<example>/` (its workbook and `screenshots/`) is migrated with
+refinement, its packaged data and its screenshots, into `out/<example>/<date>_<id>/`: the
+handover and the problem ledger, `costs.md` (time per phase and per kind of work, model and tool
+calls, tokens, a cost estimate when `T2PBI_PRICE_*` are set), the live log, the report, the
+first-pass and refined builds (`builds/`), and the working project. Its `README.md` opens with the
+LLM health: every call that failed, every attempt the client retried, and every answer a step
+couldn't use, or that there were none.
 
 ### Watching a run
 

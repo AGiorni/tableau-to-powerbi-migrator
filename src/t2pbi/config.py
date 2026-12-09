@@ -67,10 +67,15 @@ class AzureOpenAIConfig:
     # waits forever: a request Azure never answered held a run for over 3 hours (DEVLOG
     # 2026-12-08). The slowest of 116 real calls took 39 s.
     timeout: float = 120.0
+    # How hard a reasoning model thinks: "low", "medium" or "high"; None = the model's default.
+    reasoning_effort: str | None = None
 
     @property
     def is_configured(self) -> bool:
         return bool(self.endpoint and self.deployment)
+
+
+_EFFORTS = ("low", "medium", "high")
 
 
 def load_azure_openai_config() -> AzureOpenAIConfig:
@@ -83,7 +88,54 @@ def load_azure_openai_config() -> AzureOpenAIConfig:
         temperature=_temperature(_setting("T2PBI_AZURE_OPENAI_TEMPERATURE", "0")),
         use_responses_api=_flag("T2PBI_AZURE_OPENAI_RESPONSES_API"),
         timeout=_seconds("T2PBI_AZURE_OPENAI_TIMEOUT", 120.0),
+        reasoning_effort=_effort(_setting("T2PBI_AZURE_OPENAI_REASONING_EFFORT")),
     )
+
+
+def _effort(raw: str) -> str | None:
+    effort = raw.strip().lower()
+    if not effort:
+        return None
+    if effort not in _EFFORTS:
+        raise ValueError(f"T2PBI_AZURE_OPENAI_REASONING_EFFORT must be one of {', '.join(_EFFORTS)}, got {raw!r}")
+    return effort
+
+
+@dataclass(frozen=True)
+class Prices:
+    """What the model costs, in US dollars per 1 million tokens, for the cost estimate of a run
+    (t2pbi.observe.recorder). None when not set: the estimate then gives tokens only. Reasoning
+    tokens are billed as output."""
+
+    input: float | None = None
+    cached_input: float | None = None
+    output: float | None = None
+
+    @property
+    def known(self) -> bool:
+        return self.input is not None and self.output is not None
+
+
+def load_prices() -> Prices:
+    load_env_file()
+    return Prices(
+        input=_price("T2PBI_PRICE_INPUT"),
+        cached_input=_price("T2PBI_PRICE_CACHED_INPUT"),
+        output=_price("T2PBI_PRICE_OUTPUT"),
+    )
+
+
+def _price(name: str) -> float | None:
+    raw = _setting(name)
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if not value >= 0:
+        raise ValueError(f"{name} must be a price in US dollars per 1M tokens, got {raw!r}")
+    return value
 
 
 @dataclass(frozen=True)

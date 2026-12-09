@@ -56,6 +56,9 @@ class MappingDecision(BaseModel):
     confidence: float = 1.0
     rationale: str = ""
     ambiguity: Ambiguity | None = None
+    # Set by an LLM router that fell back to the rules: why the LLM's choice wasn't used (a
+    # failed call, no JSON, a choice the catalog rejects). The mapper reports it.
+    llm_unused: str | None = None
 
 
 class VisualRouter(Protocol):

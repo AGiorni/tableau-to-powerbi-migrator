@@ -44,6 +44,7 @@ from t2pbi.ir.tableau_ir import (
     counted_table,
     strip_brackets,
 )
+from t2pbi.llm.events import report_unusable
 from t2pbi.mapping import data_colors, date_levels, kpi_labels, quick_calcs
 from t2pbi.mapping.model_mapper import row_count_measure_name
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
@@ -139,6 +140,10 @@ def map_visuals(
         if decision.ambiguity is not None:
             reasons = "; ".join(decision.ambiguity.reasons)
             decision = router.resolve(decision)
+            if decision.llm_unused:  # the LLM was asked, and its choice couldn't be used: never silently
+                report.add(IssueSeverity.WARNING, "visual", ws.name,
+                           f"The LLM's choice of visual wasn't used ({decision.llm_unused}); the rules' choice is kept.")
+                report_unusable(f"visual router: {ws.name}", decision.llm_unused)
             if not decision.visual_type or not decision.wells:
                 report.add(
                     IssueSeverity.WARNING,

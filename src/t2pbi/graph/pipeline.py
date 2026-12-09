@@ -20,14 +20,14 @@
            [validate] -> validate_tmdl -> validate_pbir
                             [desktop] -> open_desktop
                                            [refine] -> prepare_workspace -> assess
-                                           [done]   -> close_desktop -> END
+                                           [done]   -> close_desktop -> write_handover -> END
                             [skip]    -> END
            [skip]     -> END
     assess -> judge_pages -> reconcile
                 [round]    -> plan_round -> fix_round -> sync_desktop
                                                            [measure] -> assess
                                                            [lost]    -> finalize_refine
-                [done]     -> finalize_refine -> END
+                [done]     -> finalize_refine -> write_handover -> END
                 [llm_lost] -> stop_without_llm
 
 Every run proves the project opens in Power BI Desktop (``open_desktop``): a project the
@@ -47,7 +47,11 @@ round that opens and validates.
 
 An LLM that stops answering stops the run (``llm_lost`` -> ``stop_without_llm``, which records
 why; t2pbi.llm.breaker): in the first pass before the project is written, in refinement on its
-latest sound round. An unusable *answer* still only degrades the step that asked.
+latest sound round. An unusable *answer* still only degrades the step that asked, and says so
+(t2pbi.llm.events: every callback of the run sees it).
+
+Every run that opened Desktop ends with ``write_handover``: the handover brief and the problem
+ledger beside the project (refine.handover, refine.ledger).
 
 New stages are new nodes; new decisions are new conditional edges. Keep loops and gates in the
 graph, not inside nodes, so they stay visible (``build_graph().get_graph().draw_mermaid()``) and
@@ -120,6 +124,7 @@ def build_graph() -> MigrationGraph:
     graph.add_node("fix_round", nodes.fix_round)
     graph.add_node("sync_desktop", nodes.sync_desktop)
     graph.add_node("finalize_refine", nodes.finalize_refine)
+    graph.add_node("write_handover", nodes.write_handover)
 
     graph.add_edge(START, "ingest")
     graph.add_conditional_edges(
@@ -168,7 +173,7 @@ def build_graph() -> MigrationGraph:
         nodes.route_refine,
         {"refine": "prepare_workspace", "done": "close_desktop"},
     )
-    graph.add_edge("close_desktop", END)
+    graph.add_edge("close_desktop", "write_handover")
     graph.add_edge("prepare_workspace", "assess")
     graph.add_edge("assess", "judge_pages")
     graph.add_edge("judge_pages", "reconcile")
@@ -180,7 +185,8 @@ def build_graph() -> MigrationGraph:
     graph.add_edge("plan_round", "fix_round")
     graph.add_edge("fix_round", "sync_desktop")
     graph.add_conditional_edges("sync_desktop", nodes.route_after_sync, {"measure": "assess", "lost": "finalize_refine"})
-    graph.add_edge("finalize_refine", END)
+    graph.add_edge("finalize_refine", "write_handover")
+    graph.add_edge("write_handover", END)
 
     return graph.compile()
 
@@ -189,7 +195,7 @@ def recursion_limit(context: MigrationContext) -> int:
     """Graph steps one run may take: the straight path, two per expression pass, and six per
     round (plan, fix, reopen, assess, judge, reconcile)."""
 
-    return 33 + 2 * context.max_translation_attempts + 6 * context.max_rounds
+    return 34 + 2 * context.max_translation_attempts + 6 * context.max_rounds
 
 
 def run_config(context: MigrationContext) -> dict:

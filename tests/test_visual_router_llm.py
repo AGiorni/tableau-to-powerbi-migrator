@@ -39,12 +39,15 @@ def test_llm_router_falls_back_on_bad_json(fake_chat):
     assert resolved.confidence <= 0.5
     # Deterministic guess preserved.
     assert {f.property for f in resolved.wells["Rows"]} == {"Segment"}
+    # ... and never silently (DEVLOG 2026-12-09): the decision says why the LLM's choice wasn't used.
+    assert resolved.llm_unused.startswith("the answer wasn't the JSON asked for: 'sorry, not JSON'")
 
 
 def test_llm_router_falls_back_on_provider_error(fake_chat):
     resolved = LLMVisualRouter(fake_chat(RuntimeError("provider down"))).resolve(_ambiguous_decision())
 
     assert resolved.source is DecisionSource.DEFAULT
+    assert resolved.llm_unused == "the model call failed: RuntimeError: provider down"
 
 
 def test_llm_router_rejects_answer_missing_required_role(fake_chat):
@@ -54,6 +57,38 @@ def test_llm_router_rejects_answer_missing_required_role(fake_chat):
 
     assert resolved.source is DecisionSource.DEFAULT
     assert "Y" in resolved.wells
+    assert resolved.llm_unused == "it left 'areaChart''s required role(s) Y empty"
+    unknown = LLMVisualRouter(fake_chat('{"visual_type":"sparkle","roles":{"Y":["Sales"]}}')).resolve(_ambiguous_decision())
+    assert unknown.llm_unused == "it chose 'sparkle', which isn't a known visual type"
+
+
+def test_the_mapper_reports_a_choice_it_couldnt_use(fake_chat, book1_twb, monkeypatch):
+    """No sample sheet is ambiguous today, so one is made so: its rule's decision is marked
+    ambiguous, the LLM is asked, its call fails, and the report says so for that sheet."""
+
+    from t2pbi.ingest import load_workbook
+    from t2pbi.mapping import visual_mapper
+    from t2pbi.mapping.model_mapper import map_model
+    from t2pbi.mapping.report import IssueSeverity, MigrationReport
+    from t2pbi.parse import parse_workbook
+
+    rules = visual_mapper._map_worksheet
+
+    def ambiguous(ws, *args, **kwargs):
+        decision = rules(ws, *args, **kwargs)
+        if decision is None or ws.name != "Sales by Category":
+            return decision
+        return decision.model_copy(update={"ambiguity": Ambiguity(reasons=["made so"], candidates=[decision.visual_type])})
+
+    monkeypatch.setattr(visual_mapper, "_map_worksheet", ambiguous)
+    workbook = parse_workbook(load_workbook(book1_twb))
+    report = MigrationReport()
+    visual_mapper.map_visuals(workbook, map_model(workbook, MigrationReport()).model, report,
+                              router=LLMVisualRouter(fake_chat(RuntimeError("provider down"))))
+
+    warned = [i for i in report.issues if i.severity is IssueSeverity.WARNING and "LLM's choice" in i.message]
+    assert [i.object_name for i in warned] == ["Sales by Category"]
+    assert "(the model call failed: RuntimeError: provider down); the rules' choice is kept" in warned[0].message
 
 
 def test_llm_router_ignores_non_ambiguous_decision(fake_chat):

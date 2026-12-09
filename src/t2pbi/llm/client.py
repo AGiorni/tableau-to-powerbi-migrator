@@ -72,6 +72,8 @@ def build_chat_model(config: AzureOpenAIConfig | None = None) -> Any | None:
         common["temperature"] = config.temperature
     if config.use_responses_api:
         common["use_responses_api"] = True
+    if config.reasoning_effort is not None:  # else the model's own default
+        common["reasoning_effort"] = config.reasoning_effort
 
     if config.api_key:
         return AzureChatOpenAI(api_key=config.api_key, **common)

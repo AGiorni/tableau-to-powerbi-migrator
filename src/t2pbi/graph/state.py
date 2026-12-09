@@ -109,12 +109,14 @@ class MigrationState(BaseModel):
     problems: list[Problem] = Field(default_factory=list)
     rounds: list[RoundOutcome] = Field(default_factory=list)
     # plan_round -> fix_round: the round, its targets (problem keys, most severe first), the agent's
-    # account, and the targets it skipped with a reason (key -> why).
+    # account, the targets it skipped with a reason (key -> why), and its report on each target
+    # (key -> (FIXED | TRIED | SKIPPED, what it said)), which reconcile keeps with the round.
     round: int = 0
     round_targets: list[str] = Field(default_factory=list)
     agent_summary: str = ""
     agent_error: str | None = None
     round_skipped: dict[str, str] = Field(default_factory=dict)
+    round_said: dict[str, tuple[str, str]] = Field(default_factory=dict)
     # finalize_refine: the round the project ends on (the latest that opens and validates).
     final_round: int | None = None
 

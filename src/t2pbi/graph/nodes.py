@@ -36,6 +36,7 @@ from t2pbi.graph.state import MigrationContext, MigrationState
 from t2pbi.ingest import extracts, load_workbook
 from t2pbi.ir.powerbi_ir import PBIMeasure
 from t2pbi.ir.tableau_ir import strip_brackets
+from t2pbi.llm.events import report_unusable
 from t2pbi.mapping import expression_translator, model_mapper, visual_mapper
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_router_llm import LLMVisualRouter
@@ -49,7 +50,10 @@ from t2pbi.refine.agent import (
     run_agent,
 )
 from t2pbi.refine.facts import tableau_facts
+from t2pbi.refine.handover import HandoverInputs
+from t2pbi.refine.handover import render as render_handover
 from t2pbi.refine.judge import JudgeInputs, drop_covered, inventory, judge_all, write_judgement
+from t2pbi.refine.ledger import ledger, write_ledger
 from t2pbi.refine.model_files import ModelFiles
 from t2pbi.refine.problems import (
     JUDGE_CHECK,
@@ -248,6 +252,8 @@ def validate_expressions(state: MigrationState, runtime: Runtime[MigrationContex
                 "Could not produce valid DAX after retries; left as BLANK().",
                 detail=f"{calc.formula} | last errors: {'; '.join(feedback[key])}",
             )
+            report_unusable(f"translator: {calc.display_name}",
+                            f"left BLANK() after {state.translation_attempts} attempt(s): {'; '.join(feedback[key])}")
             untranslated[key] = "measure" if isinstance(measures[key], PBIMeasure) else "column"
         pending, feedback = {}, {}
 
@@ -756,10 +762,14 @@ def judge_pages(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
     found: dict[str, tuple[int, str]] = {}
     for page, judgement in zip(inputs, judged):
         where = pictures.captured_where(state.shots[page.page])
-        if judgement.score is None:
-            report.add(IssueSeverity.INFO, "refine", page.page, f"Not judged: {judgement.error}{where}.")
+        if judgement.score is None:  # the call failed, or its answer had no JSON or no score
+            report.add(IssueSeverity.WARNING, "refine", page.page, f"Not judged: {judgement.error}{where}.")
+            report_unusable(f"judge: {page.page}", f"not judged: {judgement.error}")
             unmeasured.append(f"{page.page}::{JUDGE_CHECK}")
             continue
+        if judgement.dropped:
+            report_unusable(f"judge: {page.page}", f"{len(judgement.dropped)} item(s) of its answer couldn't be used: "
+                            + "; ".join(judgement.dropped)[:400])
         kept, dropped = drop_covered(judgement.found, page.page, page.inventory, page.known)
         scores[page.page] = judgement.score
         if judgement.intent:
@@ -806,7 +816,11 @@ def reconcile(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
             detail="; ".join(p.summary for p in open_now[:20]) or None,
         )
     else:
+        outcome.said = dict(state.round_said)
         outcome.commit = workspace.commit(_round_message(outcome)) or workspace.head()
+        before = state.rounds[-1].commit if state.rounds else None
+        if before and outcome.commit and outcome.commit != before:
+            outcome.changed = workspace.changed_files(before, outcome.commit)
         report.add(
             IssueSeverity.INFO, "refine", f"round {state.round}",
             f"Round {state.round}: {len(outcome.resolved)} resolved, {len(outcome.new)} new, "
@@ -838,6 +852,7 @@ def plan_round(state: MigrationState, runtime: Runtime[MigrationContext]) -> dic
         "agent_summary": "",
         "agent_error": None,
         "round_skipped": {},
+        "round_said": {},
         "issues": report.issues,
     }
 
@@ -899,12 +914,14 @@ def fix_round(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
     if run.error:
         report.add(IssueSeverity.WARNING, "refine", f"round {state.round}",
                    f"Agent run ended early: {run.error} ({cost}).", detail=detail)
+        report_unusable(f"agent: round {state.round}", f"its run ended early: {run.error}")
     else:
         report.add(
             IssueSeverity.INFO, "refine", f"round {state.round}",
             f"Agent ({cost}; {run.tool_calls} tool call(s)): {run.summary or 'no summary'}", detail=detail,
         )
-    return {"agent_summary": run.summary, "agent_error": run.error, "round_skipped": skipped, "issues": report.issues}
+    return {"agent_summary": run.summary, "agent_error": run.error, "round_skipped": skipped, "round_said": said,
+            "issues": report.issues}
 
 
 # The sources check_issues measures in the files; the others need Desktop or the judge.
@@ -1059,6 +1076,33 @@ def finalize_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -
                    "Refinement stopped; the project ends on its latest round that opens and validates.")
         update["llm_stopped"] = stopped
     return {**update, "issues": report.issues}
+
+
+def write_handover(state: MigrationState) -> dict:
+    """The run's deliverables beside the project, at the end of every run that opened Desktop: the
+    handover brief a developer picks the work up from (refine.handover: what each page is for,
+    the data and the model, what is still open and why), and the problem ledger, every problem
+    found and what became of it (refine.ledger), as JSON and CSV."""
+
+    if state.pbip_path is None or state.workbook is None:
+        return {"issues": []}
+    pbip = Path(state.pbip_path)
+    project_dir = pbip.parent
+    rows = ledger(state.problems, state.rounds)
+    write_ledger(rows, project_dir / "problems.json", project_dir / "problems.csv")
+    brief = render_handover(HandoverInputs(
+        workbook_file=Path(state.input_path).name, workbook=state.workbook, model=state.model,
+        project=read_project(project_dir), project_dir=project_dir, pbip_path=pbip,
+        desktop_status=state.desktop_status, problems=state.problems, rounds=state.rounds, ledger=rows,
+        intents=state.intents, judge_scores=state.judge_scores, screenshots=set(state.references),
+        final_round=state.final_round, issues=state.issues,
+    ))
+    (project_dir / "handover.md").write_text(brief, encoding="utf-8")
+    report = MigrationReport()
+    report.add(IssueSeverity.INFO, "handover", "handover",
+               f"Handover written: handover.md and the problem ledger, problems.csv ({len(rows)} problem(s)), "
+               f"in {project_dir}.")
+    return {"issues": report.issues}
 
 
 def _round_message(outcome: RoundOutcome) -> str:

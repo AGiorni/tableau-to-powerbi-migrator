@@ -9,6 +9,64 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-09 — Organised test runs: a folder per run, a handover, a ledger, costs; every LLM failure shown
+
+**The question** (the owner's): the next test runs (HR attrition and web traffic, from
+`samples/local/`, with their screenshots) should leave, per run, everything needed to judge the
+accelerator afterwards: the build before and after refinement; every problem found, where it is,
+whether, when and how it was addressed, and the attempts; a brief a developer could finish the
+work from; and what the run took: time per phase, agent against judge, model and tool calls,
+tokens, a cost estimate. On a stronger model: GPT-astra.
+
+**The owner's decisions:**
+- **GPT-astra** (deployment `gpt-6.2-astra`, the same Azure resource), **reasoning effort high**
+  for every call; tokens only for the cost until prices are known.
+- **Every LLM failure must be visible**: "I am doing this testing to see how well and accurate
+  this pipeline is, so if it happens to fail to use the LLM I need to know." The stop rule stays
+  (2 calls in a row with no answer); everything short of it is now listed, never silent.
+
+**What was built:**
+- **Settings:** `T2PBI_AZURE_OPENAI_REASONING_EFFORT` (low, medium, high; empty = the model's
+  default), passed as `reasoning_effort`; `T2PBI_PRICE_INPUT`, `_CACHED_INPUT`, `_OUTPUT`
+  (US dollars per 1M tokens) for the estimate. `.env`: GPT-astra, effort high, 300 s per attempt
+  (GPT-luna's judge already took 85 s of 120). Its test call answered in 3.3 s.
+- **Every LLM failure shown** (`llm/events.py`, `observe/recorder.py`):
+  - an answer a step couldn't use is a LangChain custom event, `report_unusable(where, why)`:
+    the translator (a calculation left `BLANK()`), the visual router, the judge (a page not
+    judged; items of its answer dropped), the agent (a run that ended early);
+  - **the visual router hid its failures** (BACKLOG): a failed call, no JSON or a rejected choice
+    fell back to the rules without a word. Now the decision carries why (`llm_unused`) and the
+    mapper reports a WARNING per sheet;
+  - the OpenAI client retries a timeout, a 429 or a 5xx inside one call, and no callback sees
+    it: the recorder listens to the client's own log (`openai._base_client`: "Encountered …",
+    then "Retrying request … (retry i of n)") while a run lasts;
+  - the live log prints each (`! LLM: <where>: <why>`); the recorder lists them with failed
+    calls and invalid tool calls; a run's README opens with the LLM health box.
+- **The agent's account, kept**: `fix_round` writes `round_said` (FIXED / TRIED / SKIPPED and what
+  it said, per target); `reconcile` keeps it on the round (`RoundOutcome.said`) with the files the
+  round's commit changed (`.changed`).
+- **A graph node, `write_handover`**, at the end of every run that opened Desktop:
+  `handover.md` (refine.handover: what each page is for, the Tableau sheets and the Power BI
+  visuals, the data, the model with its untranslated calculations marked, what's still open and
+  why, each round, the first pass's gaps) and the problem ledger, `problems.csv` / `.json`
+  (refine.ledger: one row per problem, from where it is to how it was addressed and why not).
+  Deterministic: no model call.
+- **`RunRecorder`** (`observe/recorder.py`): each step's time and phase (first pass, first
+  assessment, round k, end), each model call by run id (not "the latest step": the judge calls
+  two at a time), each tool call by name; `summary()` with the time per phase and per kind of
+  work, tokens by kind per step and phase, tools by name, the cost when priced, the LLM health.
+- **`scripts/run_example.py <example> …`**: `out/<example>/<YYYY-MM-DD_HHMM>_<id>/` with
+  `README.md`, `handover.md`, `problems.*`, `costs.md`, `run_stats.json`, `live.log`,
+  `report.json`, `builds/first-pass` and `builds/refined` (exported from the project's first and
+  last commits, `Workspace.export`), and `project/`. Packaged data: both examples carry Hyper
+  extracts, exported to CSV in `project/data`, which both builds read by absolute path.
+
+**Verified offline:** the tests (a run whose first call times out and whose translator gets empty
+answers goes on, and the recorder, the live log and the console box each show the timeout and the
+four calculations left `BLANK()`; the router's WARNING per sheet; the brief and the ledger from an
+offline Book1 refinement; the builds' export). The first pass is unchanged (snapshot: IDENTICAL).
+The real runs follow.
+
 ## 2026-12-09 — Rounds aren't scored; the project ends on the latest build
 
 **The question.** With the per-element judge, both real Book1 runs ended on round 0, the agent's

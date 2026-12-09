@@ -116,6 +116,30 @@ class Workspace:
         out = self._git("log", "--format=%h%x09%s")
         return [tuple(line.split("\t", 1)) for line in out.splitlines() if "\t" in line]
 
+    def changed_files(self, before: str, after: str) -> list[str]:
+        """The project's files that differ between two commits (paths relative to the project)."""
+
+        self._require()
+        out = self._git("diff", "--name-only", before, after, "--", *self.tracked)
+        return [line.strip() for line in out.splitlines() if line.strip()]
+
+    def export(self, commit: str, destination: str | Path) -> Path:
+        """Write the project's files as they were at ``commit`` into ``destination`` (a folder that
+        opens in Power BI Desktop on its own), leaving the workspace as it is."""
+
+        self._require()
+        dest = Path(destination)
+        dest.mkdir(parents=True, exist_ok=True)
+        archive = dest / ".export.tar"
+        self._git("archive", "--format=tar", f"--output={archive.resolve()}", commit, "--",
+                  *[p for p in self.tracked if self._in(commit, p)])
+        import tarfile
+
+        with tarfile.open(archive) as tar:
+            tar.extractall(dest, filter="data")
+        archive.unlink()
+        return dest
+
     def _require(self) -> None:
         # Never run git here without our own repository: it would act on any enclosing one.
         if not self.exists:

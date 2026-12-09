@@ -71,6 +71,7 @@ def test_graph_shape():
         "fix_round",
         "sync_desktop",
         "finalize_refine",
+        "write_handover",
         "__end__",
     }
     edges = {(e.source, e.target, e.data, e.conditional) for e in graph.edges}
@@ -95,7 +96,7 @@ def test_graph_shape():
     assert ("validate_pbir", "__end__", "skip", True) in edges
     assert ("open_desktop", "prepare_workspace", "refine", True) in edges
     assert ("open_desktop", "close_desktop", "done", True) in edges
-    assert ("close_desktop", "__end__", None, False) in edges
+    assert ("close_desktop", "write_handover", None, False) in edges
     assert ("prepare_workspace", "assess", None, False) in edges
     # Refinement in rounds: measure, reconcile the issue list, fix the most severe, reopen Desktop,
     # measure again.
@@ -110,7 +111,9 @@ def test_graph_shape():
     assert ("fix_round", "sync_desktop", None, False) in edges
     assert ("sync_desktop", "assess", "measure", True) in edges
     assert ("sync_desktop", "finalize_refine", "lost", True) in edges
-    assert ("finalize_refine", "__end__", None, False) in edges
+    assert ("finalize_refine", "write_handover", None, False) in edges
+    # Every run that opened Desktop ends with its handover brief and problem ledger.
+    assert ("write_handover", "__end__", None, False) in edges
 
 
 def test_every_run_translates_with_the_llm(superstore_twb, tmp_path):
@@ -250,7 +253,7 @@ def test_refine_builds_a_workspace_and_an_issue_list(book1_twb, tmp_path, monkey
 
     visited, state = _run(book1_twb, tmp_path, context)
 
-    assert visited[-6:] == ["open_desktop", "prepare_workspace", "assess", "judge_pages", "reconcile", "finalize_refine"]
+    assert visited[-7:] == ["open_desktop", "prepare_workspace", "assess", "judge_pages", "reconcile", "finalize_refine", "write_handover"]
     assert (tmp_path / ".git").is_dir() and state.refine_baseline
     keys = {p.key: p for p in state.problems}
     # From the workbook alone (no oracle). The first pass now binds every field Book1's sheets
@@ -322,7 +325,7 @@ def test_every_run_proves_the_project_opens_in_desktop(superstore_twb, tmp_path,
 
     visited, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat()))
 
-    assert visited[-3:] == ["validate_pbir", "open_desktop", "close_desktop"]
+    assert visited[-4:] == ["validate_pbir", "open_desktop", "close_desktop", "write_handover"]
     assert fake_desktop.opened == [100] and fake_desktop.closed == [100]
     assert state.desktop_status == "open" and state.desktop_pid is None
     # What the engine found wrong is a model error: in the report, and in the facts refinement weighs.
@@ -365,7 +368,7 @@ def test_a_desktop_that_cant_be_used_leaves_the_project_unverified(superstore_tw
 
     visited, state = _run(superstore_twb, tmp_path, MigrationContext(chat_model=NoAnswerChat(), refine=True))
 
-    assert visited[-2:] == ["open_desktop", "close_desktop"]
+    assert visited[-3:] == ["open_desktop", "close_desktop", "write_handover"]
     assert state.desktop_status == "unavailable" and state.refine_baseline is None
     messages = [(i.severity, i.message) for i in state.issues if i.object_name in ("(project)", "desktop")]
     unverified = "The project wasn't verified in Power BI Desktop: Desktop has shown the dialog 'Sign in' for 60s."
@@ -728,12 +731,14 @@ def test_a_round_fixes_a_cause_and_everything_it_caused(book1_sheets_twb, tmp_pa
 
     assert visited[visited.index("prepare_workspace"):] == [
         "prepare_workspace", "assess", "judge_pages", "reconcile",
-        "plan_round", "fix_round", "sync_desktop", "assess", "judge_pages", "reconcile", "finalize_refine",
+        "plan_round", "fix_round", "sync_desktop", "assess", "judge_pages", "reconcile", "finalize_refine", "write_handover",
     ]
     start, first = state.rounds
     assert {RATIO, fact} <= set(start.open)  # found at the start
     assert first.targets == [RATIO]  # the most severe, on the most pages
     assert set(first.resolved) >= {RATIO, fact}
+    assert first.said == {RATIO: ("FIXED", "")}  # the agent's report, kept with the round
+    assert any(path.endswith("Orders.tmdl") for path in first.changed)  # and what the round changed
     assert "1. S1 model (model)::untranslated: measure 'profit ratio'" in chat.briefs[0]
     assert "Tableau computes (an aggregate): sum([Profit])/sum([Sales])" in chat.briefs[0]
     assert "The translator's rules:" in chat.briefs[0]
@@ -772,7 +777,7 @@ def test_a_regression_is_listed_and_the_run_ends_on_the_latest_build(book1_sheet
     assert "Values" not in read_project(out).page(KPI).visuals[0].roles  # the round's build
     still_open = [i.message for i in state.issues if i.message.startswith("Still open:")]
     assert any(k.split("::", 1)[1] in m for k in first.new for m in still_open)  # reported
-    assert visited[-1] == "finalize_refine"
+    assert visited[-1] == "write_handover"
 
 
 def test_a_last_round_that_breaks_the_project_is_undone(book1_sheets_twb, tmp_path, monkeypatch,
@@ -898,7 +903,7 @@ def test_a_desktop_lost_after_a_round_ends_on_the_round_before(book1_sheets_twb,
 
     visited, state = _run(book1_sheets_twb, out, context)
 
-    assert visited[visited.index("fix_round"):] == ["fix_round", "sync_desktop", "finalize_refine"]
+    assert visited[visited.index("fix_round"):] == ["fix_round", "sync_desktop", "finalize_refine", "write_handover"]
     assert state.desktop_status == "unavailable" and state.final_round == 0
     assert "measure 'profit ratio' = BLANK()" in _orders_tmdl(out)  # the unassessed round was undone
     assert any(i.message.startswith("Refinement stopped after round 1") for i in state.issues)
@@ -971,7 +976,7 @@ def test_an_llm_lost_in_refinement_ends_on_the_latest_sound_round(book1_sheets_t
     visited, state = _run(book1_sheets_twb, tmp_path / "out", context)
 
     assert visited[visited.index("fix_round"):] == [
-        "fix_round", "sync_desktop", "assess", "judge_pages", "reconcile", "stop_without_llm", "finalize_refine"]
+        "fix_round", "sync_desktop", "assess", "judge_pages", "reconcile", "stop_without_llm", "finalize_refine", "write_handover"]
     assert state.llm_stopped == "1 model call(s) in a row got no answer (the last: ModelTimeoutError: Request timed out.)"
     assert [r.round for r in state.rounds] == [0, 1] and state.final_round == 1
     stop = [i for i in state.issues if i.stage == "llm"]  # once: finalize_refine doesn't repeat it

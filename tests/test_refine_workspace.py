@@ -84,3 +84,22 @@ def test_the_project_returns_to_a_rounds_files_keeping_the_history(project_dir):
     assert not (pages / "p2").exists() and not (pages / "p3").exists()
     assert [subject for _sha, subject in ws.log()][:3] == ["Final: round 1", "Round 2: worse", "Round 1: tooltip page"]
     assert final and ws.diff() == ""
+
+
+def test_a_commits_build_is_exported_and_its_changes_listed(project_dir, tmp_path_factory):
+    """A run's builds (the first pass, the last round) are folders of their own, and each round
+    says which files it changed."""
+
+    ws = Workspace(project_dir / "Book.pbip")
+    baseline = ws.init()
+    page = project_dir / "Book.Report" / "definition" / "pages" / "p1" / "page.json"
+    page.write_text('{"name": "p1", "type": "Tooltip"}\n', encoding="utf-8")
+    round_1 = ws.commit("Round 1: tooltip page")
+
+    first = ws.export(baseline, tmp_path_factory.mktemp("builds") / "first-pass")
+
+    assert (first / "Book.pbip").is_file() and not (first / "unrelated.txt").exists()
+    assert "Tooltip" not in (first / "Book.Report" / "definition" / "pages" / "p1" / "page.json").read_text(encoding="utf-8")
+    assert not list(first.glob(".export*"))  # no archive left behind
+    assert ws.changed_files(baseline, round_1) == ["Book.Report/definition/pages/p1/page.json"]
+    assert "Tooltip" in page.read_text(encoding="utf-8")  # the workspace is as it was

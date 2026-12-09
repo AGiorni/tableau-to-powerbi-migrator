@@ -282,10 +282,10 @@ doesn't diff every file.
 - [ ] **A blank panel in Book1's "Sales by segment" small multiples.** *(seen 2026-11-26, not yet
   investigated)* The Desktop screenshot shows a fourth, unlabelled panel below the three segments
   — probably rows with an empty Segment. Tableau shows three.
-- [ ] **The LLM visual router hides provider errors.** *(verified 2026-11-26)*
-  `LLMVisualRouter._ask` in [visual_router_llm.py](src/t2pbi/mapping/visual_router_llm.py)
-  returns None on any exception, so a failed call looks like "resolved by default" in the report.
-  Carry the error into the INFO issue, as the translator now does.
+- [x] **The LLM visual router hides provider errors.** *(verified 2026-11-26; resolved 2026-12-09,
+  DEVLOG "Every LLM failure shown")* A failed call, an answer that isn't JSON, or a choice the
+  catalog rejects now sets the decision's `llm_unused`, and the mapper reports a WARNING per
+  sheet and an "LLM: unusable answer" event.
 - [ ] **Grow the test corpus beyond Book1.** Only Book1 has real data; the other samples are
   synthetic. More data-backed workbooks are what turn the fidelity harness from a smoke test into
   a measure. *(2026-11-27: started.)* Five Tableau Public workbooks in `samples/local/`
