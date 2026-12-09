@@ -112,6 +112,33 @@ samples/Book1/screenshots`, real Desktop and Azure OpenAI, the 7-round budget:
 - `judge_pages` took 52 to 85 s, two pages in parallel or one alone; the slowest single call about
   85 s, against the 120 s limit per attempt. A larger dashboard may come near it (BACKLOG).
 
+**The second real run, with the fix** (same command): the loop works, and shows what's left.
+- **Every earlier finding was answered** in every round (none carried over unanswered), each by
+  its reference, at the severity it had: no rating drifted. Rounds resolved 1 to 3 problems each,
+  targets still open were counted, and 2 problems were set aside after two rounds without success.
+- **The score still never beat the start**: 38 → 55 → 45 → 49 → 78 → 76 → 276 → 99, so the run
+  ended on round 0 again. Two causes:
+  - **The judge keeps finding more.** Each look at a page brought 1 to 3 findings it hadn't made
+    before, most on elements the round didn't touch: round 7 first noticed that Sales by segment
+    and Sales by Category use two blues where Tableau uses blue and orange, true from the start.
+    Round 0's score counts only what the first look happened to see, so later rounds are measured
+    against a smaller list than they are scored on.
+  - **A real regression**: round 6 saved the KPI visual with two validator errors (S0, +200), and
+    Desktop's screenshot then failed ("Print metadata is not available"), so neither page was
+    judged. Round 7 fixed them. The agent's saves had been refused for passing `annotations` as
+    an argument of its own, the 2026-12-07 trap.
+- **How much one look varies,** measured: the same dashboard capture (round 7, its files at that
+  commit) judged three times with no earlier findings gave 7, 10 and 8 findings, scores 6, 4 and
+  4. Only 4 of the 11 keys found were in all three looks (36 %), and 2 of those 4 had the same
+  rating each time; one difference moved between aspects (the profit-ratio filter card: "filters"
+  S3 once, "missing" S1 twice).
+- **Cost**: the agent's rounds were 269 k to 884 k tokens (3.4 M in all), the judge's 12 k to
+  20 k a page, about 122 k in all; `judge_pages` 37 to 62 s.
+
+So the judge's findings are specific and its earlier findings stay stable, but what a single look
+adds is about one third repeatable. Comparing rounds by score then compares how much each look
+happened to see. Left for the owner (BACKLOG 4.7, "Rounds aren't compared on the same list").
+
 ## 2026-12-08 — Refinement runs on a fixed budget of rounds
 
 **The owner's decision.** Refinement no longer stops after a round that doesn't improve the

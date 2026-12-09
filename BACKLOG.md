@@ -143,6 +143,19 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        would measure partial progress. *Addressed 2026-12-09 (DEVLOG "The visual judge reviews
        each element"): findings are keyed per element (a dashboard's sheets, filter cards, text
        objects). To close once a real run shows partial progress measured on a dashboard.*
+     - [ ] **Rounds aren't compared on the same list.** *(seen 2026-12-09, two real Book1 runs;
+       DEVLOG "The visual judge reviews each element")* Each look at a page adds findings the
+       judge didn't make before, mostly on elements the round didn't touch, and only about a third
+       of what one look finds is found again by the next (3 looks at one capture: 4 of 11 keys in
+       all). The first assessment's score counts only what its look happened to see, so both runs
+       ended on round 0, the agent's work undone. Options, for the owner to decide:
+       - **Count a finding against every round it was true in:** a new finding on an element whose
+         files the round didn't change was there before, so `best_round` rescores the earlier
+         rounds with it; only one on a changed element counts as the round's regression.
+       - **Several looks per page** (2 or 3, in parallel), keeping a new finding only if most
+         looks make it. The judge is about 5 % of a run's tokens, so 3 looks cost about 10 % more.
+       - **A thorough first look:** several looks at round 0 only, their findings merged, so the
+         starting list is more complete.
      - [ ] **The judge's follow-ups** *(2026-12-09, deferred from the per-element judge; DEVLOG)*:
        - Crops of each visual, cut from the capture by its PBIR position, so small text and
          overlaps are seen at full resolution. Measured on Book1: the capture is Desktop's canvas
