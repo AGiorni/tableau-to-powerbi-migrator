@@ -113,14 +113,10 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
      - Desktop reopens once per round, not per change.
 
      Found by the first real runs (DEVLOG 2026-12-07), for the owner to decide:
-     - [ ] **Ties and hidden regressions.** Two rounds tied at the same score, and "ties go to the
-       later round" ended Book1 on the round where the agent had broken the map. The regression
-       kept its judge key (`judge:fields`, new wording), so it wasn't counted as new. Proposed:
-       break ties by the judge's page scores, then prefer the earlier round; and make a page whose
-       judge score drops a problem in its own right. *The owner's decision (2026-12-07): left as
-       is for now; the corpus runs will show how often the agent makes a page worse.* Since
-       2026-12-08 a round that doesn't improve the score no longer stops the run (a fixed budget
-       of 7 rounds, DEVLOG), so more rounds reach `best_round` and its tie rule matters more.
+     - [x] **Ties and hidden regressions.** *(closed 2026-12-09: rounds aren't scored or compared
+       any more; DEVLOG "Rounds aren't scored")* Two rounds tied at the same score, and "ties go to
+       the later round" ended Book1 on the round where the agent had broken the map. The judge's
+       findings are now per element, so such a regression shows as a new problem in the report.
      - [x] **Tokens: measured, and the wasted calls removed** *(done 2026-12-07; DEVLOG
        "Refinement's cost")*.
        - Each step's and each round's tokens by kind (input, cached, output, reasoning) are in the
@@ -143,19 +139,17 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        would measure partial progress. *Addressed 2026-12-09 (DEVLOG "The visual judge reviews
        each element"): findings are keyed per element (a dashboard's sheets, filter cards, text
        objects). To close once a real run shows partial progress measured on a dashboard.*
-     - [ ] **Rounds aren't compared on the same list.** *(seen 2026-12-09, two real Book1 runs;
-       DEVLOG "The visual judge reviews each element")* Each look at a page adds findings the
-       judge didn't make before, mostly on elements the round didn't touch, and only about a third
-       of what one look finds is found again by the next (3 looks at one capture: 4 of 11 keys in
-       all). The first assessment's score counts only what its look happened to see, so both runs
-       ended on round 0, the agent's work undone. Options, for the owner to decide:
-       - **Count a finding against every round it was true in:** a new finding on an element whose
-         files the round didn't change was there before, so `best_round` rescores the earlier
-         rounds with it; only one on a changed element counts as the round's regression.
-       - **Several looks per page** (2 or 3, in parallel), keeping a new finding only if most
-         looks make it. The judge is about 5 % of a run's tokens, so 3 looks cost about 10 % more.
-       - **A thorough first look:** several looks at round 0 only, their findings merged, so the
-         starting list is more complete.
+     - [x] **Rounds aren't compared on the same list.** *(seen and closed 2026-12-09; DEVLOG "The
+       visual judge reviews each element" and "Rounds aren't scored")* Each look at a page adds
+       findings the judge didn't make before, mostly on elements the round didn't touch (3 looks
+       at one capture: 4 of 11 keys in all), so both Book1 runs ended on round 0. The owner's
+       decision: no score, 5 rounds, the project ends on the latest build that opens and
+       validates; one judge look per page.
+     - [ ] **A round that makes things worse is kept.** *(2026-12-09)* With no score, the project
+       ends on the latest round that opens and validates, on the assumption that each round
+       improves it. A round that breaks a page in a way that still opens and validates (fields
+       dropped, a chart type changed) shows only as new problems in the report. Watch for it in
+       the corpus runs.
      - [ ] **The judge's follow-ups** *(2026-12-09, deferred from the per-element judge; DEVLOG)*:
        - Crops of each visual, cut from the capture by its PBIR position, so small text and
          overlaps are seen at full resolution. Measured on Book1: the capture is Desktop's canvas

@@ -1,5 +1,5 @@
-"""The refinement issue list: severity, ranking, reconciling the list after a round, the best round,
-and the untranslated check."""
+"""The refinement issue list: severity, ranking, reconciling the list after a round, the round the
+project ends on, and the untranslated check."""
 
 from __future__ import annotations
 
@@ -9,13 +9,12 @@ from t2pbi.refine.problems import (
     Problem,
     ProblemSource,
     RoundOutcome,
-    best_round,
+    final_round,
     findings,
     judge_key,
     judge_problems,
     rank,
     reconcile,
-    score,
     severity,
 )
 from t2pbi.refine.review import untranslated_failures
@@ -135,7 +134,7 @@ def test_reconciling_goes_through_the_whole_list():
                                         "Map::data: visual 'v' value[profit ratio]"]
     assert outcome.new == ["Map::sort"] and outcome.still_open == ["Trend::title"]
     assert outcome.parked == [COLOUR]
-    assert outcome.score == score(problems)
+    assert set(outcome.open) == {p.key for p in problems if p.status != "resolved"}
 
 
 def test_a_problem_targeted_twice_without_success_is_parked():
@@ -194,16 +193,23 @@ def test_a_resolved_problem_that_comes_back_is_open_again():
     assert (title.status, title.since_round) == ("open", 2) and outcome.new == ["Trend::title"]
 
 
-def test_the_run_ends_on_the_best_round_desktop_opened():
+def test_the_run_ends_on_the_latest_round_that_opens_and_validates():
+    """Rounds aren't scored (the owner's decision, 2026-12-09): the project ends on the latest
+    round, unless Desktop refuses it or a validator fails on it (an S0 open after it)."""
+
+    broken = "Map::validator: visual 'v': PBIR_ROLE"
+    problems = findings(PROJECT, validators={broken: "unknown role"}, derived={"Trend::title": "got 'Trend'"})
     rounds = [
-        RoundOutcome(round=0, score=120),
-        RoundOutcome(round=1, score=60),
-        RoundOutcome(round=2, score=30, opened=False),  # fewer problems only because less was measured
-        RoundOutcome(round=3, score=60),
+        RoundOutcome(round=0, open=["Trend::title"]),
+        RoundOutcome(round=1, open=["Trend::title"]),  # many more problems found: still the latest so far
+        RoundOutcome(round=2, open=[], opened=False),  # Desktop refuses it
+        RoundOutcome(round=3, open=[broken]),  # a validator fails on it
     ]
-    assert best_round(rounds).round == 3  # a tie: the later round
-    assert best_round([RoundOutcome(round=0, score=5, opened=False)]).round == 0
-    assert best_round([]) is None
+
+    assert final_round(rounds[:2], problems).round == 1
+    assert final_round(rounds, problems).round == 1
+    assert final_round(rounds[2:], problems).round == 3  # none opens and validates: the latest
+    assert final_round([], problems) is None
 
 
 def test_an_untranslated_calculation_is_fixed_by_dax_of_its_own(tmp_path):

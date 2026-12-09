@@ -57,7 +57,7 @@ project always opens. A call that gets no answer fails the same way: each attemp
 2 minutes (`T2PBI_AZURE_OPENAI_TIMEOUT`), with 2 retries. But an LLM that stops answering stops
 the run, loudly: the CLI checks with one test call before it starts, and after 2 calls in a row
 with no answer the run stops (`stop_without_llm`) and exits 2. In the first pass no project is
-written; in refinement the project ends on its best round so far.
+written; in refinement the project ends on its latest round that opens and validates.
 
 ## Status
 
@@ -179,15 +179,15 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
    it. It ends by saying, for each problem, whether it fixed it, tried, or skipped it and why.
 3. **Assess everything again and revise the list.** Desktop is reopened (it never reloads a
    changed model; about a minute on Book1) and everything is measured again. Each problem on the
-   list is checked: resolved, still open, or new (a regression). A problem tried twice without
-   success, or skipped with a reason, is set aside. Then the next round starts, until nothing is
-   left to work on or seven rounds have run. A round that makes things worse doesn't stop the
-   run: the run ends on the best round anyway.
+   list is checked: resolved, still open, or new (one the judge sees only now, or one the round
+   broke). A problem tried twice without success, or skipped with a reason, is set aside. Then
+   the next round starts, until nothing is left to work on or five rounds have run.
 
 - **The output folder becomes a git repository.** The first pass is the baseline commit, and
-  each round is one commit, with what it resolved and what it broke (`git log`, `git diff`).
-  Rounds are kept as they come; the run then ends on the best round assessed, among those
-  Desktop opened, with a commit returning to it if a later round was worse.
+  each round is one commit, with what it resolved and what is new (`git log`, `git diff`).
+  Rounds aren't scored: each is taken to improve the project, so the run ends on the latest
+  round, as long as Desktop opens it and the validators pass; otherwise on the latest one that
+  does, with a commit returning to it.
 - **The project is always written, unless the LLM stops answering in the first pass.** The CLI
   exits with 1 when errors remain in it at the end: after refinement, the errors still open in
   the round the project ends on. It exits with 2 when t2pbi couldn't do its work: a required tool

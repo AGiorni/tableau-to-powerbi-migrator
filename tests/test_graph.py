@@ -103,7 +103,7 @@ def test_graph_shape():
     assert ("judge_pages", "reconcile", None, False) in edges
     assert ("reconcile", "plan_round", "round", True) in edges
     assert ("reconcile", "finalize_refine", "done", True) in edges
-    # ... and in refinement on its best round so far.
+    # ... and in refinement on its latest round that opens and validates.
     assert ("reconcile", "stop_without_llm", "llm_lost", True) in edges
     assert ("stop_without_llm", "finalize_refine", "finalize", True) in edges
     assert ("plan_round", "fix_round", None, False) in edges
@@ -279,21 +279,20 @@ def test_route_desktop():
 
 
 def test_route_rounds():
-    """Another round while there is work and rounds are left: a fixed budget. A round that doesn't
-    improve the score doesn't stop the run (the owner's decision, 2026-12-08)."""
+    """Another round while there is work and rounds are left: a fixed budget. Rounds aren't scored
+    (the owner's decisions, 2026-12-08 and 2026-12-09), so more problems found doesn't stop it."""
 
     work = Problem(key="P::title", source=ProblemSource.DERIVED, level="page", severity=4, pages=["P"])
     ctx = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), max_rounds=3))
     state = MigrationState(input_path="x", out_dir="y", desktop_status="open", problems=[work], round=1,
-                           rounds=[RoundOutcome(round=0, score=10), RoundOutcome(round=1, score=8)])
+                           rounds=[RoundOutcome(round=0, open=["P::title"]), RoundOutcome(round=1, open=["P::title"])])
 
+    assert MigrationContext(chat_model=None).max_rounds == 5
     assert nodes.route_rounds(state, ctx) == "round"
     assert nodes.route_rounds(state.model_copy(update={"round": 3}), ctx) == "done"  # out of rounds
     assert nodes.route_rounds(state.model_copy(update={"problems": []}), ctx) == "done"  # nothing to do
     parked = work.model_copy(update={"status": "parked"})
     assert nodes.route_rounds(state.model_copy(update={"problems": [parked]}), ctx) == "done"
-    worse = [RoundOutcome(round=0, score=10), RoundOutcome(round=1, score=12)]
-    assert nodes.route_rounds(state.model_copy(update={"rounds": worse}), ctx) == "round"  # the budget decides
     assert nodes.route_rounds(state.model_copy(update={"desktop_status": "unavailable"}), ctx) == "done"
 
 
@@ -734,21 +733,22 @@ def test_a_round_fixes_a_cause_and_everything_it_caused(book1_sheets_twb, tmp_pa
     start, first = state.rounds
     assert {RATIO, fact} <= set(start.open)  # found at the start
     assert first.targets == [RATIO]  # the most severe, on the most pages
-    assert set(first.resolved) >= {RATIO, fact} and first.score < start.score
+    assert set(first.resolved) >= {RATIO, fact}
     assert "1. S1 model (model)::untranslated: measure 'profit ratio'" in chat.briefs[0]
     assert "Tableau computes (an aggregate): sum([Profit])/sum([Sales])" in chat.briefs[0]
     assert "The translator's rules:" in chat.briefs[0]
     log = [subject for _sha, subject in Workspace(state.pbip_path).log()]
     assert log == ["Round 1: translated profit ratio", "Baseline: deterministic migration"]
-    assert state.best_round == 1
+    assert state.final_round == 1
     assert fake_desktop.opened == [100, 101]  # once for the first pass, once after the round
 
 
-def test_a_regression_is_listed_and_the_run_ends_on_the_best_round(book1_sheets_twb, tmp_path, monkeypatch,
-                                                                   scripted_agent_chat, first_pass_without,
-                                                                   fake_desktop):
+def test_a_regression_is_listed_and_the_run_ends_on_the_latest_build(book1_sheets_twb, tmp_path, monkeypatch,
+                                                                     scripted_agent_chat, first_pass_without,
+                                                                     fake_desktop):
     """The round is kept, regression and all, as its own commit: the regression is a new problem.
-    The round scores worse than the start, so the run ends on the start's files."""
+    Rounds aren't scored (the owner's decision, 2026-12-09): the project opens and validates after
+    the round, so the run ends on it, and the regression is left open for the report."""
 
     _no_validators(monkeypatch)
     first_pass_without(titles=[KPI])
@@ -762,16 +762,52 @@ def test_a_regression_is_listed_and_the_run_ends_on_the_best_round(book1_sheets_
 
     visited, state = _run(book1_sheets_twb, out, context)
 
-    start, first = state.rounds
-    assert first.new and all(k.startswith(f"{KPI}::") for k in first.new) and first.score > start.score
+    _start, first = state.rounds
+    assert first.new and all(k.startswith(f"{KPI}::") for k in first.new)
     log = [subject for _sha, subject in Workspace(state.pbip_path).log()]
-    assert log == ["Final: round 0, the best assessed result", "Round 1: removed the table's fields",
-                   "Baseline: deterministic migration"]
-    assert state.best_round == 0 and Workspace(state.pbip_path).diff() == ""
+    assert log == ["Round 1: removed the table's fields", "Baseline: deterministic migration"]  # nothing restored
+    assert state.final_round == 1 and Workspace(state.pbip_path).diff() == ""
     from t2pbi.fidelity import read_project
 
-    assert "Values" in read_project(out).page(KPI).visuals[0].roles  # the table's fields are back
+    assert "Values" not in read_project(out).page(KPI).visuals[0].roles  # the round's build
+    still_open = [i.message for i in state.issues if i.message.startswith("Still open:")]
+    assert any(k.split("::", 1)[1] in m for k in first.new for m in still_open)  # reported
     assert visited[-1] == "finalize_refine"
+
+
+def test_a_last_round_that_breaks_the_project_is_undone(book1_sheets_twb, tmp_path, monkeypatch,
+                                                         scripted_agent_chat, first_pass_without, fake_desktop):
+    """The project ends on the latest round that opens and validates: a last round that leaves a
+    validator error (S0) is undone, its commit kept in the history."""
+
+    from t2pbi.fidelity import read_project
+
+    _no_validators(monkeypatch)
+    first_pass_without(titles=[KPI])
+
+    def validators(path):  # a validator error while the KPI table has lost its fields (round 2's doing)
+        table = read_project(Path(path).parent).page(KPI).visuals[0]
+        return {} if "Values" in table.roles else {f"{KPI}::validator: visual 'x': PBIR_ROLE": "a required role is empty"}
+
+    monkeypatch.setattr(nodes, "validator_failures", validators)
+    chat = scripted_agent_chat(scripts=[
+        [("read_visual", {"visual": KPI, "page_name": KPI}),
+         ("write_visual", lambda r: {"visual": KPI, "page_name": KPI,
+                                     "content": _edit(r[-1], _title("Executive Overview - Profitability"))}),
+         "CHANGED: set the title\nFIXED 1"],
+        [("read_visual", {"visual": KPI, "page_name": KPI}),
+         ("write_visual", lambda r: {"visual": KPI, "page_name": KPI, "content": _edit(r[-1], _drop_role("Values"))}),
+         "CHANGED: removed the table's fields"],
+    ])
+    context = MigrationContext(chat_model=chat, refine=True, max_rounds=2, max_translation_attempts=1)
+
+    _visited, state = _run(book1_sheets_twb, tmp_path / "out", context)
+
+    assert [r.round for r in state.rounds] == [0, 1, 2] and state.final_round == 1
+    log = [subject for _sha, subject in Workspace(state.pbip_path).log()]
+    assert log[0].startswith("Final: round 1, the latest that opens and validates (round 2 doesn't)")
+    assert log[1].startswith("Round 2:") and log[2].startswith("Round 1:")  # the history is kept
+    assert "Values" in read_project(Path(state.pbip_path).parent).page(KPI).visuals[0].roles  # round 1's files
 
 
 def test_a_problem_the_agent_skips_with_a_reason_is_set_aside(book1_sheets_twb, tmp_path, monkeypatch,
@@ -828,7 +864,7 @@ def test_a_project_desktop_refuses_is_the_first_problem_and_fixed_in_round_one(b
     assert "column 'Cycle A' = CALCULATE(SUM('Orders'[Sales]))" in chat.briefs[0]
     assert any(r.startswith("Desktop still refuses it: A circular dependency") for r in chat.tool_results)
     assert any(r.startswith("Desktop opens the project now.") for r in chat.tool_results)
-    assert state.best_round in (1, 2) and "CALCULATE" not in _orders_tmdl(out)
+    assert state.final_round in (1, 2) and "CALCULATE" not in _orders_tmdl(out)
 
 
 def test_a_project_still_refused_at_the_end_is_an_error(book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat,
@@ -848,7 +884,7 @@ def test_a_project_still_refused_at_the_end_is_an_error(book1_sheets_twb, tmp_pa
     assert fake_desktop.opened == []
 
 
-def test_a_desktop_lost_after_a_round_ends_on_the_best_round_before(book1_sheets_twb, tmp_path, monkeypatch,
+def test_a_desktop_lost_after_a_round_ends_on_the_round_before(book1_sheets_twb, tmp_path, monkeypatch,
                                                                     scripted_agent_chat, fake_desktop):
     """Desktop can't be used after the round: the round can't be assessed, so it isn't kept; the
     project ends on the start's files."""
@@ -863,7 +899,7 @@ def test_a_desktop_lost_after_a_round_ends_on_the_best_round_before(book1_sheets
     visited, state = _run(book1_sheets_twb, out, context)
 
     assert visited[visited.index("fix_round"):] == ["fix_round", "sync_desktop", "finalize_refine"]
-    assert state.desktop_status == "unavailable" and state.best_round == 0
+    assert state.desktop_status == "unavailable" and state.final_round == 0
     assert "measure 'profit ratio' = BLANK()" in _orders_tmdl(out)  # the unassessed round was undone
     assert any(i.message.startswith("Refinement stopped after round 1") for i in state.issues)
 
@@ -910,11 +946,11 @@ def test_the_routers_stop_once_the_llm_stopped_answering():
     assert MigrationContext(chat_model=None).llm_breaker is not MigrationContext(chat_model=None).llm_breaker
 
 
-def test_an_llm_lost_in_refinement_ends_on_the_best_round(book1_sheets_twb, tmp_path, monkeypatch,
-                                                          scripted_agent_chat, fake_desktop):
+def test_an_llm_lost_in_refinement_ends_on_the_latest_sound_round(book1_sheets_twb, tmp_path, monkeypatch,
+                                                                  scripted_agent_chat, fake_desktop):
     """The first-pass project is written and opens: refinement stops, the round the LLM was lost in
-    is still measured (by everything but the judge) and committed, and the run ends on its best
-    round with the reason as its error."""
+    is still measured (by everything but the judge) and committed, and the run ends on its latest
+    round that opens and validates, with the reason as its error."""
 
     from langchain_core.exceptions import ModelTimeoutError
     from langchain_core.messages import SystemMessage
@@ -937,10 +973,10 @@ def test_an_llm_lost_in_refinement_ends_on_the_best_round(book1_sheets_twb, tmp_
     assert visited[visited.index("fix_round"):] == [
         "fix_round", "sync_desktop", "assess", "judge_pages", "reconcile", "stop_without_llm", "finalize_refine"]
     assert state.llm_stopped == "1 model call(s) in a row got no answer (the last: ModelTimeoutError: Request timed out.)"
-    assert [r.round for r in state.rounds] == [0, 1] and state.best_round is not None
+    assert [r.round for r in state.rounds] == [0, 1] and state.final_round == 1
     stop = [i for i in state.issues if i.stage == "llm"]  # once: finalize_refine doesn't repeat it
     assert len(stop) == 1 and stop[0].severity is IssueSeverity.ERROR
-    assert stop[0].message.endswith("Refinement stopped; the project ends on its best round so far.")
+    assert stop[0].message.endswith("Refinement stopped; the project ends on its latest round that opens and validates.")
     assert fake_desktop.opened[-1] in fake_desktop.closed
 
 
@@ -990,10 +1026,11 @@ def test_a_validator_error_left_by_the_first_pass_is_the_first_problem(book1_she
 
 
 def test_a_round_commit_message_fits_git_conventions():
-    short = nodes._round_message(RoundOutcome(round=1, summary="set the title", resolved=["P::title"], score=3), 4)
-    assert short == "Round 1: set the title\n\nResolved: P::title\nScore: 4 -> 3"
+    short = nodes._round_message(RoundOutcome(round=1, summary="set the title", resolved=["P::title"]))
+    assert short == "Round 1: set the title\n\nResolved: P::title"
+    assert nodes._round_message(RoundOutcome(round=2, summary="no change")) == "Round 2: no change"
     summary = "switched to a stacked area chart, set the title and added Profit to the tooltips of the visual"
-    subject, _, body = nodes._round_message(RoundOutcome(round=12, summary=summary), 9).partition("\n\n")
+    subject, _, body = nodes._round_message(RoundOutcome(round=12, summary=summary)).partition("\n\n")
     assert len(subject) <= 72 and subject.endswith("…")
     assert body.startswith(summary)
 

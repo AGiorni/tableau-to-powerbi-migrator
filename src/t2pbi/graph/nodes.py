@@ -57,7 +57,7 @@ from t2pbi.refine.problems import (
     Problem,
     ProblemSource,
     RoundOutcome,
-    best_round,
+    final_round,
     findings,
     judge_problems,
     object_name,
@@ -279,11 +279,12 @@ def stop_without_llm(state: MigrationState, runtime: Runtime[MigrationContext]) 
 
     In the first pass the run ends here, with no project written: a project whose every LLM step
     failed isn't a migration, and each step after would wait out its own time limit to fail the
-    same way. In refinement the project is written and opens: it ends on its best round so far
+    same way. In refinement the project is written and opens: it ends on its latest sound round
     (``finalize_refine``)."""
 
     reason = runtime.context.llm_breaker.reason or "it stopped answering"
-    then = ("Refinement stopped; the project ends on its best round so far." if state.pbip_path is not None
+    then = ("Refinement stopped; the project ends on its latest round that opens and validates."
+            if state.pbip_path is not None
             else "The run stopped before writing the project.")
     report = MigrationReport()
     report.add(IssueSeverity.ERROR, "llm", "LLM", f"The LLM (Azure OpenAI) isn't answering: {reason}. {then}")
@@ -551,7 +552,7 @@ def sync_desktop(state: MigrationState) -> dict:
     - it refuses the files: the "opens in Desktop" problem (S0), the first of the next round;
     - its data refresh fails, or its engine finds a measure broken: problems of the model;
     - it can't be used any more (a hang, a crash, a sign-in): nothing more can be measured, so
-      refinement ends, on the best round assessed so far.
+      refinement ends, on the latest round assessed that opens and validates.
     """
 
     assert state.pbip_path is not None
@@ -574,7 +575,7 @@ def sync_desktop(state: MigrationState) -> dict:
         report.add(
             IssueSeverity.WARNING, "refine", "desktop",
             f"Refinement stopped after round {state.round}: Power BI Desktop couldn't be used ({exc}), so the "
-            "round can't be assessed. The project ends on the best round assessed before.",
+            "round can't be assessed. The project ends on the latest round assessed before it.",
         )
         return {"desktop_status": "unavailable", "desktop_pid": None, "issues": report.issues}
     refresh_error = None
@@ -792,7 +793,6 @@ def reconcile(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
     )
     outcome.opened = state.desktop_status == "open"
     outcome.summary = state.agent_summary
-    before = state.rounds[-1].score if state.rounds else None
     workspace = Workspace(state.pbip_path)
     report = MigrationReport()
     if state.round == 0:
@@ -802,16 +802,16 @@ def reconcile(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
                            if any(p.severity == n for p in open_now))
         report.add(
             IssueSeverity.INFO, "refine", "problems",
-            f"Found {len(open_now)} problem(s) to work on ({counts or 'none'}); score {outcome.score}.",
+            f"Found {len(open_now)} problem(s) to work on ({counts or 'none'}).",
             detail="; ".join(p.summary for p in open_now[:20]) or None,
         )
     else:
-        outcome.commit = workspace.commit(_round_message(outcome, before)) or workspace.head()
+        outcome.commit = workspace.commit(_round_message(outcome)) or workspace.head()
         report.add(
             IssueSeverity.INFO, "refine", f"round {state.round}",
             f"Round {state.round}: {len(outcome.resolved)} resolved, {len(outcome.new)} new, "
-            f"{len(outcome.still_open)} of its targets still open, {len(outcome.parked)} set aside; "
-            f"score {before} -> {outcome.score} (commit {outcome.commit}).",
+            f"{len(outcome.still_open)} of its targets still open, {len(outcome.parked)} set aside "
+            f"(commit {outcome.commit}).",
             detail="; ".join(
                 f"{label}: {', '.join(keys)}" for label, keys in
                 (("resolved", outcome.resolved), ("new", outcome.new), ("still open", outcome.still_open),
@@ -1001,9 +1001,11 @@ def _round_evidence(
 
 
 def finalize_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
-    """End refinement on the best assessed round: the lowest score among the rounds after which
-    Desktop opened the project. Rounds are never reverted along the way, so a late round that made
-    things worse, or that Desktop refuses, is undone here (its commit stays in the history). Close
+    """End refinement on the latest build (the owner's decision, 2026-12-09): rounds aren't scored,
+    and each is taken to improve the project, so it ends on the latest round that opens and
+    validates (refine.problems.final_round). Normally that is the last round, already committed.
+    A later round Desktop refused or that left a validator error is undone here (its commit stays
+    in the history), and so is a round that couldn't be assessed (Desktop lost after it). Close
     Desktop and report the rounds and what's left. If the LLM stopped answering on the way to
     another end than ``stop_without_llm`` (Desktop lost after the agent lost the LLM), say so as
     the run's error too: the CLI exits 2."""
@@ -1014,51 +1016,52 @@ def finalize_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -
     report = MigrationReport()
     stopped = runtime.context.llm_breaker.reason if state.llm_stopped is None else None
     workspace = Workspace(state.pbip_path)
-    best = best_round(state.rounds)
+    final = final_round(state.rounds, state.problems)
     last = state.rounds[-1] if state.rounds else None
-    if best is not None and best.commit and (best is not last or workspace.diff().strip()):
-        workspace.restore(best.commit)
-        commit = workspace.commit(
-            f"Final: round {best.round}, the best assessed result\n\nScore {best.score}"
-            + (f"; the last round assessed scored {last.score}" if last is not None and last is not best else "") + "."
-        )
-        report.add(
-            IssueSeverity.INFO, "refine", "summary",
-            f"The project ends on round {best.round} (score {best.score}), the best assessed"
-            + (f" (commit {commit})" if commit else "") + ".",
-        )
-    lines = [f"round {r.round}: score {r.score}" + ("" if r.opened else " (Desktop refused it)")
-             + (f", {len(r.resolved)} resolved, {len(r.new)} new" if r.round else "") for r in state.rounds]
+    if final is not None:
+        why = "the latest"
+        if final is not last:
+            why = f"the latest that opens and validates (round {last.round} doesn't)" if last else why
+        elif workspace.diff().strip():
+            why = "the latest assessed (the changes after it couldn't be assessed)"
+        commit = None
+        if final.commit and why != "the latest":
+            workspace.restore(final.commit)
+            commit = workspace.commit(f"Final: round {final.round}, {why}")
+        report.add(IssueSeverity.INFO, "refine", "summary", f"The project ends on round {final.round}, {why}"
+                   + (f" (commit {commit})" if commit else "") + ".")
+    lines = [f"round {r.round}: {len(r.resolved)} resolved, {len(r.new)} new, {len(r.open)} open"
+             + ("" if r.opened else " (Desktop refused it)") for r in state.rounds]
     report.add(
         IssueSeverity.INFO, "refine", "summary",
-        f"Refinement ran {max(len(state.rounds) - 1, 0)} round(s); score "
-        f"{state.rounds[0].score if state.rounds else '?'} -> {best.score if best else '?'}.",
+        f"Refinement ran {max(len(state.rounds) - 1, 0)} round(s): {sum(len(r.resolved) for r in state.rounds)} "
+        f"problem(s) resolved, {sum(len(r.new) for r in state.rounds)} new found on the way.",
         detail="; ".join(lines) or None,
     )
-    if best is not None and not best.opened:
+    if final is not None and not final.opened:
         report.add(
             IssueSeverity.WARNING, "refine", PROJECT,
             "The project still doesn't open in Power BI Desktop, so its pages couldn't be assessed with "
             "Desktop's evidence.",
         )
-    if best is not None:
+    if final is not None:
         by_key = {p.key: p for p in state.problems}
-        left = [by_key[k] for k in best.open if k in by_key]
+        left = [by_key[k] for k in final.open if k in by_key]
         for problem in sorted(left, key=lambda p: (p.severity, p.key))[:30]:
             report.add(
                 IssueSeverity.WARNING if problem.severity <= 1 else IssueSeverity.INFO, "refine", problem.scope,
                 f"Still open: S{problem.severity} {problem.check}" + (f" (set aside: {problem.note})" if problem.status == "parked" else ""),
                 detail=problem.detail or None,
             )
-    update: dict = {"desktop_pid": None, "best_round": best.round if best else None}
+    update: dict = {"desktop_pid": None, "final_round": final.round if final else None}
     if stopped is not None:
         report.add(IssueSeverity.ERROR, "llm", "LLM", f"The LLM (Azure OpenAI) isn't answering: {stopped}. "
-                   "Refinement stopped; the project ends on its best round so far.")
+                   "Refinement stopped; the project ends on its latest round that opens and validates.")
         update["llm_stopped"] = stopped
     return {**update, "issues": report.issues}
 
 
-def _round_message(outcome: RoundOutcome, before: int | None) -> str:
+def _round_message(outcome: RoundOutcome) -> str:
     """Subject ``Round <k>: <summary>``, cut at a word to fit git's 72 characters; the body lists
     what the assessment after the round found."""
 
@@ -1071,8 +1074,7 @@ def _round_message(outcome: RoundOutcome, before: int | None) -> str:
                         ("Targeted, still open", outcome.still_open), ("Set aside", outcome.parked)):
         if keys:
             body.append(f"{label}: " + "; ".join(keys))
-    body.append(f"Score: {before} -> {outcome.score}")
-    return subject + "\n\n" + "\n".join(body)
+    return subject + ("\n\n" + "\n".join(body) if body else "")
 
 
 def _data_facts(pid: int, project: Project, pages: list[str] | None = None) -> tuple[dict[str, str], str | None]:
@@ -1144,7 +1146,7 @@ def route_after_visuals(state: MigrationState, runtime: Runtime[MigrationContext
 
 def route_after_llm_stop(state: MigrationState) -> LLMStopRoute:
     """No project yet (the first pass): the run ends. A project written (refinement): it ends on
-    its best round."""
+    its latest round that opens and validates."""
 
     return "finalize" if state.pbip_path is not None else "end"
 
@@ -1182,12 +1184,10 @@ def route_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
 
 def route_rounds(state: MigrationState, runtime: Runtime[MigrationContext]) -> RoundRoute:
     """After reconciling the list: another round while there are problems the agent can work on
-    and rounds are left (a fixed budget, ``max_rounds``). A round that doesn't improve the score
-    doesn't stop the run (the owner's decision, 2026-12-08): the judge looks again at every page a
-    round changed and may find more there, so a round can score worse while fixing what it was
-    given. ``finalize_refine`` ends on the best round anyway. Not if the LLM stopped answering (the
-    judge or the agent): refinement ends on its best round so far, the round just reconciled
-    included."""
+    and rounds are left (a fixed budget, ``max_rounds``). Rounds aren't scored or compared (the
+    owner's decisions, 2026-12-08 and 2026-12-09): the judge looks again at every page a round
+    changed and finds more there, mostly what was always there. Not if the LLM stopped answering
+    (the judge or the agent): refinement ends there, the round just reconciled included."""
 
     context = runtime.context
     if context.llm_breaker.reason is not None:

@@ -120,7 +120,7 @@ def _run_migrate(args: argparse.Namespace) -> int:
         print(
             f"t2pbi stopped: the LLM (Azure OpenAI) isn't answering: {result.stopped}. "
             + ("No project was written." if result.pbip_path is None
-               else "Refinement stopped; the project ends on its best round so far."),
+               else "Refinement stopped; the project ends on its latest round that opens and validates."),
             file=sys.stderr,
         )
         return 2

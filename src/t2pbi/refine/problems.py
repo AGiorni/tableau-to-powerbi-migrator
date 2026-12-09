@@ -18,6 +18,11 @@ findings: the judge rates them on the same scale, S1 to S4 (the owner's decision
 Ties go to the problem that reaches more pages: a measure shown on four pages before a title on
 one.
 
+**No score.** Rounds aren't scored or compared (the owner's decision, 2026-12-09): each look of
+the judge finds differences the last one didn't, mostly ones that were always there, so a round
+would look worse for what was only seen late. The project ends on the latest round that opens and
+validates (:func:`final_round`).
+
 Everything here is plain data, so the list lives in the graph state.
 """
 
@@ -40,9 +45,6 @@ ENGINE_CHECK = f"{VALIDATOR_CHECK}engine: "
 REFRESH_CHECK = f"{ENGINE_CHECK}data refresh"
 UNTRANSLATED_CHECK = "untranslated: "
 JUDGE_CHECK = "judge:"
-
-# How much an open problem of each severity weighs in a round's score.
-WEIGHTS = {0: 100, 1: 25, 2: 8, 3: 3, 4: 1}
 
 # Severity of a derived check, by its name (the part before "[").
 _DERIVED = {
@@ -103,7 +105,6 @@ class RoundOutcome(BaseModel):
     still_open: list[str] = Field(default_factory=list)
     parked: list[str] = Field(default_factory=list)
     open: list[str] = Field(default_factory=list, description="Every problem not resolved after the round.")
-    score: int = 0
     opened: bool = Field(default=True, description="Whether Desktop opened the project after the round.")
     commit: str | None = None
     summary: str = Field(default="", description="The agent's own account of the round.")
@@ -202,13 +203,6 @@ def rank(problems: Iterable[Problem]) -> list[Problem]:
     )
 
 
-def score(problems: Iterable[Problem]) -> int:
-    """A round's score: the weight of every problem not resolved (parked ones still count: they
-    are still wrong). Lower is better."""
-
-    return sum(WEIGHTS[p.severity] for p in problems if p.status != "resolved")
-
-
 def reconcile(
     previous: list[Problem],
     found: list[Problem],
@@ -275,21 +269,20 @@ def reconcile(
             if round_no:
                 outcome.new.append(key)
     outcome.open = [p.key for p in result if p.status != "resolved"]
-    outcome.score = score(result)
     return result, outcome
 
 
-def best_round(rounds: list[RoundOutcome]) -> RoundOutcome | None:
-    """The round to end on: the lowest score among the rounds after which Desktop opened the
-    project (a project Desktop refuses shows fewer problems only because less can be measured);
-    the later one on a tie. If Desktop never opened it, the latest round."""
+def final_round(rounds: list[RoundOutcome], problems: Iterable[Problem]) -> RoundOutcome | None:
+    """The round the project ends on: the latest, as each round is taken to improve the build
+    (the owner's decision, 2026-12-09), as long as it opens and validates: the latest round
+    Desktop opened with no S0 problem open after it (a validator error, Desktop refusing it). A
+    project that opens beats a broken one. If no round qualifies, the latest round."""
 
     if not rounds:
         return None
-    opened = [r for r in rounds if r.opened]
-    if not opened:
-        return rounds[-1]
-    return min(reversed(opened), key=lambda r: r.score)
+    blocking = {p.key for p in problems if p.severity == 0}
+    sound = [r for r in rounds if r.opened and not blocking.intersection(r.open)]
+    return sound[-1] if sound else rounds[-1]
 
 
 def pages_using(project: Project, name: str) -> list[str]:

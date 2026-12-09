@@ -115,8 +115,8 @@ class MigrationState(BaseModel):
     agent_summary: str = ""
     agent_error: str | None = None
     round_skipped: dict[str, str] = Field(default_factory=dict)
-    # finalize_refine: the round the project ends on (the best Desktop opened).
-    best_round: int | None = None
+    # finalize_refine: the round the project ends on (the latest that opens and validates).
+    final_round: int | None = None
 
     # Every node may append; the reducer concatenates instead of overwriting.
     # stop_without_llm (first pass) or finalize_refine (refinement): why the run stopped, when the
@@ -144,10 +144,10 @@ class MigrationContext:
     # validation and Power BI Desktop on). Off by default.
     refine: bool = False
     # Rounds of refinement: problems the agent gets per round (the most severe), rounds at most
-    # (a fixed budget: a round that doesn't improve the score doesn't stop the run), rounds a
-    # problem is targeted before it is set aside, and model calls per round.
+    # (a fixed budget; rounds aren't scored, and the project ends on the latest build that opens
+    # and validates), rounds a problem is targeted before it is set aside, and model calls per round.
     round_size: int = 5
-    max_rounds: int = 7
+    max_rounds: int = 5
     max_attempts: int = 2
     max_round_steps: int = 60
     # Times one round may open the project in Desktop to test it (about 40 s each): while Desktop

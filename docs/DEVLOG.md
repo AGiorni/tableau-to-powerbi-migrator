@@ -9,6 +9,40 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-09 — Rounds aren't scored; the project ends on the latest build
+
+**The question.** With the per-element judge, both real Book1 runs ended on round 0, the agent's
+work undone (the next entry). The judge finds differences on each look that the last one didn't,
+mostly ones that were always there, so a later round scored worse for what was only seen late.
+Comparing rounds by score compared how much each look happened to see.
+
+**The owner's decisions:**
+- **No score.** Rounds aren't scored or compared. A newly found problem can't be told apart from a
+  regression by the list alone, and is usually one that was always there.
+- **5 rounds** (`max_rounds`, was 7), a fixed budget; the other stops stay.
+- **The project ends on the latest build**, on the assumption that each round improves it, **as
+  long as it opens and validates** (the owner's choice among three): the latest round Desktop
+  opened with no S0 problem open after it. A project that opens beats a broken one. If no round
+  qualifies, the latest round.
+- **One judge look per page.** Several looks, or a thorough first look, aren't needed.
+- **The judge before the first round** stays as it was: the first assessment judges every page with
+  a screenshot, and round 1's brief carries those findings, ranked with the rest, and both
+  pictures of each target page.
+- **Real test runs use `samples/local/hr_attrition`**, a 29-visual dashboard, not Book1.
+
+**What changed:**
+- `refine/problems.py`: `WEIGHTS`, `score()`, `RoundOutcome.score` and `best_round` are gone;
+  `final_round` picks the round to end on.
+- `finalize_refine` ends on `final_round` (state field `final_round`, was `best_round`). It
+  restores only when the last round can't be kept: a later round that doesn't open or validate
+  ("Final: round k, the latest that opens and validates (round m doesn't)"), or a round that
+  couldn't be assessed (Desktop lost after it). The report gives each round's resolved, new and
+  open counts instead of a score.
+- Severity still ranks what the agent gets, and reconcile still tracks resolved, still open, new
+  and set aside. The judge's 0–10 page score stays, as information.
+- What this gives up: a round that makes a page worse without breaking it (fields dropped, another
+  chart type) is kept, its damage visible only as new problems in the report (BACKLOG 4.7).
+
 ## 2026-12-09 — The visual judge reviews each element, with the page's context
 
 **The question** (the owner's): the judge was one call per page that saw only pixels, the user's
@@ -145,6 +179,8 @@ happened to see. Left for the owner (BACKLOG 4.7, "Rounds aren't compared on the
 score. It runs while there are problems the agent can work on, up to `max_rounds`, now 7 (was 5).
 The other stops are unchanged: Desktop can't be used, or the LLM stops answering. `best_round` is
 unchanged too: the project ends on the lowest-scoring round Desktop opened, ties to the later one.
+*(Superseded 2026-12-09: no score, 5 rounds, the project ends on the latest build that opens and
+validates.)*
 
 **Why.** It came up while planning a richer visual judge (BACKLOG 4.7). The judge looks again at
 every page a round changed, and a judge that reviews each element of a page can find more there
@@ -657,7 +693,8 @@ carried over, never counted as resolved.
 
 **A safety net of my own, accepted with the plan.** "Every round is kept" means a late round can
 be worse than an earlier one, or one Desktop refuses. `finalize_refine` therefore ends on the best
-assessed round: the lowest score among the rounds Desktop opened. It returns the files to that
+assessed round: the lowest score among the rounds Desktop opened. *(Reversed 2026-12-09: rounds
+aren't scored; the project ends on the latest round that opens and validates.)* It returns the files to that
 round with a commit of its own (`Workspace.restore`), and the worse round's commit stays in the
 history. If Desktop can't be used after a round (`[lost]`), that round can't be assessed, so the
 run ends on the best one before it.

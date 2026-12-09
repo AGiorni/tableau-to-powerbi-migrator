@@ -15,7 +15,7 @@
            [done]     -> assemble
            [llm_lost] -> stop_without_llm
                            [end]      -> END              (first pass: no project written)
-                           [finalize] -> finalize_refine  (refinement: its best round)
+                           [finalize] -> finalize_refine  (refinement: its latest sound round)
     assemble
            [validate] -> validate_tmdl -> validate_pbir
                             [desktop] -> open_desktop
@@ -42,12 +42,12 @@ was resolved, what is still open and what is new (refine.problems). ``plan_round
 them to the agent in one conversation (it plans which share a cause), and ``sync_desktop`` reopens
 Desktop for the next assessment. Every round is kept, as one git commit; a regression is a new
 problem on the list. Rounds run while there is work the agent can do, up to ``max_rounds`` (a
-fixed budget: a round that scores worse doesn't stop the run). ``finalize_refine`` ends on the
-best round Desktop opened.
+fixed budget; rounds aren't scored). ``finalize_refine`` ends on the latest build, the latest
+round that opens and validates.
 
 An LLM that stops answering stops the run (``llm_lost`` -> ``stop_without_llm``, which records
 why; t2pbi.llm.breaker): in the first pass before the project is written, in refinement on its
-best round so far. An unusable *answer* still only degrades the step that asked.
+latest sound round. An unusable *answer* still only degrades the step that asked.
 
 New stages are new nodes; new decisions are new conditional edges. Keep loops and gates in the
 graph, not inside nodes, so they stay visible (``build_graph().get_graph().draw_mermaid()``) and
@@ -87,7 +87,8 @@ class MigrationResult:
     # may have fixed some). Empty = a clean migration; the CLI exits 1 otherwise.
     errors: list[str] = field(default_factory=list)
     # Why the run stopped: the LLM stopped answering (in the first pass, with no project; in
-    # refinement, on its best round). The CLI exits 2. None: the run went to its end.
+    # refinement, on its latest round that opens and validates). The CLI exits 2. None: the run
+    # went to its end.
     stopped: str | None = None
 
 
@@ -231,7 +232,7 @@ def _remaining_errors(state: MigrationState) -> list[str]:
         for i in state.issues
         if i.severity is IssueSeverity.ERROR and not (refined and i.stage in _REMEASURED_STAGES)
     ]
-    ended = next((r for r in state.rounds if r.round == state.best_round), None)
+    ended = next((r for r in state.rounds if r.round == state.final_round), None)
     if refined and ended is not None:  # the round the project ends on: its errors are the files'
         left = set(ended.open)
         errors += [f"{p.key}: {p.detail}" for p in state.problems if p.key in left and p.error]

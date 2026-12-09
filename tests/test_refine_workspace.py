@@ -61,8 +61,8 @@ def test_git_commands_refuse_to_run_without_our_repository(project_dir):
 
 
 def test_the_project_returns_to_a_rounds_files_keeping_the_history(project_dir):
-    """The run ends on its best round: later rounds' files go, uncommitted ones too, and the
-    return is a commit of its own."""
+    """The run ends on an earlier round (the latest that opens and validates, or the latest
+    assessed): later rounds' files go, uncommitted ones too, and the return is a commit of its own."""
 
     ws = Workspace(project_dir / "Book.pbip")
     ws.init()
