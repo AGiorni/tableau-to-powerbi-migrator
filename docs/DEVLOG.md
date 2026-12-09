@@ -65,7 +65,36 @@ tokens, a cost estimate. On a stronger model: GPT-astra.
 answers goes on, and the recorder, the live log and the console box each show the timeout and the
 four calculations left `BLANK()`; the router's WARNING per sheet; the brief and the ledger from an
 offline Book1 refinement; the builds' export). The first pass is unchanged (snapshot: IDENTICAL).
-The real runs follow.
+
+**The real runs** (`scripts/run_example.py hr_attrition web_traffic`, GPT-astra at high effort,
+5 rounds; `out/hr_attrition/2026-12-09_1231_113a62`, `out/web_traffic/2026-12-09_1348_38b3e7`):
+
+| | HR attrition | Web traffic |
+|---|---|---|
+| Time | 1 h 16 min | 1 h 14 min |
+| First pass | 3 min 33 s | 19 min 26 s (the translator: 232 calls, 17 min 36 s) |
+| Model calls, tokens | 132; 5.29 M (86 % cached) | 309; 6.74 M (58 % cached) |
+| Time by work | agent 65 %, judge 16 %, Desktop and measuring 16 % | agent 44 %, translator 24 %, judge 14 %, Desktop and measuring 17 % |
+| Problems found | 97 (76 at the start) | 188 (174 at the start) |
+| Resolved at the end | 33; 19 of the 22 targeted | 22; 13 of the 16 targeted |
+| Still open | 64 (S1: 2), 61 never targeted | 166 (S1: 57), 163 never targeted |
+| Calculations left untranslated | 0 | 0 |
+| LLM health | 2 failed calls, 13 retried attempts: all 429 (the deployment's token rate limit); the agent's runs in rounds 2 and 3 ended early | 0 failed, 60 retried attempts: all 429, mostly the translator's |
+
+- **What the agent targets, it mostly fixes** (19 of 22, 13 of 16); **the budget is what limits
+  the run**: 5 rounds of 5 problems reach at most 25 problems of 97 and 188.
+- **The 429s are the deployment's quota**, not an outage: a round's conversation is resent at
+  every call (a cached token still counts against the rate), and the translator sends its calls
+  in quick succession. Two 429s in a row after the client's retries would stop the run.
+- **Resolved without the agent's word**: 21 of HR's 33, because the two cut-off rounds sent no
+  report and fixes resolve other problems along the way.
+- **The judge can't see interactions**: web traffic's LinkedIn and Twitter links and a
+  viz-in-tooltip were reported fixed by the agent, still "missing" to the judge, and set aside.
+- **Layout**: on HR's dashboard, three of the judge's S1 "missing" findings were visuals that exist
+  and render blank because they are too small (tables 28 px tall), and ten visuals are 0–1 px wide
+  (charts Tableau swaps in with toggle buttons). Under discussion with the owner (a layout stage).
+- Both builds open with the workbooks' data: HR's two extract tables (1,470 and 4 rows) and web
+  traffic's (259,342 rows) were exported to CSV.
 
 ## 2026-12-09 — Rounds aren't scored; the project ends on the latest build
 

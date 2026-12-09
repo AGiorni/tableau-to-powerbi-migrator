@@ -150,6 +150,16 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        improves it. A round that breaks a page in a way that still opens and validates (fields
        dropped, a chart type changed) shows only as new problems in the report. Watch for it in
        the corpus runs.
+     - [ ] **Found by the first GPT-astra runs** *(2026-12-09, DEVLOG "Organised test runs")*,
+       for the owner to decide:
+       - The budget limits a run: 5 rounds of 5 problems reach at most 25 of 97 (HR attrition)
+         and 188 (web traffic) problems; the agent resolved 19 of its 22 and 13 of its 16 targets.
+       - 429s from the deployment's token rate limit: 2 failed calls (two agent rounds cut short)
+         and 73 retried attempts over the two runs. Raise the deployment's quota, or retry a 429
+         longer than other failures.
+       - The judge can't see interactions (links, tooltips): a fix to one is never confirmed.
+       - Layout: visuals too small to draw (28 px tables) judged "missing"; visuals Tableau swaps
+         with toggles mapped 0–1 px wide. A layout stage is under discussion.
      - [ ] **The judge's follow-ups** *(2026-12-09, deferred from the per-element judge; DEVLOG)*:
        - Crops of each visual, cut from the capture by its PBIR position, so small text and
          overlaps are seen at full resolution. Measured on Book1: the capture is Desktop's canvas
