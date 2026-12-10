@@ -9,6 +9,73 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-10 — What Azure bills and caches; prompts built for it; GPT-sol instead of GPT-astra
+
+**What happened.** The 9 Dec runs used up the owner's Azure credits. Azure's breakdown by meter for
+that day, against the tokens our recorder counted:
+
+| Meter (GPT-astra, short context, Global) | Our tokens × the price | The bill |
+|---|---|---|
+| Cache writes (`Cd Wr`, 15.07 per 1M) | A$53.74 | A$53.24 |
+| Output (`Opt`, 60.28) | A$21.06 | A$20.95 |
+| Cached input (`Cd Inp`, 0.61) | A$5.52 | A$5.41 |
+
+- **There is no plain input meter.** Every input token not read from the cache is billed as a
+  cache write, 25 % above the input price (12.06). Prices are in AUD.
+- **By step:**
+  - **the translator, A$38:** of that, web traffic A$35, from 232 calls, 2.2 M tokens, none read
+    from the cache;
+  - **the developer agent, A$27:** about 90 % of its input read from the cache;
+  - **the judge, A$12:** none read from the cache;
+  - **the layout test run, A$3.**
+- **The rest of the day's A$123:** GPT-luna A$20.75 (the Book1 runs and the stopped HR run), a sol
+  deployment A$3.80, and Logic Apps "Consumption" meters A$17.37, which aren't this project.
+
+**What the cache reuses**, from the Phoenix traces of the GPT-luna runs (7 Dec), the last ones
+traced:
+- **Developer agent:** every call read exactly the previous call's whole prompt minus 3 tokens (78
+  of 80). The first call of a new round read the agent's 14 tools plus its instructions (2,658 or
+  2,704 tokens).
+- **Translator and judge** (no tools): read only when a whole earlier prompt repeated exactly,
+  e.g. the same calculation in a later run (1,028 of 1,031 tokens; a judge page, 4,002 of 4,005).
+  Never a beginning shared with a different prompt: not the 128-token steps OpenAI's caching reads
+  in.
+
+So the cache reuses whole earlier prompts and the instructions at a request's start. Whether
+every message end is a cache point can't be told from these traces.
+
+**The translator's prompt was built against it.** It sent its instructions (about 700 tokens, too
+few to cache), then one message with the model schema and the calculation. The schema (about 9,500
+tokens on web traffic) was never a cached start, so every call paid for it at the cache-write
+rate.
+
+**Changed:**
+- **Translator:** the schema goes in the system message, after the instructions. Instructions plus
+  schema are the same start for every field of a pass, and for its repairs; the two kinds of
+  instructions (measure, row-level column) are two starts.
+- **Judge:** the Tableau side (its images, facts and element ids) is a message of its own, before the
+  Power BI page and what is known. If every message end is a cache point, a later look at a page
+  reads it from the cache; if not, it costs what it did.
+
+On web traffic the translator should fall from about A$35 to about A$5 at GPT-astra's prices.
+
+**The owner's decisions:**
+- **GPT-sol (deployment `gpt-6.2-sol`) replaces GPT-astra:** very capable, about a quarter of the
+  price. Reasoning effort stays high.
+- **A smaller model for the translator: not now.** With the cache working it costs about A$1 a run
+  on sol, and a weaker translator's wrong-but-valid DAX would surface later as developer-agent
+  work, which costs more (BACKLOG).
+
+**Not verified yet**: the token budget ran out, so no call could be made. The next run must show:
+- that sol takes tools with a reasoning effort on the Responses API, and reads images;
+- the translator's cached share (0 % before);
+- the judge's cached tokens on a repeat look.
+
+**Also found**: `tests/test_translator.py::test_live_translation_smoke` calls Azure whenever `.env`
+configures it, so every full test run spends tokens; it failed once the quota was gone.
+
+---
+
 ## 2026-12-09 — A layout stage: every visual visible and readable, before the judge looks
 
 **The problem**, from the first GPT-astra runs on HR attrition: content that is present but

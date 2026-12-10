@@ -164,6 +164,18 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
          size, and the judge's "missing" kept for what isn't there. To close once real runs on HR
          attrition and web traffic show it.* The 0–1 px visuals were already hidden, as Tableau
          shows them; the toggle itself is a mapping gap (below, "Sheet swaps").
+     - [ ] **Cost** *(2026-12-10, DEVLOG "What Azure bills and caches")*:
+       - Verify on the next run (GPT-sol):
+         - the translator's cached share (0 % before the fix);
+         - the judge's cached tokens on a repeat look at a page;
+         - that sol takes tools with a reasoning effort and reads images.
+       - A smaller model for the translator's first attempt, the main model for its repairs:
+         measure on the corpus (`scripts/fidelity.py --local` with the LLM) before deciding.
+       - Reasoning effort per step (the judge and the translator at medium), the layout stage's
+         budget (about 15 calls, only pages whose checks fail), and sol's prices in `.env`
+         (`T2PBI_PRICE_*`, the cache-write price as input).
+       - `test_live_translation_smoke` calls Azure in every full test run when `.env` configures
+         it; make it opt-in.
      - [ ] **The layout stage's follow-ups** *(2026-12-09, DEVLOG "A layout stage")*:
        - A model change alone doesn't send a page back to the layout stage (only its own files
          do): a measure that starts returning data can make a visual's labels too long. Narrow it

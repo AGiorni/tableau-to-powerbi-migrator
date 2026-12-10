@@ -118,23 +118,29 @@ def _page(id_: str = "page") -> Inventory:
 
 
 def test_the_judge_is_told_the_unchanging_parts_first(tmp_path):
-    """The same system prompt for every page and round, then the Tableau side (the same every
-    round), then the Power BI page, then what is known: a provider caches a prompt's start."""
+    """The same system prompt for every page and round, then the Tableau side in a message of its
+    own (the same at every look at the page), then the Power BI page and what is known. Azure
+    reads from its cache only whole messages seen before at a request's start (DEVLOG
+    2026-12-10), so a later look at the page reads the Tableau side from it."""
 
     previous = {judge_key("A", "page", "colour"): (2, "one colour")}
     first = build_messages(_inputs(tmp_path, "A", _page(), known={"A::title": "got 'x'"}, previous=previous))
-    second = build_messages(_inputs(tmp_path, "B", _page()))
+    later = build_messages(_inputs(tmp_path, "A", _page(), intent="Compare sales.", known={}, previous={}))
+    other = build_messages(_inputs(tmp_path, "B", _page()))
 
-    assert first[0].content == second[0].content == SYSTEM_PROMPT
-    blocks = first[1].content
-    kinds = [b["type"] for b in blocks]
-    tableau_image, powerbi_image = kinds.index("image_url"), len(kinds) - 1 - kinds[::-1].index("image_url")
-    text = [(i, b["text"]) for i, b in enumerate(blocks) if b["type"] == "text"]
-    facts = next(i for i, t in text if t.startswith("The Tableau original, from its workbook"))
+    assert [m.type for m in first] == ["system", "human", "human"]
+    assert first[0].content == other[0].content == SYSTEM_PROMPT
+    assert first[1].content == later[1].content  # the Tableau side, the same at every look
+    tableau, powerbi = first[1].content, first[2].content
+    assert [b["type"] for b in tableau].count("image_url") == 1 and tableau[-1]["text"].startswith(
+        "The Tableau original, from its workbook")
+    kinds = [b["type"] for b in powerbi]
+    text = [(i, b["text"]) for i, b in enumerate(powerbi) if b["type"] == "text"]
     known = next(i for i, t in text if t.startswith("Already on the problem list"))
     earlier = next(i for i, t in text if t.startswith("Your earlier findings"))
-    assert tableau_image < facts < powerbi_image < known < earlier
-    assert "- title: got 'x'" in blocks[known]["text"] and "- E1: page colour (severity 2): one colour" in blocks[earlier]["text"]
+    assert kinds.index("image_url") < known < earlier
+    assert "- title: got 'x'" in powerbi[known]["text"] and "- E1: page colour (severity 2): one colour" in powerbi[earlier]["text"]
+    assert later[2].content[0]["text"] == "What you said the page is for, last time: Compare sales."
 
 
 # --------------------------------------------------------------------------------------------
@@ -260,7 +266,7 @@ def test_the_judge_is_told_which_visuals_are_shown_have_data_and_fail_a_layout_c
         "- sheet 'Empty': visual t3 (barChart, 'Empty'), shown, no data",
         "- sheet 'Gone': none found",
     ]
-    text = " ".join(b["text"] for b in build_messages(inputs)[1].content if b["type"] == "text")
+    text = " ".join(b["text"] for m in build_messages(inputs)[1:] for b in m.content if b["type"] == "text")
     assert "shown, has data (1 group(s))" in text
     assert "is there, so it isn't \"missing\"" in SYSTEM_PROMPT
 

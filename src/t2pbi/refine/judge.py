@@ -266,25 +266,29 @@ class PageJudgement:
 
 
 def build_messages(inputs: JudgeInputs) -> list:
-    """The call for one page: the fixed system prompt, then the page. What doesn't change between
-    rounds comes first (the Tableau side), then the Power BI page, then what is already known, so
-    the provider can reuse a cached start."""
+    """The call for one page: the fixed system prompt, then the Tableau original in a message of its
+    own (the same at every look at the page), then the Power BI page with what is already known.
+
+    Azure reads from its cache only whole messages seen before at the start of a request (DEVLOG
+    2026-12-10): with the Tableau side in a message of its own, a later look at the page can read
+    its images and facts from the cache instead of paying for them again."""
 
     from langchain_core.messages import HumanMessage, SystemMessage
 
     inv = inputs.inventory
     count = len(inputs.tableau_images)
-    content: list[dict] = [_text(f'Page "{inputs.page}" ({inv.kind}). First the Tableau original, then the '
-                                 "migrated Power BI page.")]
+    tableau: list[dict] = [_text(f'Page "{inputs.page}" ({inv.kind}). First the Tableau original, then (in the '
+                                 "next message) the migrated Power BI page.")]
     for n, image in enumerate(inputs.tableau_images, 1):
         view = f" (view {n} of {count}: {image.name})" if count > 1 else ""
-        content += [_text(f"Image {n}: the Tableau original{view}."), image_block(image)]
-    content.append(_text(
+        tableau += [_text(f"Image {n}: the Tableau original{view}."), image_block(image)]
+    tableau.append(_text(
         'The Tableau original, from its workbook (field specs: "Sales:sum" is a sum of Sales, '
         '"profit ratio:measure" a measure, "Order Date:month" a date by month):\n'
         + json.dumps(inputs.tableau, indent=1, ensure_ascii=False)
         + "\n\nIts elements, by id (use these ids):\n" + "\n".join(f"- {e.id}: {e.what}" for e in inv.elements)
     ))
+    content: list[dict] = []
     if inputs.intent:
         content.append(_text(f"What you said the page is for, last time: {inputs.intent}"))
     content += [
@@ -319,7 +323,7 @@ def build_messages(inputs: JudgeInputs) -> list:
             'each in "previous" by its reference, E1, E2, ...):\n'
             + "\n".join(f"- {ref}: {key.split('::judge: ', 1)[-1]} (severity {inputs.previous[key][0]}): "
                         f"{inputs.previous[key][1]}" for ref, key in _refs(inputs.previous).items())))
-    return [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=content)]
+    return [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=tableau), HumanMessage(content=content)]
 
 
 def element_facts(inputs: JudgeInputs) -> list[str]:

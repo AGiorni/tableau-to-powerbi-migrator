@@ -304,7 +304,7 @@ def test_the_judge_is_told_which_visuals_were_still_loading(tmp_path, fake_chat)
     told = build_messages(JudgeInputs(page="Sixty", page_id="p", tableau_images=[png], tableau={}, inventory=page,
                                       powerbi_image=png, powerbi={}, loading=shot.loading))
 
-    texts = [block["text"] for block in told[1].content if block["type"] == "text"]
+    texts = [block["text"] for message in told[1:] for block in message.content if block["type"] == "text"]
     assert shot.loading == ["Sixty"] and any("still loading" in t and "'Sixty'" in t for t in texts)
     # The corpus scorer's judge (fidelity.visual) is told too, and only when something was loading.
     chat = fake_chat('{"criteria": {}, "score": 8, "summary": "fine"}')
