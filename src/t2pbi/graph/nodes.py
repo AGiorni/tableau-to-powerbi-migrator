@@ -19,24 +19,26 @@ from typing import Literal
 from langgraph.runtime import Runtime
 
 from t2pbi.desktop import bridge
+from t2pbi.desktop.look import PageLooker, page_fingerprint
 from t2pbi.desktop.refusal import DesktopRefusal, describe_refusal
 from t2pbi.desktop.session import (
     PageCapturer,
     broken_measures,
     check_model_dax,
     load_data,
-    query_data_facts,
+    query_visual_data,
 )
 from t2pbi.emit import assemble_pbip
 from t2pbi.fidelity import read_project, score_structural
+from t2pbi.fidelity.data import count_key
 from t2pbi.fidelity.derived import derive_expectations
-from t2pbi.fidelity.project import Project
+from t2pbi.fidelity.project import Page, Project
 from t2pbi.fidelity.references import match_screenshots
 from t2pbi.graph.state import MigrationContext, MigrationState
 from t2pbi.ingest import extracts, load_workbook
 from t2pbi.ir.powerbi_ir import PBIMeasure
 from t2pbi.ir.tableau_ir import strip_brackets
-from t2pbi.llm.events import report_unusable
+from t2pbi.llm.events import report_progress, report_unusable
 from t2pbi.mapping import expression_translator, model_mapper, visual_mapper
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_router_llm import LLMVisualRouter
@@ -52,11 +54,21 @@ from t2pbi.refine.agent import (
 from t2pbi.refine.facts import tableau_facts
 from t2pbi.refine.handover import HandoverInputs
 from t2pbi.refine.handover import render as render_handover
-from t2pbi.refine.judge import JudgeInputs, drop_covered, inventory, judge_all, write_judgement
+from t2pbi.refine.judge import (
+    JudgeInputs,
+    drop_covered,
+    inventory,
+    judge_all,
+    relabel_missing,
+    write_judgement,
+)
+from t2pbi.refine.layout import check_page, check_project, describe, reference_boxes
+from t2pbi.refine.layout_agent import MAX_CROPS, LayoutSession, build_layout_brief, run_layout_agent
 from t2pbi.refine.ledger import ledger, write_ledger
 from t2pbi.refine.model_files import ModelFiles
 from t2pbi.refine.problems import (
     JUDGE_CHECK,
+    LAYOUT_LEFT_CHECK,
     PROJECT,
     Problem,
     ProblemSource,
@@ -64,6 +76,7 @@ from t2pbi.refine.problems import (
     final_round,
     findings,
     judge_problems,
+    layout_problems,
     object_name,
     rank,
 )
@@ -437,8 +450,9 @@ def close_desktop(state: MigrationState) -> dict:
 
 def prepare_workspace(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     """Turn the written project into a git repository with the first pass as its baseline commit,
-    so every refinement is a reviewable, reversible commit on top; and match the user's Tableau
-    screenshots to the pages, for the visual judge."""
+    so every refinement is a reviewable, reversible commit on top; match the user's Tableau
+    screenshots to the pages, for the visual judge and the layout stage; and record where the
+    first pass placed each visual (its Tableau zone), the layout checks' baseline."""
 
     assert state.pbip_path is not None
     baseline = Workspace(state.pbip_path).init()
@@ -447,7 +461,8 @@ def prepare_workspace(state: MigrationState, runtime: Runtime[MigrationContext])
         IssueSeverity.INFO, "refine", "workspace",
         f"Project is a git repository; first-pass baseline is commit {baseline}.",
     )
-    pages = [p.display_name for p in read_project(Path(state.pbip_path).parent).pages]
+    project = read_project(Path(state.pbip_path).parent)
+    pages = [p.display_name for p in project.pages]
     references = _screenshots(state, runtime.context.reference_images, pages, report)
     if references:
         report.add(
@@ -456,7 +471,8 @@ def prepare_workspace(state: MigrationState, runtime: Runtime[MigrationContext])
             detail="Not compared: " + ", ".join(p for p in pages if p not in references)
             if len(references) < len(pages) else None,
         )
-    return {"refine_baseline": baseline, "references": references, "issues": report.issues}
+    return {"refine_baseline": baseline, "references": references, "layout_reference": reference_boxes(project),
+            "issues": report.issues}
 
 
 def _desktop_probe(state: MigrationState, tries: int) -> Callable[[], str]:
@@ -599,17 +615,125 @@ def sync_desktop(state: MigrationState) -> dict:
         + (f"; its data didn't load: {refresh_error}." if refresh_error else ", data loaded."),
     )
     return {"desktop_status": "open", "desktop_pid": pid, "desktop_refusal": None, "model_facts": engine,
-            "issues": report.issues}
+            "desktop_stale": False, "issues": report.issues}
+
+
+def fix_layout(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
+    """The layout stage (refine.layout_agent, DEVLOG 2026-12-09): on each page due (one with
+    Tableau screenshots that changed since the stage last looked at it; every such page the first
+    time), one conversation with the layout agent. It looks at the page as Desktop draws it and
+    makes every visible visual readable, in Tableau's arrangement, by position, size, stacking and
+    formatting; what it can't fix that way it leaves on the problem list.
+
+    Nothing is committed here: the round's commit (``reconcile``) holds the layout too, so what
+    the judge looks at again (the pages changed since the last commit) includes the developer's
+    changes and the layout's alike. The stage ends with Desktop showing the files as they are (one
+    reload); if that fails, Desktop is reopened before the assessment (``desktop_stale``).
+    """
+
+    assert state.pbip_path is not None and state.desktop_pid is not None and state.workbook is not None
+    context = runtime.context
+    pbip_path, workbook = state.pbip_path, state.workbook
+    project_dir = Path(pbip_path).parent
+    project = read_project(project_dir)
+    due = _layout_due(state, project)
+    report = MigrationReport()
+    counts = dict(state.data_counts)
+    _, fresh, note = _data_facts(state.desktop_pid, project, [p.display_name for p in due])
+    if note:
+        report.add(IssueSeverity.INFO, "refine", "layout", note)
+    else:
+        queried = {p.display_name for p in due}
+        counts = {k: v for k, v in counts.items() if k.split("::", 1)[0] not in queried} | fresh
+    reference = dict(state.layout_reference)
+    files = ReportFiles(project_dir)
+    looker = PageLooker(state.desktop_pid, project_dir, pictures.work_dir(state.out_dir) / "layout" / f"round-{state.round}")
+    seen, left, looked = dict(state.layout_seen), {}, []
+    for n, page in enumerate(due, 1):
+        if context.llm_breaker.reason is not None:
+            break
+        name = page.display_name
+        report_progress(f"layout: page '{name}' ({n} of {len(due)})")
+
+        def checks(name: str = name) -> list:
+            current = read_project(project_dir).page(name)
+            return check_page(current, counts, reference) if current is not None else []
+
+        failing = checks()
+        try:
+            first = looker.look(name, list(dict.fromkeys(f.visual for f in failing))[:MAX_CROPS])
+        except bridge.BridgeError as exc:
+            report.add(IssueSeverity.INFO, "refine", name, f"Layout not looked at: Desktop couldn't draw the page ({exc}).")
+            continue
+        first.number = 1
+        session = LayoutSession(page=name, files=files, look_at=looker.look, validate=lambda: report_errors(pbip_path),
+                                checks=checks, max_looks=context.max_layout_looks, looks=1)
+        brief = build_layout_brief(
+            name, size=(page.width, page.height, page.display_option), purpose=state.intents.get(name),
+            tableau=tableau_facts(workbook, name), visuals=_layout_lines(page, counts, reference), failing=failing,
+            references=[Path(r) for r in state.references.get(name, [])], first_look=first,
+            look_labels={v.name: f"{describe(v)} ({v.name})" for v in page.visuals},
+        )
+        run = run_layout_agent(context.chat_model, session, brief, context.max_layout_steps)
+        seen[name] = page_fingerprint(project_dir, page.name)
+        cost = f"{run.model_calls} model call(s), {run.looks} look(s), {run.saves} save(s), {run.usage}"
+        if run.error:
+            # Its leftovers so far aren't the page's: it wasn't looked at to the end.
+            report.add(IssueSeverity.WARNING, "refine", name, f"Layout agent's run ended early: {run.error} ({cost}).")
+            report_unusable(f"layout agent: {name}", f"its run ended early: {run.error}")
+            continue
+        looked.append(name)
+        left |= run.left
+        report.add(
+            IssueSeverity.INFO, "refine", name, f"Layout agent ({cost}): {run.summary or 'no summary'}",
+            detail="; ".join(f"left {key.split('::', 1)[1]}: {why}" for key, (_, why) in run.left.items()) or None,
+        )
+    stale = False
+    try:
+        looker.sync()  # Desktop shows the files as they are, for the assessment's captures
+    except bridge.BridgeError as exc:
+        stale = True
+        report.add(IssueSeverity.INFO, "refine", "desktop",
+                   f"Desktop couldn't reload the report after the layout stage ({exc}): it is reopened.")
+    return {"layout_seen": seen, "layout_findings": left, "layout_looked": looked, "layout_round": state.round,
+            "data_counts": counts, "desktop_stale": stale, "issues": report.issues}
+
+
+def _layout_due(state: MigrationState, project: Project) -> list[Page]:
+    """The pages the layout stage is to look at: those with Tableau screenshots (the judge's
+    pages) whose files changed since it last looked at them, every one the first time."""
+
+    assert state.pbip_path is not None
+    project_dir = Path(state.pbip_path).parent
+    return [page for page in project.pages if state.references.get(page.display_name)
+            and page_fingerprint(project_dir, page.name) != state.layout_seen.get(page.display_name)]
+
+
+def _layout_lines(page: Page, counts: dict[str, int], reference: dict) -> list[str]:
+    """One line per visual of ``page`` for the layout agent: where it is, where Tableau had it,
+    its data."""
+
+    def box(b) -> str:
+        return "(" + ", ".join(f"{v:.0f}" for v in b) + ")" if b else "(none)"
+
+    lines = []
+    for v in sorted(page.visuals, key=lambda v: v.z):
+        key = count_key(page.display_name, v.name)
+        data = f"{counts[key]} group(s)" if key in counts else ("none of its own" if v.visual_type == "textbox" else "unknown")
+        lines.append(f"- {v.name}: {describe(v)}{' [hidden]' if v.hidden else ''}, sheet {v.sheet or '-'}: now "
+                     f"{box(v.position)} z {v.z}; Tableau {box(reference.get(key))}; data {data}")
+    return lines
 
 
 def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     """Measure the project: every source of evidence but the visual judge, as one list of problems
     (refine.problems); and capture the pages the judge is to look at (``judge_pages`` judges them).
 
-    From the files: the checks derived from the workbook, the validators, and the calculations the
-    first pass left untranslated. With Desktop open, also its engine (broken measures, a refresh
-    that failed: measured when it opened the project), the data facts of every page and the
-    captures. The judge looks again only at pages the round changed (every page after a model
+    From the files: the checks derived from the workbook, the validators, the calculations the
+    first pass left untranslated, and the layout checks (refine.layout), with what the layout stage
+    left on the pages it finished looking at this time (on the others, what it left before is
+    carried over). With Desktop open, also its engine (broken measures, a refresh that failed:
+    measured when it opened the project), the data facts of every page and the captures. The judge looks again only at pages the round changed (every page after a model
     change, or the first time): the others keep their findings, so its noise doesn't move problems
     nobody touched. A page due that can't be captured (its picture never came out done, DEVLOG
     2026-12-08) isn't measured either. While Desktop refuses the project, what only Desktop
@@ -628,13 +752,15 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     shots: dict[str, pictures.PageShot] = {}
     unmeasured: list[str] = []
     load_times = dict(state.load_times)
+    data_counts = dict(state.data_counts)
     if state.desktop_status == "open" and state.desktop_pid is not None:
         measured.append("engine")
-        data, note = _data_facts(state.desktop_pid, project)
+        data, counts, note = _data_facts(state.desktop_pid, project)
         if note:
             report.add(IssueSeverity.INFO, "refine", "data", note)
         else:
             measured.append("data")
+            data_counts = counts
         shots, unmeasured, load_times = _capture_pages(state, runtime, project, expected.sheets, report)
         measured.append("judge")
     found = findings(
@@ -645,8 +771,15 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
         untranslated=untranslated_failures(state.untranslated, project_dir),
         data=data,
     )
+    # The layout stage's leftovers count in the assessment of the round it ran in, for the pages
+    # it finished looking at; a page it didn't look at this time keeps what it had.
+    looked = set(state.layout_looked) if state.layout_round == state.round else set()
+    left = {key: found_left for key, found_left in state.layout_findings.items() if key.split("::", 1)[0] in looked}
+    found += layout_problems(project, check_project(project, data_counts, state.layout_reference), left)
+    measured.append("layout")
+    unmeasured += [f"{page.display_name}::{LAYOUT_LEFT_CHECK}" for page in project.pages if page.display_name not in looked]
     return {"findings": found, "measured": measured, "unmeasured": unmeasured, "shots": shots,
-            "load_times": load_times, "issues": report.issues}
+            "load_times": load_times, "data_counts": data_counts, "issues": report.issues}
 
 
 def _capture_pages(
@@ -752,6 +885,10 @@ def judge_pages(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
             known={p.key: p.detail for p in state.findings if p.scope == name},
             previous={p.key: (p.severity, p.detail) for p in earlier if p.scope == name},
             intent=state.intents.get(name, ""),
+            counts={key.split("::", 1)[1]: n for key, n in state.data_counts.items() if key.startswith(f"{name}::")},
+            layout={p.key: p.detail for p in state.findings
+                    if p.scope == name and p.source is ProblemSource.LAYOUT and not p.soft},
+            layout_owned=state.layout_round == state.round and name in state.layout_looked,
         ))
     judged = judge_all(runtime.context.chat_model, inputs)
 
@@ -770,7 +907,9 @@ def judge_pages(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
         if judgement.dropped:
             report_unusable(f"judge: {page.page}", f"{len(judgement.dropped)} item(s) of its answer couldn't be used: "
                             + "; ".join(judgement.dropped)[:400])
-        kept, dropped = drop_covered(judgement.found, page.page, page.inventory, page.known)
+        relabelled, notes = relabel_missing(judgement.found, page.page, page.inventory, page.counts)
+        kept, dropped = drop_covered(relabelled, page.page, page.inventory, page.known, page.layout_owned)
+        dropped = [*notes, *dropped]
         scores[page.page] = judgement.score
         if judgement.intent:
             intents[page.page] = judgement.intent
@@ -793,8 +932,9 @@ def judge_pages(state: MigrationState, runtime: Runtime[MigrationContext]) -> di
 
 def reconcile(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     """Go through the whole list again with what the assessment found (refine.problems): resolved,
-    still open, new, set aside. Then record the round: a git commit of its files (round 0 is the
-    first pass, the baseline commit) and an entry in the round log."""
+    still open, new, set aside. Then record the round: a git commit of its files, the layout
+    stage's changes included (round 0: the first pass and its layout, or the baseline commit when
+    the layout stage changed nothing), and an entry in the round log."""
 
     assert state.pbip_path is not None
     problems, outcome = reconcile_problems(
@@ -805,8 +945,11 @@ def reconcile(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
     outcome.summary = state.agent_summary
     workspace = Workspace(state.pbip_path)
     report = MigrationReport()
+    layout = state.layout_looked if state.layout_round == state.round else []
     if state.round == 0:
-        outcome.commit = state.refine_baseline
+        outcome.commit = workspace.commit(_round_message(outcome, layout)) or state.refine_baseline
+        if state.refine_baseline and outcome.commit != state.refine_baseline:
+            outcome.changed = workspace.changed_files(state.refine_baseline, outcome.commit)
         open_now = rank(problems)
         counts = ", ".join(f"S{n}: {sum(p.severity == n for p in open_now)}" for n in range(5)
                            if any(p.severity == n for p in open_now))
@@ -817,7 +960,7 @@ def reconcile(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
         )
     else:
         outcome.said = dict(state.round_said)
-        outcome.commit = workspace.commit(_round_message(outcome)) or workspace.head()
+        outcome.commit = workspace.commit(_round_message(outcome, layout)) or workspace.head()
         before = state.rounds[-1].commit if state.rounds else None
         if before and outcome.commit and outcome.commit != before:
             outcome.changed = workspace.changed_files(before, outcome.commit)
@@ -878,9 +1021,11 @@ def fix_round(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
     workbook_file = Path(state.input_path).name
 
     def check_issues() -> str:
+        layout = check_project(read_project(project_dir), state.data_counts, state.layout_reference)
         now = {
             **derived_failures(workbook, workbook_file, project_dir), **validator_failures(pbip_path),
             **untranslated_failures(state.untranslated, project_dir),
+            **{key: detail for key, (_, detail) in layout.items()},
         }
         return _check_report(targets, now, {p.key for p in state.findings})
 
@@ -924,7 +1069,8 @@ def fix_round(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
             "issues": report.issues}
 
 
-# The sources check_issues measures in the files; the others need Desktop or the judge.
+# The sources check_issues measures in the files; the others need Desktop or the judge (and the
+# layout checks, but not what the layout agent left, which needs a look).
 _FILE_SOURCES = {ProblemSource.DERIVED, ProblemSource.VALIDATOR, ProblemSource.MODEL}
 
 
@@ -936,7 +1082,8 @@ def _check_report(targets: list[Problem], now: dict[str, str], known: set[str]) 
 
     lines = ["The round's problems:"]
     for n, problem in enumerate(targets, 1):
-        if problem.source not in _FILE_SOURCES:
+        checkable = problem.source in _FILE_SOURCES or (problem.source is ProblemSource.LAYOUT and not problem.soft)
+        if not checkable:
             lines.append(f"- {n}. {problem.key}: can't be checked from the files ({problem.source.value}); "
                          "it is measured after the round, so this check says nothing about it.")
         else:
@@ -1105,15 +1252,18 @@ def write_handover(state: MigrationState) -> dict:
     return {"issues": report.issues}
 
 
-def _round_message(outcome: RoundOutcome) -> str:
+def _round_message(outcome: RoundOutcome, layout: list[str] | None = None) -> str:
     """Subject ``Round <k>: <summary>``, cut at a word to fit git's 72 characters; the body lists
-    what the assessment after the round found."""
+    the pages the layout stage looked at, and what the assessment after the round found."""
 
-    subject = f"Round {outcome.round}: {outcome.summary or 'agent changes'}"
+    default = "layout of the first pass" if outcome.round == 0 else "agent changes"
+    subject = f"Round {outcome.round}: {outcome.summary or default}"
     body = []
     if len(subject) > 72:
         subject = subject[:71].rsplit(" ", 1)[0] + "…"
         body.append(outcome.summary)
+    if layout:
+        body.append("Layout: " + ", ".join(layout))
     for label, keys in (("Resolved", outcome.resolved), ("New", outcome.new),
                         ("Targeted, still open", outcome.still_open), ("Set aside", outcome.parked)):
         if keys:
@@ -1121,15 +1271,18 @@ def _round_message(outcome: RoundOutcome) -> str:
     return subject + ("\n\n" + "\n".join(body) if body else "")
 
 
-def _data_facts(pid: int, project: Project, pages: list[str] | None = None) -> tuple[dict[str, str], str | None]:
-    """Visuals with no data, from Desktop's model engine: ``{"<page>::data: ...": detail}``, and
-    why they couldn't be checked (then empty)."""
+def _data_facts(
+    pid: int, project: Project, pages: list[str] | None = None,
+) -> tuple[dict[str, str], dict[str, int], str | None]:
+    """Visuals with no data, from Desktop's model engine: ``{"<page>::data: ...": detail}``; each
+    visual's group count (t2pbi.fidelity.data.count_key); and why they couldn't be checked (then
+    both empty)."""
 
     try:
-        found = asyncio.run(query_data_facts(pid, project, pages))
+        found = asyncio.run(query_visual_data(pid, project, pages))
     except Exception as exc:  # noqa: BLE001 - unchecked data degrades to the other checks
-        return {}, f"Data not checked: the model engine couldn't be queried ({exc})"
-    return {fact.key: fact.detail for fact in found}, None
+        return {}, {}, f"Data not checked: the model engine couldn't be queried ({exc})"
+    return {fact.key: fact.detail for fact in found.facts}, found.counts, None
 
 
 def _engine_facts(pid: int, project_dir: Path, refresh_error: str | None = None) -> tuple[dict[str, str], str | None]:
@@ -1161,7 +1314,9 @@ RefineRoute = Literal["refine", "done"]
 DataRoute = Literal["packaged_data", "source_connections"]
 DesktopRoute = Literal["desktop", "skip"]
 RoundRoute = Literal["round", "done", "llm_lost"]
-SyncRoute = Literal["measure", "lost"]
+SyncRoute = Literal["layout", "measure", "lost"]
+LayoutRoute = Literal["layout", "measure"]
+AfterLayoutRoute = Literal["measure", "reopen", "llm_lost"]
 
 
 def route_expressions(
@@ -1242,6 +1397,26 @@ def route_rounds(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
 
 
 def route_after_sync(state: MigrationState) -> SyncRoute:
-    """After reopening Desktop: assess the round, unless Desktop can't be used any more."""
+    """After reopening Desktop: the layout stage on the pages the round changed, then assess the
+    round; unless Desktop can't be used any more."""
 
-    return "lost" if state.desktop_status == "unavailable" else "measure"
+    return "lost" if state.desktop_status == "unavailable" else route_layout(state)
+
+
+def route_layout(state: MigrationState) -> LayoutRoute:
+    """Before an assessment: the layout stage first while Desktop shows the project and a page it
+    looks after (one with Tableau screenshots) changed since it last looked (every one the first
+    time). Not while Desktop refuses the project: there is no drawn page to look at."""
+
+    if state.desktop_status != "open" or state.pbip_path is None:
+        return "measure"
+    return "layout" if _layout_due(state, read_project(Path(state.pbip_path).parent)) else "measure"
+
+
+def route_after_layout(state: MigrationState, runtime: Runtime[MigrationContext]) -> AfterLayoutRoute:
+    """After the layout stage: assess; reopen Desktop first if it couldn't reload the report; stop
+    if the LLM stopped answering."""
+
+    if runtime.context.llm_breaker.reason is not None:
+        return "llm_lost"
+    return "reopen" if state.desktop_stale else "measure"

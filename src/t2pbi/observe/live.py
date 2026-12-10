@@ -83,6 +83,8 @@ class LiveLog(BaseCallbackHandler):
         if step == "fix_round":
             budget = f"/{self.max_round_steps}" if self.max_round_steps else ""
             self._print(f"    model call {calls}{budget}")
+        elif step == "fix_layout":  # its pages' calls together: each page has its own budget
+            self._print(f"    model call {calls}")
 
     def on_llm_end(self, response, **kwargs) -> None:
         usage = Usage()
@@ -107,10 +109,12 @@ class LiveLog(BaseCallbackHandler):
         self._print(f"    model call failed: {provider_error_message(error)}")
 
     def on_custom_event(self, name, data, *, run_id, **kwargs) -> None:
-        from t2pbi.llm.events import UNUSABLE
+        from t2pbi.llm.events import PROGRESS, UNUSABLE
 
         if name == UNUSABLE and isinstance(data, dict):  # never silent: the owner's call, 2026-12-09
             self._print(f"  ! LLM: {data.get('where')}: {data.get('why')}")
+        elif name == PROGRESS and isinstance(data, dict):
+            self._print(f"  . {data.get('what')}")
 
     def on_tool_start(self, serialized, input_str, *, run_id, inputs=None, **kwargs) -> None:
         name = (serialized or {}).get("name") or "tool"

@@ -19,12 +19,19 @@
     assemble
            [validate] -> validate_tmdl -> validate_pbir
                             [desktop] -> open_desktop
-                                           [refine] -> prepare_workspace -> assess
+                                           [refine] -> prepare_workspace
+                                                         [layout]  -> fix_layout
+                                                         [measure] -> assess
                                            [done]   -> close_desktop -> write_handover -> END
                             [skip]    -> END
            [skip]     -> END
+    fix_layout
+           [measure]  -> assess
+           [reopen]   -> sync_desktop
+           [llm_lost] -> stop_without_llm
     assess -> judge_pages -> reconcile
                 [round]    -> plan_round -> fix_round -> sync_desktop
+                                                           [layout]  -> fix_layout
                                                            [measure] -> assess
                                                            [lost]    -> finalize_refine
                 [done]     -> finalize_refine -> write_handover -> END
@@ -34,7 +41,10 @@ Every run proves the project opens in Power BI Desktop (``open_desktop``): a pro
 validators pass can still be one Desktop won't load. The ``skip`` routes are for tests and
 offline scoring only; the CLI always validates and always opens Desktop.
 
-Refinement (``--refine``) works in rounds. ``assess`` measures everything (the files, Desktop's
+Refinement (``--refine``) works in rounds. Before each assessment, ``fix_layout`` (the layout
+stage, refine.layout_agent) looks at each page a round changed (every page the first time) as
+Desktop draws it and makes every visible visual readable in Tableau's arrangement; what it can't
+fix that way goes on the list. ``assess`` measures everything (the files, the layout, Desktop's
 engine and data) and captures the pages to judge, ``judge_pages`` has the visual judge review each
 of them element by element against the Tableau original (refine.judge), and ``reconcile`` turns it
 all into one issue list, ranked by severity, going through the whole list each time to see what
@@ -117,6 +127,7 @@ def build_graph() -> MigrationGraph:
     graph.add_node("open_desktop", nodes.open_desktop)
     graph.add_node("close_desktop", nodes.close_desktop)
     graph.add_node("prepare_workspace", nodes.prepare_workspace)
+    graph.add_node("fix_layout", nodes.fix_layout)
     graph.add_node("assess", nodes.assess)
     graph.add_node("judge_pages", nodes.judge_pages)
     graph.add_node("reconcile", nodes.reconcile)
@@ -174,7 +185,11 @@ def build_graph() -> MigrationGraph:
         {"refine": "prepare_workspace", "done": "close_desktop"},
     )
     graph.add_edge("close_desktop", "write_handover")
-    graph.add_edge("prepare_workspace", "assess")
+    graph.add_conditional_edges("prepare_workspace", nodes.route_layout, {"layout": "fix_layout", "measure": "assess"})
+    graph.add_conditional_edges(
+        "fix_layout", nodes.route_after_layout,
+        {"measure": "assess", "reopen": "sync_desktop", "llm_lost": "stop_without_llm"},
+    )
     graph.add_edge("assess", "judge_pages")
     graph.add_edge("judge_pages", "reconcile")
     graph.add_conditional_edges(
@@ -184,7 +199,9 @@ def build_graph() -> MigrationGraph:
     )
     graph.add_edge("plan_round", "fix_round")
     graph.add_edge("fix_round", "sync_desktop")
-    graph.add_conditional_edges("sync_desktop", nodes.route_after_sync, {"measure": "assess", "lost": "finalize_refine"})
+    graph.add_conditional_edges(
+        "sync_desktop", nodes.route_after_sync, {"layout": "fix_layout", "measure": "assess", "lost": "finalize_refine"},
+    )
     graph.add_edge("finalize_refine", "write_handover")
     graph.add_edge("write_handover", END)
 
@@ -192,10 +209,11 @@ def build_graph() -> MigrationGraph:
 
 
 def recursion_limit(context: MigrationContext) -> int:
-    """Graph steps one run may take: the straight path, two per expression pass, and six per
-    round (plan, fix, reopen, assess, judge, reconcile)."""
+    """Graph steps one run may take: the straight path (the first layout stage and a reopen after
+    it included), two per expression pass, and seven per round (plan, fix, reopen, layout, assess,
+    judge, reconcile)."""
 
-    return 34 + 2 * context.max_translation_attempts + 6 * context.max_rounds
+    return 36 + 2 * context.max_translation_attempts + 7 * context.max_rounds
 
 
 def run_config(context: MigrationContext) -> dict:

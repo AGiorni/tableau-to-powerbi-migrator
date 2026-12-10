@@ -388,6 +388,12 @@ def test_visuals_without_data_become_facts_and_unqueryable_ones_are_skipped():
     assert "blank for every State/Province" in facts[0].detail
     assert "placeholder (BLANK())" in facts[0].detail  # it says why
     assert asyncio.run(data_facts(PROJECT, query, pages=["Other"])) == []
+    # The same queries give each visual's group count (the layout stage's rows of a table, and
+    # the judge's "has data"); an unqueryable visual has none.
+    from t2pbi.fidelity.data import visual_data
+
+    counts = asyncio.run(visual_data(PROJECT, query)).counts
+    assert counts == {"Overview::v1": 0, "Overview::v2": 4, "Other::v2": 4}
 
 
 def test_the_judge_is_told_the_data_facts(tmp_path, fake_chat):

@@ -239,6 +239,67 @@ def test_on_a_dashboard_only_the_elements_own_checks_count():
 
 
 # --------------------------------------------------------------------------------------------
+# Layout is the layout stage's (DEVLOG 2026-12-09)
+# --------------------------------------------------------------------------------------------
+
+SURVEY = Visual(name="t1", visual_type="tableEx", title="Job Satisfaction", sheet="Job Satisfaction")
+PARKED = Visual(name="t2", visual_type="barChart", title="Hidden", sheet="Swapped", hidden=True)
+EMPTY = Visual(name="t3", visual_type="barChart", title="Empty", sheet="Empty")
+LAYOUT_DASH = Inventory("dashboard", [Element("sheet 'Job Satisfaction'", "", SURVEY), Element("sheet 'Swapped'", "", PARKED),
+                                      Element("sheet 'Empty'", "", EMPTY), Element("sheet 'Gone'", "", None)], [])
+
+
+def test_the_judge_is_told_which_visuals_are_shown_have_data_and_fail_a_layout_check(tmp_path):
+    inputs = _inputs(tmp_path, "viz", LAYOUT_DASH, counts={"t1": 1, "t3": 0},
+                     layout={"viz::layout: visual 'Job Satisfaction' too-small": "tableEx is 268 x 49: too small"})
+
+    assert judge.element_facts(inputs) == [
+        ("- sheet 'Job Satisfaction': visual t1 (tableEx, 'Job Satisfaction'), shown, has data (1 group(s)); "
+         "layout: tableEx is 268 x 49: too small"),
+        "- sheet 'Swapped': visual t2 (barChart, 'Hidden'), hidden, data not known",
+        "- sheet 'Empty': visual t3 (barChart, 'Empty'), shown, no data",
+        "- sheet 'Gone': none found",
+    ]
+    text = " ".join(b["text"] for b in build_messages(inputs)[1].content if b["type"] == "text")
+    assert "shown, has data (1 group(s))" in text
+    assert "is there, so it isn't \"missing\"" in SYSTEM_PROMPT
+
+
+def test_missing_on_a_visual_that_is_shown_and_has_data_is_readability():
+    """The first HR runs: tables too short to show a row were "missing", S1. Code relabels it when
+    the visual is there: shown, with data; hidden, empty or not found stays missing."""
+
+    found = {judge_key("viz", e, "missing"): (1, "no rows") for e in
+             ("sheet 'Job Satisfaction'", "sheet 'Swapped'", "sheet 'Empty'", "sheet 'Gone'")}
+    found[judge_key("viz", "sheet 'Job Satisfaction'", "readability")] = (3, "small text")
+
+    kept, notes = judge.relabel_missing(found, "viz", LAYOUT_DASH, {"t1": 1, "t3": 0})
+
+    assert kept == {
+        "viz::judge: sheet 'Job Satisfaction' readability": (2, "no rows; small text"),  # the more severe, S2 at most
+        "viz::judge: sheet 'Swapped' missing": (1, "no rows"),
+        "viz::judge: sheet 'Empty' missing": (1, "no rows"),
+        "viz::judge: sheet 'Gone' missing": (1, "no rows"),
+    }
+    assert notes == [("viz::judge: sheet 'Job Satisfaction' missing: relabelled readability: its visual t1 is shown "
+                      "and has data (1 group(s))")]
+
+
+def test_readability_is_the_layout_stages_where_it_looked_or_a_layout_check_measures_it():
+    found = {judge_key("viz", "sheet 'Job Satisfaction'", "readability"): (2, "cut"),
+             judge_key("viz", "sheet 'Empty'", "readability"): (3, "small"),
+             judge_key("viz", "page", "readability"): (4, "crowded")}
+
+    kept, dropped = drop_covered(found, "viz", LAYOUT_DASH, ["viz::layout: visual 'Job Satisfaction' too-small"])
+    assert list(kept) == ["viz::judge: sheet 'Empty' readability", "viz::judge: page readability"]
+    assert dropped == [("viz::judge: sheet 'Job Satisfaction' readability: already measured by the check "
+                        "'layout: visual 'Job Satisfaction' too-small'")]
+
+    kept, dropped = drop_covered(found, "viz", LAYOUT_DASH, [], layout_owned=True)
+    assert kept == {} and all("the layout stage looked at the page" in d for d in dropped)
+
+
+# --------------------------------------------------------------------------------------------
 # Two pages at a time, the run's callbacks watching
 # --------------------------------------------------------------------------------------------
 

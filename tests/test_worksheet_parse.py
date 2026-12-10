@@ -284,10 +284,11 @@ def test_a_dashboards_text_objects_become_textboxes(tmp_path):
     assert [b["visualType"] for b in boxes] == ["textbox", "textbox"]
     assert all("query" not in b for b in boxes)
     paragraphs = boxes[0]["objects"]["general"][0]["properties"]["paragraphs"]
-    scale = min(1920 / 1400, 1080 / 850)
+    # The page has the dashboard's own size, so text keeps Tableau's size (DEVLOG 2026-12-09).
+    assert (page.width, page.height) == (1400, 850)
     assert paragraphs == [
         {"textRuns": [{"value": "HOSPITALITY", "textStyle": {
-            "fontSize": f"{round(20 * scale, 1):g}pt", "fontWeight": "bold", "color": "#000000"}}]},
+            "fontSize": "20pt", "fontWeight": "bold", "color": "#000000"}}]},
         {"textRuns": [{"value": "Jan - Oct", "textStyle": {"fontFamily": "Trebuchet MS", "fontStyle": "italic"}}],
          "horizontalTextAlignment": "right"},
     ]
@@ -361,6 +362,88 @@ def test_a_zone_collapsed_by_a_sheet_swap_is_a_hidden_visual(tmp_path):
     pages = map_visuals(workbook.model_copy(update={"worksheets": sheets}), model, MigrationReport())
     page = next(p for p in pages if p.display_name == "D")
     assert {v.source_sheet: v.hidden for v in page.visuals} == {"monthly": False, "weekly": True}
+
+
+def _layout_workbook(tmp_path, size: str, zones: str):
+    from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBITable
+    from t2pbi.ir.tableau_ir import TableauWorksheet
+    from t2pbi.mapping.report import MigrationReport
+    from t2pbi.mapping.visual_mapper import map_visuals
+
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><dashboards><dashboard name='D'>"
+        f"{size}<zones><zone id='1' type-v2='layout-basic' x='0' y='0' w='100000' h='100000'>{zones}"
+        "</zone></zones></dashboard></dashboards></workbook>",
+        encoding="utf-8",
+    )
+    workbook = parse_workbook(load_workbook(twb))
+    names = sorted({z.worksheet for z in workbook.dashboards[0].zones if z.worksheet})
+    sheets = [TableauWorksheet(name=n, mark_class="Bar", rows=[_parse_field_ref("[ds].[none:Region:nk]")]) for n in names]
+    model = PBIModel(name="M", tables=[PBITable(name="T", columns=[
+        PBIColumn(name="Region", data_type=PBIDataType.STRING, source_column="Region")])])
+    pages = map_visuals(workbook.model_copy(update={"worksheets": sheets}), model, MigrationReport())
+    return next(p for p in pages if p.display_name == "D")
+
+
+def test_a_fixed_size_dashboard_keeps_its_size_and_its_proportions(tmp_path):
+    # hr_attrition (1450 x 950) was stretched onto 1920 x 1080, 1.32x across and 1.14x down (DEVLOG
+    # 2026-12-09): its page now has its size, and a zone keeps its place and shape on it.
+    page = _layout_workbook(
+        tmp_path, "<size maxheight='950' maxwidth='1450' minheight='950' minwidth='1450' sizing-mode='fixed' />",
+        "<zone id='2' name='a' x='10000' y='20000' w='50000' h='40000' />",
+    )
+    (visual,) = page.visuals
+    assert (page.width, page.height) == (1450, 950)
+    assert (visual.x, visual.y, visual.width, visual.height) == (145, 190, 725, 380)
+
+
+def test_a_dashboard_of_automatic_size_gets_the_default_canvas(tmp_path):
+    page = _layout_workbook(tmp_path, "<size sizing-mode='automatic' />",
+                            "<zone id='2' name='a' x='0' y='0' w='50000' h='50000' />")
+    assert (page.width, page.height) == (1920, 1080)
+    assert (page.visuals[0].width, page.visuals[0].height) == (960, 540)
+
+
+def test_a_range_size_takes_its_largest(tmp_path):
+    # superstore_analysis: Tableau fits it between 420 x 560 and 650 x 860.
+    page = _layout_workbook(tmp_path, "<size maxheight='860' maxwidth='650' minheight='560' minwidth='420' />",
+                            "<zone id='2' name='a' x='0' y='0' w='100000' h='100000' />")
+    assert (page.width, page.height) == (650, 860)
+
+
+def test_a_sheet_parked_off_the_dashboard_is_hidden(tmp_path):
+    # hr_attrition's "Avg. Satisfaction Score" at x=103310, web_traffic's viz-in-tooltip at x=100000:
+    # Tableau needs them on the dashboard but doesn't show them.
+    page = _layout_workbook(
+        tmp_path, "<size maxheight='950' maxwidth='1450' sizing-mode='fixed' />",
+        "<zone id='2' name='shown' x='0' y='0' w='50000' h='50000' />"
+        "<zone id='3' name='parked' x='103310' y='19158' w='414' h='1053' />"
+        "<zone id='4' name='above' x='20000' y='-5000' w='414' h='5000' />",
+    )
+    assert {v.source_sheet: v.hidden for v in page.visuals} == {"shown": False, "parked": True, "above": True}
+
+
+def test_a_collapsed_zone_is_measured_on_tableaus_grid(tmp_path):
+    # 69 grid units is 1 px at 1450 wide but under 0.5 px at 650: hidden either way; a thin bar of
+    # 769 units (spend_analytics' 7 px total) stays.
+    page = _layout_workbook(
+        tmp_path, "<size maxheight='860' maxwidth='650' />",
+        "<zone id='2' name='swapped' x='0' y='0' w='69' h='50000' />"
+        "<zone id='3' name='thin' x='0' y='60000' w='50000' h='769' />",
+    )
+    assert {v.source_sheet: v.hidden for v in page.visuals} == {"swapped": True, "thin": False}
+
+
+def test_visuals_stack_in_tableaus_zone_order(tmp_path):
+    # Every visual was written with z = 0, leaving overlaps to Desktop: a later zone is drawn on top.
+    page = _layout_workbook(
+        tmp_path, "<size maxheight='950' maxwidth='1450' sizing-mode='fixed' />",
+        "<zone id='2' name='under' x='0' y='0' w='60000' h='60000' />"
+        "<zone id='3' name='over' x='40000' y='40000' w='60000' h='60000' />",
+    )
+    z = {v.source_sheet: v.z for v in page.visuals}
+    assert z["over"] > z["under"]
 
 
 def test_no_visual_draws_power_bis_automatic_subtitle():
@@ -453,3 +536,33 @@ def test_column_instance_forms(ref, field, aggregation, role, table_calc):
 
     parsed = _parse_field_ref(ref)
     assert (parsed.field, parsed.aggregation, parsed.role.value, parsed.table_calc) == (field, aggregation, role, table_calc)
+
+
+def test_sheets_tableau_doesnt_show_are_no_element_of_the_dashboard(tmp_path):
+    """The first HR run with the layout stage: the judge called 9 swapped-out and parked sheets
+    missing, S1, each, as hidden with no switch to show them. Tableau doesn't show them when the
+    dashboard opens either; the toggle is a mapping gap (BACKLOG, "Sheet swaps"), not missing
+    content. They are no element, and the facts name them apart."""
+
+    from t2pbi.refine.facts import tableau_facts, zone_ids
+
+    twb = tmp_path / "x.twb"
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?><workbook><dashboards><dashboard name='D'>"
+        "<size maxheight='950' maxwidth='1450' sizing-mode='fixed' /><zones>"
+        "<zone id='1' type-v2='layout-basic' x='0' y='0' w='100000' h='100000'>"
+        "<zone id='2' name='monthly' x='0' y='0' w='99931' h='50000' />"
+        "<zone id='3' name='weekly' x='99931' y='0' w='69' h='50000' />"
+        "<zone id='4' name='tooltip sheet' x='103310' y='19158' w='414' h='1053' />"
+        "</zone></zones></dashboard></dashboards></workbook>",
+        encoding="utf-8",
+    )
+    workbook = parse_workbook(load_workbook(twb))
+    dash = workbook.dashboards[0]
+
+    assert [element for element, _ in zone_ids(workbook, dash)] == ["sheet 'monthly'"]
+    assert [(z.collapsed, z.off_dashboard, z.shown) for z in dash.zones] == [
+        (False, False, True), (True, False, False), (False, True, False)]
+    facts = tableau_facts(workbook, "D")
+    assert facts["shows_sheets"] == ["monthly"]
+    assert facts["sheets_on_it_not_shown_when_it_opens"] == ["weekly", "tooltip sheet"]

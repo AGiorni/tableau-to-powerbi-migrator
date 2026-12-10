@@ -64,6 +64,7 @@ def test_graph_shape():
         "open_desktop",
         "close_desktop",
         "prepare_workspace",
+        "fix_layout",
         "assess",
         "judge_pages",
         "reconcile",
@@ -97,7 +98,13 @@ def test_graph_shape():
     assert ("open_desktop", "prepare_workspace", "refine", True) in edges
     assert ("open_desktop", "close_desktop", "done", True) in edges
     assert ("close_desktop", "write_handover", None, False) in edges
-    assert ("prepare_workspace", "assess", None, False) in edges
+    # The layout stage before each assessment, on the pages changed since it last looked
+    # (DEVLOG 2026-12-09, a layout stage): skipped when none did.
+    assert ("prepare_workspace", "fix_layout", "layout", True) in edges
+    assert ("prepare_workspace", "assess", "measure", True) in edges
+    assert ("fix_layout", "assess", "measure", True) in edges
+    assert ("fix_layout", "sync_desktop", "reopen", True) in edges
+    assert ("fix_layout", "stop_without_llm", "llm_lost", True) in edges
     # Refinement in rounds: measure, reconcile the issue list, fix the most severe, reopen Desktop,
     # measure again.
     assert ("assess", "judge_pages", None, False) in edges
@@ -109,6 +116,7 @@ def test_graph_shape():
     assert ("stop_without_llm", "finalize_refine", "finalize", True) in edges
     assert ("plan_round", "fix_round", None, False) in edges
     assert ("fix_round", "sync_desktop", None, False) in edges
+    assert ("sync_desktop", "fix_layout", "layout", True) in edges
     assert ("sync_desktop", "assess", "measure", True) in edges
     assert ("sync_desktop", "finalize_refine", "lost", True) in edges
     assert ("finalize_refine", "write_handover", None, False) in edges
@@ -480,7 +488,8 @@ def test_a_page_the_judge_cant_look_at_again_is_not_measured(book1_sheets_twb, t
 
     update = nodes.assess(state, SimpleNamespace(context=context))
 
-    assert update["unmeasured"] == ["Sales by Category::judge:"] and update["shots"] == {}  # nothing to judge
+    judged = [key for key in update["unmeasured"] if "::judge:" in key]
+    assert judged == ["Sales by Category::judge:"] and update["shots"] == {}  # nothing to judge
     assert not any(p.source is ProblemSource.JUDGE for p in update["findings"])
     assert capturer.pbip == Path(state.pbip_path) and capturer.page_wait == 90
     note = next(i.message for i in update["issues"] if i.object_name == "Sales by Category")
@@ -706,7 +715,7 @@ def _no_data_while_blank(monkeypatch, out: Path) -> str:
 
     def data(_pid, _project, pages=None):
         blank = "measure 'profit ratio' = BLANK()" in _orders_tmdl(out)
-        return ({fact: "Visual 'profit ratio by geography' shows no data for profit ratio."} if blank else {}), None
+        return ({fact: "Visual 'profit ratio by geography' shows no data for profit ratio."} if blank else {}), {}, None
 
     monkeypatch.setattr(nodes, "_data_facts", data)
     return fact
@@ -1078,3 +1087,120 @@ def test_check_issues_says_which_targets_it_can_check_from_the_files():
         "Failing now, and not at the last assessment:",
         "- Q::sort: no sort",
     ]
+
+
+# --------------------------------------------------------------------------- the layout stage
+
+
+def _with_screenshot(tmp_path: Path, page: str) -> Path:
+    from PIL import Image
+
+    folder = tmp_path / "screenshots" / page
+    folder.mkdir(parents=True)
+    Image.new("RGB", (40, 30), (255, 255, 255)).save(folder / "view.png")
+    return folder.parent
+
+
+def test_the_layout_stage_runs_before_each_assessment_on_the_pages_changed(
+    book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat, fake_desktop,
+):
+    """Round 0: the layout agent looks at the page, resizes a visual and leaves what it can't fix;
+    nothing is committed until reconcile, whose round-0 commit holds the layout. Round 1 changes
+    nothing on the page: no layout stage. Round 2 changes it: the stage looks again, and its
+    leftover, gone, is resolved (DEVLOG 2026-12-09, a layout stage)."""
+
+    from t2pbi.desktop.capture import Capture
+
+    _no_validators(monkeypatch)
+    unsettled = Capture(tmp_path / "x.png", settled=False, shots=5, change=0.1, reason="moving")
+    monkeypatch.setattr(nodes, "PageCapturer", FakeCapturer({PAGE: unsettled}))  # the judge doesn't look
+
+    def wider(results):
+        return {"visual": PAGE, "page_name": PAGE,
+                "content": _edit(results[-1], lambda v: v["position"].update({"width": v["position"]["width"] + 10}))}
+
+    chat = scripted_agent_chat(
+        scripts=[["NO CHANGE: nothing to do on round 1"],
+                 [("read_visual", {"visual": PAGE, "page_name": PAGE}), ("write_visual", wider), "CHANGED: wider"]],
+        layout_scripts=[
+            [("set_position", {"visual": PAGE, "x": 10, "y": 10, "width": 600, "height": 400}),
+             ("leave", {"visual": PAGE, "aspect": "clipped", "severity": 3, "why": "its axis labels are cut"}),
+             "CHANGED: made the chart bigger"],
+            ["NO CHANGE: it reads now"],
+        ],
+    )
+    context = MigrationContext(chat_model=chat, refine=True, max_rounds=2, round_size=1, max_translation_attempts=1,
+                               reference_images=str(_with_screenshot(tmp_path, PAGE)))
+
+    visited, state = _run(book1_sheets_twb, tmp_path / "out", context)
+
+    refine = visited[visited.index("prepare_workspace"):]
+    assert refine[:3] == ["prepare_workspace", "fix_layout", "assess"]
+    syncs = [i for i, step in enumerate(refine) if step == "sync_desktop"]
+    assert [refine[i + 1] for i in syncs] == ["assess", "fix_layout"]  # round 1 left the page alone; round 2 didn't
+    assert len(chat.layout_briefs) == 2 and f"Page '{PAGE}'" in chat.layout_briefs[0]
+
+    workspace = Workspace(state.pbip_path)
+    subjects = [subject for _sha, subject in workspace.log()]
+    assert subjects[-2:] == ["Round 0: layout of the first pass", "Baseline: deterministic migration"]
+    assert not any(s.startswith("Layout") for s in subjects)  # the stage itself never commits
+    round_0 = state.rounds[0]
+    assert round_0.commit != state.refine_baseline and any(f.endswith("visual.json") for f in round_0.changed)
+
+    left = f"{PAGE}::layout-left: visual '{PAGE}' clipped"
+    problem = next(p for p in state.problems if p.key == left)
+    assert (problem.source, problem.soft, problem.severity, problem.status) == (ProblemSource.LAYOUT, True, 3, "resolved")
+    assert left in state.rounds[0].open and left in state.rounds[1].open  # carried over by round 1
+    assert left in state.rounds[2].resolved
+    assert fake_desktop.reloads == [100]  # once, after round 0's layout: never right after an open
+
+
+def test_the_layout_route():
+    """Layout first while Desktop shows the project and a page it looks after changed since it
+    last looked; otherwise straight to the assessment. After it: reopen Desktop if it couldn't
+    reload the report, stop if the LLM stopped answering."""
+
+    from t2pbi.llm.breaker import LLMBreaker
+
+    project = Path(__file__).parent  # no .Report here: pages are faked below
+    state = MigrationState(input_path="x", out_dir="y", pbip_path=str(project / "x.pbip"), desktop_status="open",
+                           references={"viz": ["a.png"]})
+    page = SimpleNamespace(display_name="viz", name="p1")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(nodes, "read_project", lambda _dir: SimpleNamespace(pages=[page]))
+        mp.setattr(nodes, "page_fingerprint", lambda _dir, page_id: "v2")
+        assert nodes.route_layout(state) == "layout"  # never looked at
+        assert nodes.route_layout(state.model_copy(update={"layout_seen": {"viz": "v2"}})) == "measure"
+        assert nodes.route_layout(state.model_copy(update={"layout_seen": {"viz": "v1"}})) == "layout"
+        assert nodes.route_layout(state.model_copy(update={"references": {}})) == "measure"  # not its page
+        assert nodes.route_layout(state.model_copy(update={"desktop_status": "refused"})) == "measure"
+        assert nodes.route_after_sync(state.model_copy(update={"desktop_status": "unavailable"})) == "lost"
+
+    runtime = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat()))
+    assert nodes.route_after_layout(state, runtime) == "measure"
+    assert nodes.route_after_layout(state.model_copy(update={"desktop_stale": True}), runtime) == "reopen"
+    breaker = LLMBreaker()
+    breaker.reason = "no answer"
+    lost = SimpleNamespace(context=MigrationContext(chat_model=NoAnswerChat(), llm_breaker=breaker))
+    assert nodes.route_after_layout(state, lost) == "llm_lost"
+
+
+def test_the_layout_stages_leftovers_count_only_in_the_assessment_of_its_round(book1_sheets_twb, tmp_path, fake_desktop,
+                                                                              monkeypatch):
+    """A leftover is the page's as the stage last saw it: in a later round's assessment (the stage
+    didn't run, or didn't look at the page) it is carried over, never asserted again stale."""
+
+    from t2pbi.desktop.capture import Capture
+
+    state, context = _judging(book1_sheets_twb, tmp_path, PAGE)
+    monkeypatch.setattr(nodes, "PageCapturer", FakeCapturer({PAGE: Capture(tmp_path / "x.png", settled=False, shots=5,
+                                                                         change=0.1, reason="moving")}))
+    left = f"{PAGE}::layout-left: visual '{PAGE}' clipped"
+    state = state.model_copy(update={"layout_findings": {left: (3, "cut")}, "layout_looked": [PAGE], "layout_round": 0})
+
+    now = nodes.assess(state, SimpleNamespace(context=context))
+    later = nodes.assess(state.model_copy(update={"round": 1}), SimpleNamespace(context=context))
+
+    assert any(p.key == left for p in now["findings"]) and f"{PAGE}::layout-left: " not in now["unmeasured"]
+    assert not any(p.key == left for p in later["findings"]) and f"{PAGE}::layout-left: " in later["unmeasured"]
+    assert "layout" in now["measured"]

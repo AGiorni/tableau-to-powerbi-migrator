@@ -129,6 +129,7 @@ def run_example(name: str, workbook: Path, screenshots: Path, run_dir: Path, cha
         "workbook": str(workbook), "deployment": config.deployment, "api_version": config.api_version,
         "reasoning_effort": config.reasoning_effort, "timeout_seconds": config.timeout,
         "max_rounds": context.max_rounds, "round_size": context.round_size, "packaged_data": True,
+        "max_layout_steps": context.max_layout_steps, "max_layout_looks": context.max_layout_looks,
         "screenshots": sorted(p.name for p in screenshots.iterdir() if p.is_dir()) if screenshots.is_dir() else [],
         "errors_left": result.errors, "stopped": result.stopped, "builds": builds,
     }
@@ -179,7 +180,9 @@ def _readme(meta: dict, summary: dict, result, project_dir: Path) -> str:
          f"{meta['reasoning_effort'] or 'the model default'}, {meta['timeout_seconds']:.0f} s per attempt."),
         (f"- Refinement: up to {meta['max_rounds']} rounds of {meta['round_size']} problems; the project ends on "
          "the latest round that opens and validates."),
-        f"- Tableau screenshots for the judge: {', '.join(meta['screenshots']) or 'none'}.",
+        (f"- Layout stage: before each assessment, on the pages changed; per page up to {meta['max_layout_steps']} "
+         f"model calls and {meta['max_layout_looks']} looks at the page in Desktop."),
+        f"- Tableau screenshots for the judge and the layout stage: {', '.join(meta['screenshots']) or 'none'}.",
         "",
         "## What's here", "",
         "| File | What |", "|---|---|",

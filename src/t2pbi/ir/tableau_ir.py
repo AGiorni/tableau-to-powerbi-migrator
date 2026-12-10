@@ -347,6 +347,10 @@ class TableauTextRun(BaseModel):
     align: str | None = Field(default=None, description="'left', 'center' or 'right'.")
 
 
+# Tableau lays a dashboard out on a 100000 x 100000 grid over the dashboard's size.
+DASHBOARD_GRID = 100000
+
+
 class TableauDashboardZone(BaseModel):
     """One placed item on a dashboard: an embedded worksheet, a filter (slicer) card or a text
     object."""
@@ -377,6 +381,28 @@ class TableauDashboardZone(BaseModel):
     y: int = 0
     w: int = 0
     h: int = 0
+
+    @property
+    def collapsed(self) -> bool:
+        """Squeezed to nothing across or down (under 100 grid units): Tableau's sheet swap collapses
+        the sheets not shown that way (hr_attrition's weekly, quarterly and yearly trends,
+        spend_analytics' trends; 0-83 units in the corpus, the next smallest 182, then 769)."""
+
+        return min(self.w, self.h) < DASHBOARD_GRID // 1000
+
+    @property
+    def off_dashboard(self) -> bool:
+        """Wholly outside the dashboard: Tableau parks sheets there that a dashboard needs but
+        doesn't show (hr_attrition's "Avg. Satisfaction Score", web_traffic's viz-in-tooltip bar)."""
+
+        g = DASHBOARD_GRID
+        return self.x >= g or self.y >= g or self.x + self.w <= 0 or self.y + self.h <= 0
+
+    @property
+    def shown(self) -> bool:
+        """On the dashboard as it opens: not hidden by the author, collapsed or parked outside."""
+
+        return not (self.hidden or self.collapsed or self.off_dashboard)
 
 
 class TableauDashboard(BaseModel):

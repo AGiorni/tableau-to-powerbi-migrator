@@ -23,6 +23,13 @@ a key itself:
 Code builds the key (problems.judge_key). A finding an exact check already measures is dropped
 (:func:`drop_covered`): it would be counted twice.
 
+Layout is the layout stage's (DEVLOG 2026-12-09): the judge is told which visuals are shown and
+have data, and what the layout checks find; "missing" means no counterpart or no data. A
+"missing" finding on a visual that is shown and has data is relabelled "readability" by code
+(:func:`relabel_missing`: the first HR runs called tables too short to show a row missing, S1),
+and readability is dropped as covered where the layout stage looked at the page this time or a
+layout check measures the visual.
+
 The judge is independent of the refinement agent (the owner's decision): it sees the project the
 agent left, never its conversation. It never gets the graph state; the node passes plain values.
 """
@@ -42,7 +49,7 @@ from t2pbi.fidelity.visual import image_block
 from t2pbi.ir.tableau_ir import TableauWorkbook, strip_brackets
 from t2pbi.llm import message_text, provider_error_message
 from t2pbi.refine.facts import zone_ids, zone_text
-from t2pbi.refine.problems import judge_key
+from t2pbi.refine.problems import LAYOUT_CHECK, LAYOUT_LEFT_CHECK, judge_key
 
 # What a difference is about. When one fits several, the judge takes the first that applies.
 ASPECTS = ("missing", "chart_type", "fields", "date_level", "values", "colour", "sort", "filters",
@@ -66,6 +73,9 @@ How to work:
    that intent, and whether its Power BI counterpart does that job. Look at the Power BI picture
    as a whole too: anything there that Tableau doesn't show, and anything that hurts reading
    (overlapping or cut-off visuals, text too small or too large, a chart squeezed too small).
+   You are told which visuals are shown and which have data: a visual that is shown and has data
+   but can't be read (too small to show its rows, cut, covered) is there, so it isn't "missing":
+   report it as readability.
 3. Earlier findings. If you are given your earlier findings on this page, check each against the
    page as it is now, by its reference (E1, E2, ...): still there, or gone. Say gone only when the
    picture and the facts show it is fixed.
@@ -74,7 +84,8 @@ How to work:
    list from the exact checks: those are measured already.
 
 Aspects (if a difference fits several, use the first that applies):
-- missing: the element has no counterpart, or it shows nothing
+- missing: the element has no counterpart (none found, or its visual is hidden), or its data is
+  empty (the data facts say so)
 - chart_type: a different kind of chart, orientation or stacking
 - fields: different dimensions or measures on the axes, rows, columns, colour split or table columns
 - date_level: dates at a different level (by day instead of by month)
@@ -231,6 +242,12 @@ class JudgeInputs:
     previous: dict[str, tuple[int, str]] = field(default_factory=dict)
     # What the judge said the page is for, last time.
     intent: str = ""
+    # The groups each visual shows (visual name -> count; about a table's rows), when known.
+    counts: dict[str, int] = field(default_factory=dict)
+    # The layout checks failing on the page now: key -> detail.
+    layout: dict[str, str] = field(default_factory=dict)
+    # The layout stage looked at this page for this assessment: readability is its.
+    layout_owned: bool = False
 
 
 @dataclass
@@ -274,10 +291,11 @@ def build_messages(inputs: JudgeInputs) -> list:
         _text(f"Image {count + 1}: the migrated Power BI page, as Power BI Desktop draws it."),
         image_block(inputs.powerbi_image),
     ]
-    stands = [f"- {e.id}: {describe_visual(e.visual) if e.visual else 'none found'}" for e in inv.elements]
     text = ("The Power BI page, from its files (position: x, y, width, height on the page):\n"
             + json.dumps(inputs.powerbi, indent=1, ensure_ascii=False)
-            + "\n\nThe Power BI visual standing for each element:\n" + "\n".join(stands))
+            + "\n\nThe Power BI visual standing for each element (certain, from the files and the data: "
+            "whether it is shown, whether it has data, what the layout checks find):\n"
+            + "\n".join(element_facts(inputs)))
     if inv.extras:
         text += "\nPower BI visuals no Tableau element accounts for:\n" + "\n".join(
             f"- {describe_visual(v)}" for v in inv.extras)
@@ -302,6 +320,56 @@ def build_messages(inputs: JudgeInputs) -> list:
             + "\n".join(f"- {ref}: {key.split('::judge: ', 1)[-1]} (severity {inputs.previous[key][0]}): "
                         f"{inputs.previous[key][1]}" for ref, key in _refs(inputs.previous).items())))
     return [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=content)]
+
+
+def element_facts(inputs: JudgeInputs) -> list[str]:
+    """One line per element: its visual, whether it's shown, whether it has data, and the layout
+    checks failing on it."""
+
+    lines = []
+    for e in inputs.inventory.elements:
+        visual = e.visual
+        if visual is None:
+            lines.append(f"- {e.id}: none found")
+            continue
+        count = inputs.counts.get(visual.name)
+        data = ("data not known" if count is None else f"has data ({count} group(s))" if count else "no data")
+        checks = _layout_checks(inputs.layout, visual)
+        lines.append(f"- {e.id}: {describe_visual(visual)}, {'hidden' if visual.hidden else 'shown'}, {data}"
+                     + (f"; layout: {'; '.join(checks)}" if checks else ""))
+    return lines
+
+
+def _layout_checks(layout: dict[str, str], visual: Visual) -> list[str]:
+    label = f"visual '{visual.sheet or visual.name}' "
+    return [detail for key, detail in layout.items() if label in key.split("::", 1)[-1]]
+
+
+def relabel_missing(
+    found: dict[str, tuple[int, str]], page: str, inventory: Inventory, counts: dict[str, int],
+) -> tuple[dict[str, tuple[int, str]], list[str]]:
+    """The judge's findings with "missing" on an element whose visual is shown and has data made
+    "readability" (at S2 at most: it is there, but can't be read), and a note for each. The first
+    HR runs' judge called tables too short to show a row missing, S1, and the developer was sent
+    looking for content that was there (DEVLOG 2026-12-09)."""
+
+    by_id = {e.id: e for e in inventory.elements}
+    prefix = f"{page}::judge: "
+    kept: dict[str, tuple[int, str]] = {}
+    notes: list[str] = []
+    for key, (severity, note) in found.items():
+        element, _, aspect = key.removeprefix(prefix).rpartition(" ")
+        visual = by_id[element].visual if element in by_id else None
+        count = counts.get(visual.name) if visual is not None else None
+        if aspect == "missing" and visual is not None and not visual.hidden and count:
+            key, severity = judge_key(page, element, "readability"), max(2, severity)
+            notes.append(f"{judge_key(page, element, 'missing')}: relabelled readability: its visual {visual.name} "
+                         f"is shown and has data ({count} group(s))")
+        if key in kept:
+            was, said = kept[key]
+            severity, note = min(was, severity), "; ".join(dict.fromkeys(n for n in (said, note) if n))
+        kept[key] = (severity, note)
+    return kept, notes
 
 
 def judge_page(chat_model: Any, inputs: JudgeInputs) -> PageJudgement:
@@ -405,16 +473,18 @@ _COVERED = {
     "sort": ("sort",),
     "filters": ("slicer[",),
     "title": ("title",),
+    "readability": (LAYOUT_CHECK, LAYOUT_LEFT_CHECK),
 }
 
 
 def drop_covered(
-    found: dict[str, tuple[int, str]], page: str, inventory: Inventory, known: Iterable[str]
+    found: dict[str, tuple[int, str]], page: str, inventory: Inventory, known: Iterable[str], layout_owned: bool = False,
 ) -> tuple[dict[str, tuple[int, str]], list[str]]:
     """The judge's findings without those an exact check failing on the page already measures
-    (``known``: the failing checks' keys, derived checks and data facts), and the dropped ones
-    with why. Derived checks are keyed ``<page>::<check>`` on a worksheet's page and
-    ``<page>::visual '<sheet>': <check>`` for a sheet on a dashboard."""
+    (``known``: the failing checks' keys, derived checks, data facts and layout checks), and the
+    dropped ones with why. Derived checks are keyed ``<page>::<check>`` on a worksheet's page and
+    ``<page>::visual '<sheet>': <check>`` for a sheet on a dashboard. Readability is the layout
+    stage's on a page it looked at for this assessment (``layout_owned``)."""
 
     checks = [key.split("::", 1)[1] for key in known if key.startswith(f"{page}::")]
     by_id = {e.id: e for e in inventory.elements}
@@ -423,6 +493,9 @@ def drop_covered(
     dropped: list[str] = []
     for key, value in found.items():
         element, _, aspect = key.removeprefix(prefix).rpartition(" ")
+        if aspect == "readability" and layout_owned:
+            dropped.append(f"{key}: the layout stage looked at the page for this assessment: readability is its")
+            continue
         patterns = _COVERED.get(aspect, ())
         mine = _checks_on(element, by_id.get(element), inventory.kind, checks)
         hit = next((c for c in mine if _measures(c, patterns)), None)
@@ -439,7 +512,9 @@ def _checks_on(element: str, found: Element | None, kind: str, checks: list[str]
     if kind != "dashboard":  # the page is its one sheet
         return [c.split("': ", 1)[1] if c.startswith("visual '") and "': " in c else c for c in checks]
     if element == PAGE:
-        return [c for c in checks if not c.startswith(("visual '", "contains[", "slicer[", "data: "))]
+        return [c for c in checks
+                if not c.startswith(("visual '", "contains[", "slicer[", "data: ", LAYOUT_CHECK, LAYOUT_LEFT_CHECK))]
+    mine: list[str] = []
     if element.startswith("sheet '"):
         name = element[len("sheet '"):-1]
         mine = [c.split("': ", 1)[1] for c in checks if c.startswith(f"visual '{name}': ")]
@@ -447,11 +522,13 @@ def _checks_on(element: str, found: Element | None, kind: str, checks: list[str]
         if found is not None and found.visual is not None:
             label = found.visual.title or found.visual.name
             mine += [c for c in checks if c.startswith(f"data: visual '{label}'")]
-        return mine
-    if element.startswith("filter '"):
+    elif element.startswith("filter '"):
         name = element[len("filter '"):-1]
-        return [c for c in checks if c.startswith(f"slicer[{name}")]
-    return []
+        mine = [c for c in checks if c.startswith(f"slicer[{name}")]
+    if found is not None and found.visual is not None:  # the layout checks on its visual
+        label = f"visual '{found.visual.sheet or found.visual.name}' "
+        mine += [c for c in checks if c.startswith((f"{LAYOUT_CHECK}{label}", f"{LAYOUT_LEFT_CHECK}{label}"))]
+    return mine
 
 
 def _measures(check: str, patterns: Sequence[str]) -> bool:

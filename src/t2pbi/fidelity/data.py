@@ -73,12 +73,36 @@ def visual_query(visual: Visual) -> VisualQuery | None:
     return VisualQuery(dax=f"EVALUATE ROW({', '.join(parts)})", groups=list(columns.values()), values=values)
 
 
+@dataclass(frozen=True)
+class VisualData:
+    """What the engine says about the visuals' data: the facts (what has none), and per visual
+    (:func:`count_key`) how many groups it shows (its most for any value, or its rows): about the
+    rows a table draws, the points of a chart."""
+
+    facts: list[DataFact]
+    counts: dict[str, int]
+
+
+def count_key(page: str, visual: str) -> str:
+    """A visual's key in :attr:`VisualData.counts`: its page's display name and its own name."""
+
+    return f"{page}::{visual}"
+
+
 async def data_facts(project: Project, query: Query, pages: Iterable[str] | None = None) -> list[DataFact]:
     """A fact for every value (or visual without values) that has no data; ``pages`` limits the
     check to those page display names."""
 
+    return (await visual_data(project, query, pages)).facts
+
+
+async def visual_data(project: Project, query: Query, pages: Iterable[str] | None = None) -> VisualData:
+    """The data facts and the visuals' group counts (:class:`VisualData`), one query per visual;
+    ``pages`` limits them to those page display names."""
+
     wanted = set(pages) if pages is not None else None
     facts: list[DataFact] = []
+    counts: dict[str, int] = {}
     for page in project.pages:
         if wanted is not None and page.display_name not in wanted:
             continue
@@ -93,19 +117,21 @@ async def data_facts(project: Project, query: Query, pages: Iterable[str] | None
             row = rows[0] if rows else {}
             name = visual.title or visual.name
             per = f"for every {', '.join(planned.groups)}" if planned.groups else "in total"
+            found = [_count(row.get(f"v{i}")) for i in range(max(1, len(planned.values)))]
+            counts[count_key(page.display_name, visual.name)] = max(found)
             if not planned.values:
-                if _count(row.get("v0")) == 0:
+                if found[0] == 0:
                     facts.append(DataFact(page.display_name, name, f"{DATA_CHECK}visual '{name}' rows",
                                           f"Visual '{name}' has no rows to show."))
                 continue
-            for i, (label, _) in enumerate(planned.values):
-                if _count(row.get(f"v{i}")) == 0:
+            for (label, _), count in zip(planned.values, found, strict=True):
+                if count == 0:
                     detail = f"Visual '{name}' shows no data for {label}: it is blank {per}"
                     if _is_placeholder(project, label):
                         detail += ". The measure is a placeholder (BLANK()) for a Tableau calculation that wasn't translated"
                     facts.append(DataFact(page.display_name, name, f"{DATA_CHECK}visual '{name}' value[{label}]",
                                           detail + "."))
-    return facts
+    return VisualData(facts, counts)
 
 
 def _column(node: dict) -> str:

@@ -33,6 +33,7 @@ from t2pbi.ir.powerbi_ir import (
     new_object_name,
 )
 from t2pbi.ir.tableau_ir import (
+    DASHBOARD_GRID,
     TableauDashboardZone,
     TableauDataType,
     TableauFieldRef,
@@ -380,10 +381,13 @@ def _link_tooltip_pages(
             )
 
 
-# Tableau lays dashboards out on a 100000 x 100000 grid; map it onto the report canvas.
-_DASH_GRID = 100000
-_CANVAS_W = 1920.0
-_CANVAS_H = 1080.0
+# A dashboard's page gets the dashboard's size (a fixed size, or a range's largest), so positions
+# and text keep Tableau's proportions; a dashboard of automatic size gets the default canvas
+# (DEVLOG 2026-12-09, a layout stage).
+_CANVAS_W = 1920
+_CANVAS_H = 1080
+# Each zone's place in the stacking order: Tableau draws a later zone over an earlier one.
+_Z_STEP = 1000
 
 
 def _map_dashboards(
@@ -400,15 +404,16 @@ def _map_dashboards(
     for dash in workbook.dashboards:
         visuals: list[PBIVisual] = []
         seen_fields: set[tuple[str, str]] = set()
-        # Text is scaled as the layout is: a fixed-size dashboard is stretched onto the canvas.
-        font_scale = min(_CANVAS_W / dash.width, _CANVAS_H / dash.height) if dash.width and dash.height else 1.0
-        for zone in dash.zones:
-            box = _zone_box(zone)
+        width, height = (dash.width, dash.height) if dash.width and dash.height else (_CANVAS_W, _CANVAS_H)
+        for order, zone in enumerate(dash.zones):
+            box = _zone_box(zone, width, height) | {"z": order * _Z_STEP}
+            # A zone Tableau parks outside the dashboard (a viz-in-tooltip sheet) isn't shown on it.
+            hidden = zone.hidden or zone.off_dashboard
             if zone.kind == "text":
                 # The dashboard's headings and labels (the sheets' own titles are mostly hidden).
                 visuals.append(PBIVisual(
-                    name=new_object_name(), visual_type="textbox", hidden=zone.hidden,
-                    paragraphs=[_paragraph(line, font_scale) for line in zone.paragraphs],
+                    name=new_object_name(), visual_type="textbox", hidden=hidden,
+                    paragraphs=[_paragraph(line) for line in zone.paragraphs],
                     background=zone.background, **box,
                 ))
             elif zone.kind == "worksheet":
@@ -425,7 +430,7 @@ def _map_dashboards(
                 # a pie's legend names its slices, so it stays.
                 legend = zone.worksheet in dash.legend_sheets or source.visual_type in _SLICED_TYPES
                 visuals.append(source.model_copy(update={
-                    "name": new_object_name(), "hidden": zone.hidden or _collapsed(box),
+                    "name": new_object_name(), "hidden": not zone.shown,
                     "show_title": zone.show_title, "show_legend": legend, **box,
                 }))
             elif zone.kind == "filter" and zone.field is not None:
@@ -447,41 +452,37 @@ def _map_dashboards(
                     visuals.append(
                         PBIVisual(
                             name=new_object_name(), visual_type="slicer", title=field.property,
-                            wells=wells, hidden=zone.hidden, **box,
+                            wells=wells, hidden=hidden, **box,
                         )
                     )
         if visuals:
-            pages.append(PBIReportPage(name=new_object_name(), display_name=dash.name, visuals=visuals))
+            pages.append(PBIReportPage(
+                name=new_object_name(), display_name=dash.name, visuals=visuals, width=width, height=height,
+            ))
     return pages
 
 
-def _paragraph(line: list[TableauTextRun], font_scale: float) -> PBIParagraph:
+def _paragraph(line: list[TableauTextRun]) -> PBIParagraph:
     runs = [
         PBITextRun(
             value=run.text, bold=run.bold, italic=run.italic, underline=run.underline, color=run.color,
-            size=round(run.size * font_scale, 1) if run.size else None, font=run.font,
+            size=run.size or None, font=run.font,
         )
         for run in line
     ]
     return PBIParagraph(runs=runs, align=next((run.align for run in line if run.align), None))
 
 
-def _collapsed(box: dict[str, float]) -> bool:
-    """A zone squeezed to a pixel or none (on the canvas, under 2px across or down): Tableau's sheet
-    swap collapses the sheets not shown that way (hr_attrition's monthly/quarterly/yearly trends,
-    spend_analytics' trends: 20 zones in the corpus, the next smallest 3x5px). It shows nothing, so
-    it's a hidden visual; drawn, Desktop moves a 0-wide visual onto the page's top left, over what
-    is there."""
+def _zone_box(zone: TableauDashboardZone, width: int, height: int) -> dict[str, float]:
+    """A zone's place on the page: Tableau's grid scaled to the page. A worksheet zone that isn't
+    shown (``zone.shown``: collapsed by a sheet swap, parked outside, hidden by the author) is a
+    hidden visual; drawn, Desktop would move a 0-wide visual onto the page's top left."""
 
-    return min(box["width"], box["height"]) < 2
-
-
-def _zone_box(zone: TableauDashboardZone) -> dict[str, float]:
     return {
-        "x": zone.x / _DASH_GRID * _CANVAS_W,
-        "y": zone.y / _DASH_GRID * _CANVAS_H,
-        "width": zone.w / _DASH_GRID * _CANVAS_W,
-        "height": zone.h / _DASH_GRID * _CANVAS_H,
+        "x": zone.x / DASHBOARD_GRID * width,
+        "y": zone.y / DASHBOARD_GRID * height,
+        "width": zone.w / DASHBOARD_GRID * width,
+        "height": zone.h / DASHBOARD_GRID * height,
     }
 
 

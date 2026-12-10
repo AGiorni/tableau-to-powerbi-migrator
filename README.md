@@ -32,17 +32,24 @@ graph TD
     validate_pbir -.->|skip| END
     open_desktop -.->|refine| prepare_workspace
     open_desktop -.->|done| close_desktop
-    close_desktop --> END
-    prepare_workspace --> assess
-    assess --> reconcile
+    close_desktop --> write_handover
+    prepare_workspace -.->|layout| fix_layout
+    prepare_workspace -.->|measure| assess
+    fix_layout -.->|measure| assess
+    fix_layout -.->|reopen| sync_desktop
+    fix_layout -.->|llm_lost| stop_without_llm
+    assess --> judge_pages
+    judge_pages --> reconcile
     reconcile -.->|round| plan_round
     reconcile -.->|done| finalize_refine
     reconcile -.->|llm_lost| stop_without_llm
     plan_round --> fix_round
     fix_round --> sync_desktop
+    sync_desktop -.->|layout| fix_layout
     sync_desktop -.->|measure| assess
     sync_desktop -.->|lost| finalize_refine
-    finalize_refine --> END
+    finalize_refine --> write_handover
+    write_handover --> END
 ```
 
 Dotted edges are decisions made by a router at run time. Regenerate the exact diagram from the
@@ -146,9 +153,19 @@ refinement agent then fixes what the first pass got wrong, in rounds:
 t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images .\samples\Book1\screenshots
 ```
 
+0. **Make every visual readable.** Before each assessment, a layout agent looks at each page
+   with screenshots that changed since it last looked (every one the first time), as Desktop
+   draws it: the whole page and close-ups of its visuals, captured at twice the screen's scale
+   after reloading the report. It keeps Tableau's arrangement and makes each visible visual
+   readable by moving and resizing visuals and changing their formatting, never their type,
+   fields or text, and never showing what Tableau hides. What it can't fix that way goes on the
+   list (a one-row table that only a card would show, for the agent below). The first pass
+   already gives a fixed-size dashboard's page the dashboard's own size.
 1. **Assess everything into one issue list.** Every source of evidence is measured:
    - the checks derived from the workbook, and the validators;
    - the calculations the first pass left untranslated;
+   - the layout checks: a visible visual off the page, of no size, too small for its type, or
+     covered by another more than in Tableau's arrangement;
    - with Power BI Desktop: whether it opens the project, its model engine (broken measures, a
      refresh that fails), the visuals with no data, and a visual judge comparing each page with
      your screenshots of the Tableau sheet (`--reference-images`: one folder per sheet, named
@@ -178,13 +195,15 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
    Every save is validated (a model save also by Desktop's engine), and the errors go back to
    it. It ends by saying, for each problem, whether it fixed it, tried, or skipped it and why.
 3. **Assess everything again and revise the list.** Desktop is reopened (it never reloads a
-   changed model; about a minute on Book1) and everything is measured again. Each problem on the
+   changed model; about a minute on Book1), the layout agent looks at the pages the round
+   changed, and everything is measured again. Each problem on the
    list is checked: resolved, still open, or new (one the judge sees only now, or one the round
    broke). A problem tried twice without success, or skipped with a reason, is set aside. Then
    the next round starts, until nothing is left to work on or five rounds have run.
 
 - **The output folder becomes a git repository.** The first pass is the baseline commit, and
-  each round is one commit, with what it resolved and what is new (`git log`, `git diff`).
+  each round is one commit, the layout agent's changes included (round 0: its layout of the first
+  pass), with what it resolved and what is new (`git log`, `git diff`).
   Rounds aren't scored: each is taken to improve the project, so the run ends on the latest
   round, as long as Desktop opens it and the validators pass; otherwise on the latest one that
   does, with a commit returning to it.

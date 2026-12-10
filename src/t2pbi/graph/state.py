@@ -96,6 +96,25 @@ class MigrationState(BaseModel):
     # query took in Desktop's model engine (or that it was still loading); kept for pages a round
     # didn't capture again. Context for the agent.
     load_times: dict[str, str] = Field(default_factory=dict)
+    # fix_layout and assess: how many groups each visual shows (about the rows of a table),
+    # "<page>::<visual name>" -> count (t2pbi.fidelity.data); kept for pages not queried again.
+    # The layout checks size tables by it; the judge is told which visuals have data.
+    data_counts: dict[str, int] = Field(default_factory=dict)
+    # fix_layout (refinement): the layout stage. ``layout_seen``: page -> the hash of its files when
+    # the stage last looked at it (a page whose files changed since is due again).
+    # ``layout_findings``: what it couldn't fix with layout alone, "<page>::layout-left: ..." ->
+    # (severity, note); ``layout_looked``: the pages it finished looking at; both count only in the
+    # assessment of ``layout_round``, the round it last ran in, so they never come back stale.
+    layout_seen: dict[str, str] = Field(default_factory=dict)
+    layout_findings: dict[str, tuple[int, str]] = Field(default_factory=dict)
+    layout_looked: list[str] = Field(default_factory=list)
+    layout_round: int | None = None
+    # prepare_workspace: each visual's box as the first pass placed it (its Tableau zone),
+    # "<page>::<visual name>" -> (x, y, width, height): the layout checks' baseline for overlaps.
+    layout_reference: dict[str, tuple[float, float, float, float]] = Field(default_factory=dict)
+    # fix_layout: Desktop shows older report files than the project's (its last reload failed):
+    # it is reopened before the assessment. sync_desktop clears it.
+    desktop_stale: bool = False
     # assess -> judge_pages: the pages captured for the judge in this assessment, page -> its
     # capture (empty when none was).
     shots: dict[str, PageShot] = Field(default_factory=dict)
@@ -158,6 +177,9 @@ class MigrationContext:
     # Seconds a page's own visuals may take to load in Desktop, from its first draw, before the
     # judge's capture is taken anyway (and the judge told which visuals were still loading).
     max_page_wait: float = 180.0
+    # The layout stage, per page it looks at: model calls, and looks at the page drawn in Desktop.
+    max_layout_steps: int = 30
+    max_layout_looks: int = 5
     # Open the project in Power BI Desktop after validation: every run proves the project opens,
     # with its data loaded and its measures checked by the engine. Required: the CLI won't start
     # without Desktop's tools and always opens it. Off only in tests and offline scoring (no

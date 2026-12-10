@@ -18,7 +18,7 @@ import pytest
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from t2pbi.ingest import load_workbook
 from t2pbi.mapping.model_mapper import MappingResult, map_model
@@ -82,13 +82,15 @@ class FakeDesktop:
     is given, ``unavailable`` (project folder -> an error, or None) to have it fail for this
     machine's reasons, ``reload_error`` for reloads, ``load_error`` for the data refresh,
     ``broken`` (measure -> error) for the engine's measure check, and ``dax_errors`` for its check
-    of the measures and columns an agent saves.
+    of the measures and columns an agent saves. A page screenshot is a blank canvas with the Filters
+    pane (``screenshots``: each (pid, page id, scale)); the judge's captures are faked apart.
     """
 
     def __init__(self) -> None:
         self.opened: list[int] = []
         self.closed: list[int] = []
         self.reloads: list[int] = []
+        self.screenshots: list[tuple[int, str, float]] = []
         self.refuses: Callable[[Path], str | None] = lambda _dir: None
         self.unavailable: Callable[[Path], str | None] = lambda _dir: None
         self.reload_error: Callable[[int], str | None] = lambda _pid: None
@@ -123,6 +125,17 @@ class FakeDesktop:
     def close(self, pid: int) -> None:
         self.closed.append(pid)
 
+    def screenshot_page(self, pid: int, page_id: str, out_path: Path, scale: float = 1.0) -> Path:
+        from PIL import Image, ImageDraw
+
+        self.screenshots.append((pid, page_id, scale))
+        k = round(scale)
+        image = Image.new("RGB", (1517 * k, 802 * k), (229, 229, 229))
+        ImageDraw.Draw(image).rectangle((1316 * k, 0, 1316 * k + k - 1, 802 * k - 1), fill=(179, 179, 179))
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        image.save(out_path)
+        return Path(out_path)
+
     async def load_data(self, _pid: int) -> None:
         from t2pbi.desktop.modeling import ModelingError
 
@@ -146,12 +159,12 @@ def fake_desktop(monkeypatch) -> FakeDesktop:
     from t2pbi.graph import nodes
 
     fake = FakeDesktop()
-    for name in ("open_report", "reload", "close"):
+    for name in ("open_report", "reload", "close", "screenshot_page"):
         monkeypatch.setattr(bridge, name, getattr(fake, name))
     monkeypatch.setattr(nodes, "load_data", fake.load_data)
     monkeypatch.setattr(nodes, "broken_measures", fake.broken_measures)
     monkeypatch.setattr(nodes, "check_model_dax", fake.check_model_dax)
-    monkeypatch.setattr(nodes, "_data_facts", lambda _pid, _project, pages=None: ({}, None))
+    monkeypatch.setattr(nodes, "_data_facts", lambda _pid, _project, pages=None: ({}, {}, None))
     return fake
 
 
@@ -274,17 +287,23 @@ class ScriptedAgentChat(BaseChatModel):
     aren't valid JSON, as LangChain records one (in ``invalid_tool_calls``).
     ``args`` may be a function of the tool results so far (``tool_results``, newest last), so a
     script can read a file and write back an edited copy.
-    Calls outside the agent (DAX translation, visual routing) get an empty answer, as from a model
+    The layout agent (t2pbi.refine.layout_agent), one run per page, plays ``layout_scripts`` the
+    same way, its first messages in ``layout_briefs``; without one it changes nothing. Each request
+    of a layout run is kept in ``layout_requests`` (its messages), so a test can see the pictures.
+    Calls outside the agents (DAX translation, visual routing) get an empty answer, as from a model
     that can't help, so the deterministic fallbacks apply. ``usage`` is the ``usage_metadata`` each
     agent answer reports.
     """
 
     scripts: list[list[Any]]
+    layout_scripts: list[list[Any]] = Field(default_factory=list)
     usage: dict | None = None
     briefs: list[str] = Field(default_factory=list)
+    layout_briefs: list[str] = Field(default_factory=list)
+    layout_requests: list[list[Any]] = Field(default_factory=list)
     tool_results: list[str] = Field(default_factory=list)
-    _run: int = 0
-    _step: int = 0
+    _runs: dict = PrivateAttr(default_factory=lambda: {"agent": 0, "layout": 0})
+    _steps: dict = PrivateAttr(default_factory=lambda: {"agent": 0, "layout": 0})
 
     @property
     def _llm_type(self) -> str:
@@ -295,24 +314,30 @@ class ScriptedAgentChat(BaseChatModel):
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         from t2pbi.refine.agent import SYSTEM_PROMPT
+        from t2pbi.refine.layout_agent import SYSTEM_PROMPT as LAYOUT_PROMPT
 
-        is_agent = bool(messages) and isinstance(messages[0], SystemMessage) and messages[0].content == SYSTEM_PROMPT
-        if not is_agent:
+        prompt = messages[0].content if messages and isinstance(messages[0], SystemMessage) else None
+        kind = {SYSTEM_PROMPT: "agent", LAYOUT_PROMPT: "layout"}.get(prompt)
+        if kind is None:
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content=""))])
         if not any(isinstance(m, AIMessage) for m in messages):  # a new agent run
-            self._run, self._step = self._run + 1, 0
-            self.briefs.append(messages[1].content[0]["text"])
+            self._runs[kind], self._steps[kind] = self._runs[kind] + 1, 0
+            (self.briefs if kind == "agent" else self.layout_briefs).append(messages[1].content[0]["text"])
         else:
             last_ai = max(i for i, m in enumerate(messages) if isinstance(m, AIMessage))
             self.tool_results.extend(str(m.content) for m in messages[last_ai + 1:] if m.type == "tool")
-        script = self.scripts[self._run - 1] if self._run <= len(self.scripts) else ["NO CHANGE: no script"]
-        step = script[min(self._step, len(script) - 1)]
-        self._step += 1
+        if kind == "layout":
+            self.layout_requests.append(list(messages))
+        scripts = self.scripts if kind == "agent" else self.layout_scripts
+        run = self._runs[kind]
+        script = scripts[run - 1] if run <= len(scripts) else ["NO CHANGE: no script"]
+        step = script[min(self._steps[kind], len(script) - 1)]
+        self._steps[kind] += 1
         if isinstance(step, str):
             message = AIMessage(content=step)
         else:
             calls = step if isinstance(step, list) else [step]
-            ids = [f"c{self._run}.{self._step}.{i}" for i in range(len(calls))]
+            ids = [f"{kind}{run}.{self._steps[kind]}.{i}" for i in range(len(calls))]
             message = AIMessage(
                 content="",
                 tool_calls=[

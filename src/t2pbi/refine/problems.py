@@ -9,12 +9,15 @@ resolved, what is still open and what is new (DEVLOG 2026-12-07).
 after round without guessing: ``"<page>::<check>"``, ``"(model)::<check>"``,
 ``"(project)::opens in Desktop"``. The judge's findings are keyed by page, element and aspect
 (``"<page>::judge: sheet 'Sales' colour"``, ``"<page>::judge: page layout"``; refine.judge), the
-element an id from the Tableau workbook, which never changes.
+element an id from the Tableau workbook, which never changes. The layout stage's by page, visual
+(its sheet, else its name) and check or aspect (``"<page>::layout: visual 'Sales' too-small"``;
+``"<page>::layout-left: visual 'Sales' clipped"``, what the layout agent couldn't fix).
 
 **Severity** is on the scale the first-pass loop uses: S0 the project doesn't open or validate,
 S1 something is missing or empty, S2 it means something else, S3 it behaves or slices
 differently, S4 it looks different. Code decides it from the check, except for the judge's
-findings: the judge rates them on the same scale, S1 to S4 (the owner's decision, 2026-12-08).
+findings: the judge rates them on the same scale, S1 to S4 (the owner's decision, 2026-12-08),
+and the layout agent its leftovers, S2 to S4.
 Ties go to the problem that reaches more pages: a measure shown on four pages before a title on
 one.
 
@@ -45,6 +48,10 @@ ENGINE_CHECK = f"{VALIDATOR_CHECK}engine: "
 REFRESH_CHECK = f"{ENGINE_CHECK}data refresh"
 UNTRANSLATED_CHECK = "untranslated: "
 JUDGE_CHECK = "judge:"
+# The layout stage's: code's layout checks (refine.layout), and what the layout agent couldn't fix
+# with layout alone (refine.layout_agent), "<page>::layout-left: visual '<x>' <aspect>".
+LAYOUT_CHECK = "layout: "
+LAYOUT_LEFT_CHECK = "layout-left: "
 
 # Severity of a derived check, by its name (the part before "[").
 _DERIVED = {
@@ -63,6 +70,7 @@ class ProblemSource(str, Enum):
     MODEL = "model"          # calculations the first pass left untranslated
     DESKTOP = "desktop"      # Power BI Desktop refuses the project
     JUDGE = "judge"          # the visual judge, screenshot against the Tableau original
+    LAYOUT = "layout"        # the layout stage: code's layout checks and the layout agent's leftovers
 
 
 class Problem(BaseModel):
@@ -124,8 +132,8 @@ def severity(source: ProblemSource, check: str) -> int:
         return 0
     if source in (ProblemSource.ENGINE, ProblemSource.DATA, ProblemSource.MODEL):
         return 1
-    if source is ProblemSource.JUDGE:
-        return 4  # the judge rates its own findings (judge_problems); unrated, it looks different
+    if source in (ProblemSource.JUDGE, ProblemSource.LAYOUT):
+        return 4  # rated by their source (judge_problems, layout_problems); unrated, it looks different
     name = _visual_check(check).split("[", 1)[0]
     return _DERIVED.get(name, 3)
 
@@ -170,6 +178,17 @@ def judge_problems(project: Project, found: dict[str, tuple[int, str]]) -> list[
             for key, (sev, note) in found.items()]
 
 
+def layout_problems(project: Project, checks: dict[str, tuple[int, str]],
+                    left: dict[str, tuple[int, str]] | None = None) -> list[Problem]:
+    """The layout stage's problems: code's layout checks (key -> (severity, detail), rated by
+    code), and what the layout agent left, at the severity it gave, kept to S2–S4 (S1 is code's:
+    something can't be seen at all)."""
+
+    problems = [_problem(project, ProblemSource.LAYOUT, key, detail, rated=sev) for key, (sev, detail) in checks.items()]
+    return problems + [_problem(project, ProblemSource.LAYOUT, key, note, rated=min(4, max(2, sev)))
+                       for key, (sev, note) in (left or {}).items()]
+
+
 def _problem(project: Project, source: ProblemSource, key: str, detail: str, rated: int | None = None) -> Problem:
     """One failing check as a problem; ``rated``: its severity, when its source rated it."""
 
@@ -191,7 +210,7 @@ def _problem(project: Project, source: ProblemSource, key: str, detail: str, rat
     return Problem(
         key=key, source=source, level=_level(scope, check, source), severity=sev, detail=detail, pages=pages,
         error=sev == 0 or source is ProblemSource.MODEL or (source is ProblemSource.ENGINE and check != REFRESH_CHECK),
-        soft=source is ProblemSource.JUDGE,
+        soft=source is ProblemSource.JUDGE or check.startswith(LAYOUT_LEFT_CHECK),
         # A refresh that fails is about the data source or this machine: nothing the agent's
         # measures and visuals can change.
         actionable=check != REFRESH_CHECK,
@@ -310,6 +329,8 @@ def _level(scope: str, check: str, source: ProblemSource) -> str:
     if scope == MODEL:
         return "model"
     if source is ProblemSource.DATA or check.startswith("visual '"):
+        return "visual"
+    if source is ProblemSource.LAYOUT and check.startswith((f"{LAYOUT_CHECK}visual '", f"{LAYOUT_LEFT_CHECK}visual '")):
         return "visual"
     if source is ProblemSource.JUDGE and not check.startswith(f"{JUDGE_CHECK} page "):
         return "visual"  # about one element of the page (judge_key)

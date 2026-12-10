@@ -9,6 +9,128 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-09 — A layout stage: every visual visible and readable, before the judge looks
+
+**The problem**, from the first GPT-astra runs on HR attrition: content that is present but
+can't be seen, and the judge calling it missing. Three of its five S1 "missing" findings on `viz`
+were tables 28 px tall that drew a header and no row; 13 findings were readability (ellipsized
+donut values, survey tables showing scrollbars, slicers showing only their heading, a date card
+cut at its edges). Rated S1, they took the agent's first slots, and the ledger and handover sent
+a developer looking for absent content. Code alone can't find all of it: what Desktop decides as
+it draws (an axis label cut, a value ellipsized) only the drawn page shows.
+
+**The owner's decisions:**
+- A layout stage: a node, `fix_layout`, with an agent focused on layout only, that looks at the
+  page as Desktop draws it. Deterministic layout checks are its compass and its gate; looks at the
+  drawn page (the page and close-ups of visuals) are its eyes.
+- Its goal is Tableau's arrangement with every visible visual readable, not "good use of space": a
+  bigger canvas adds no room on screen (Desktop fits the page to the window). It never unhides
+  what Tableau hides. It edits positions, sizes, stacking and formatting; never types, fields or
+  annotations. Its leftovers are problems on the list (source `layout`).
+- It runs only with `--refine`, before each assessment, on the pages changed since it last looked
+  (every page the first time): a conditional edge after `prepare_workspace` and after
+  `sync_desktop`.
+- The first pass keeps Tableau's size: a fixed-size dashboard's page is the dashboard's size.
+- The judge: told which visuals are shown and have data; "missing" means no counterpart or no
+  data; a code safety net relabels the rest; readability is the layout stage's.
+
+**What was built:**
+- **First pass** (`mapping/visual_mapper.py`). A dashboard with a size gets a page of that size (a
+  range: its largest; automatic: 1920 × 1080 as before); the grid maps onto it and text keeps its
+  size. HR's 1450 × 950 had been stretched 1.32× across and 1.14× down. A zone wholly outside the
+  grid is hidden (HR's "Avg. Satisfaction Score" at x = 103310, web traffic's viz-in-tooltip bar,
+  spend_analytics' download sheets). The collapsed-zone rule is now in grid units (under 100):
+  "under 2 px" moved with the page size. In the corpus both rules classify every zone as before
+  (collapsed 0–83; the next smallest, 182 and 414, are parked off the grid; then 769). Visuals
+  stack in the zones' order (`z` = 1000 × index): every visual had z = 0, so overlaps were left to
+  Desktop, and a resized table drew under its neighbour in the spike.
+- **Layout checks** (`refine/layout.py`), in every assessment and in the developer's
+  `check_issues`: `off-page` (S1 if less than half shows, else S3), `zero-size` (S1), `too-small`
+  for its type (S2; a table its header and up to 3 rows, sized by its data when known), `overlap`
+  (S3, only beyond the first pass's own overlap: floating layouts overlap on purpose). On HR's
+  first pass they flag the five survey tables (49 px; they need 98, or 54 for one row), the header
+  tables and slicers (25–27 px) and the date card (30 px); no overlap, by construction.
+- **Data counts**: `data_facts`' queries already counted each visual's non-blank groups; now kept
+  (`state.data_counts`), for the table check and the judge's "has data".
+- **A look** (`desktop/look.py`): the report reloaded when its files changed since Desktop read
+  them (never right after an open), the page captured at scale 2, the page cut from the capture
+  and close-ups of visuals by their positions.
+- **The layout agent** (`refine/layout_agent.py`): one `create_agent` conversation per page due,
+  its tools guarded to layout (a write that changes the type, query, fields, text, title text,
+  name, annotations or hidden flag is refused); `leave(visual, aspect, severity, why)` records a
+  leftover under a key code builds (`<page>::layout-left: visual '<sheet>' <aspect>`, aspects
+  too-small, clipped, overlap, unreadable-text, needs-other-type; S2–S4). 30 model calls and 5
+  looks per page. `run_agent` takes a system prompt and middleware.
+- **The graph**: `prepare_workspace` → [layout] `fix_layout` | [measure] `assess`;
+  `sync_desktop` → [layout] | [measure] | [lost]; `fix_layout` → [measure] | [reopen]
+  (its final reload failed) | [llm_lost]. State: `layout_seen` (a hash of each page's files),
+  `layout_findings`, `layout_looked`, `layout_round`, `layout_reference` (the first pass's boxes),
+  `desktop_stale`, `data_counts`. Recursion limit 36 + 2T + 7R.
+- **The judge** is told, per element, whether its visual is shown, has data and fails a layout
+  check; "missing" is no counterpart or no data. `relabel_missing` makes "missing" on a visual
+  that is shown and has data "readability" (S2 at most), and `drop_covered` drops readability on a
+  page the layout stage looked at this time, or one a layout check measures. Both recorded in the
+  judgement's `dropped`.
+- **The developer agent** is told layout is the layout agent's: it takes a layout problem only
+  for a type or fields change (`needs-other-type`), or one it caused; otherwise SKIPPED.
+
+**Measured in a spike** (the real deployment, a real Desktop on a copy of HR):
+- **Pictures mid-conversation.** A tool's answer can't carry images on Chat Completions, and on
+  the Responses API langchain-openai sends them as `input_image` inside the function output, which
+  Azure's support for is unknown. A middleware that adds a user message with the pictures after
+  the tool's answer works: the model read 882 and 732 from a donut's close-up. On Chat Completions
+  this deployment refuses tools with a reasoning effort at all (the developer agent's constraint
+  too). The pictures are added to the conversation once (`before_model`), so later calls carry
+  them as the cached beginning, rather than re-sending them uncached each call.
+- **Reload and capture**: a reload takes about 3.5 s, keeps the data and applies a resized visual;
+  a capture about 5 s; three in a row, stable. Scale 2 is twice the pixels of the same window,
+  text sharp in a close-up, in the same time.
+- **Where the page is in a capture**: the canvas ends at the Filters pane's 1 px grey border (2 px
+  at scale 2); `FitToPage` scales to fit and centres (1920 × 1080 in 1316 × 802: 0.685, 31 px
+  down), `ActualSize` centres at its size. Exact on the captures.
+- **Tooltip pages capture** (ActualSize, centred), so they could be looked at; they have no
+  screenshots in the corpus, so the stage's scope (pages with screenshots) leaves them out.
+
+**A review of the plan found a bug before it was written**: the judge's rule for which pages to
+look at again is "changed since the last commit" (`workspace.changed`), and `model_errors` and
+`finalize_refine` read the same. A layout commit would have swept the developer's uncommitted
+round into it, and the judge would never have looked at the developer's work. So `fix_layout`
+commits nothing; `reconcile` commits every round, round 0 included (`Round 0: layout of the first
+pass`, when the stage changed anything; else the baseline). The review also caught leftovers that
+would have come back stale (`layout_round`), a key namespace shared by hard and soft layout
+problems (`layout:` and `layout-left:`), and data counts arriving after the stage that needs them
+(`fix_layout` queries its own pages).
+
+**Corpus check of the sizes**: 25 dashboards are fixed-size, 4 automatic (Book1, australian_skills,
+sales_pipeline, sales_summary), superstore_analysis a range. The 2550–2900 px "vscroll" sizes in
+superstore_business and Book1 belong to phone layouts, which the parser never reads.
+
+**Verified**: the tests (`test_layout`, `test_look`, `test_layout_agent`; the graph's: the stage
+before each assessment on the pages changed, never committing, its leftovers carried and resolved,
+one reload; the routes; the judge's relabel and coverage), ruff; the first-pass snapshot on the
+tracked samples changes only `z` (none has a fixed size); the local corpus scores the same
+(2895/3249 derived, 826 validator errors) before and after.
+
+**A first real run, round 0 only** (HR attrition, GPT-astra at high effort, a real Desktop, the
+layout budget cut to 14 calls to keep it short):
+- The chain works: the page drawn and reloaded, three looks, 62 saves, all validated, two writes
+  refused for changing a query. It ran out of its 14 calls, so it counted as not looked at (its
+  leftovers dropped, the judge's readability kept), as designed. 930 s, 802k tokens (86 %
+  cached): about 55k per call, the brief's pictures and the visuals' files.
+- Before and after: the donuts show their values instead of "1…", the Job Role table all its
+  rows, the survey tables their rows instead of scrollbars, the slicers and the date card can be
+  read; Tableau's arrangement is kept.
+- **It showed the judge calling 9 sheets Tableau doesn't show "missing", S1**: the trends a
+  toggle swaps out, the "(A)" survey variants, the parked tooltip sheet ("hidden with no switch to
+  show it"). The toggle is a mapping gap (BACKLOG, "Sheet swaps"), not missing content, and it
+  took 9 of the judge's 10 S1 slots. A zone now says itself whether it is shown when the
+  dashboard opens (`TableauDashboardZone.collapsed`, `.off_dashboard`, `.shown`: the first pass's
+  rules, moved to the IR); the judge's elements (`facts.zone_ids`) are only those, and the facts
+  name the others apart (`sheets_on_it_not_shown_when_it_opens`). The first-pass output is
+  unchanged.
+
+---
+
 ## 2026-12-09 — Organised test runs: a folder per run, a handover, a ledger, costs; every LLM failure shown
 
 **The question** (the owner's): the next test runs (HR attrition and web traffic, from

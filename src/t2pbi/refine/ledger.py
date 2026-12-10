@@ -14,7 +14,15 @@ import csv
 import json
 from pathlib import Path
 
-from t2pbi.refine.problems import JUDGE_CHECK, Problem, RoundOutcome, object_name
+from t2pbi.refine.problems import (
+    JUDGE_CHECK,
+    LAYOUT_CHECK,
+    LAYOUT_LEFT_CHECK,
+    Problem,
+    ProblemSource,
+    RoundOutcome,
+    object_name,
+)
 
 COLUMNS = [
     "key", "level", "page", "element", "source", "severity", "judge", "description", "found_in_round",
@@ -48,7 +56,7 @@ def ledger(problems: list[Problem], rounds: list[RoundOutcome]) -> list[dict]:
             "element": element(problem),
             "source": problem.source.value,
             "severity": f"S{problem.severity}",
-            "judge": problem.soft,
+            "judge": problem.source is ProblemSource.JUDGE,
             "description": problem.detail,
             "found_in_round": problem.since_round,
             "status": {"parked": "set aside"}.get(problem.status, problem.status),
@@ -76,6 +84,9 @@ def element(problem: Problem) -> str:
         return "" if named == "page" else named
     if check.startswith("visual '") and "': " in check:
         return check.split("': ", 1)[0] + "'"
+    for prefix in (LAYOUT_CHECK, LAYOUT_LEFT_CHECK):  # "layout: visual 'x' too-small"
+        if check.startswith(f"{prefix}visual '"):
+            return "visual '" + check.removeprefix(f"{prefix}visual '").rsplit("' ", 1)[0] + "'"
     if check.startswith("data: visual '"):
         return "visual '" + check.removeprefix("data: visual '").split("'", 1)[0] + "'"
     if problem.level == "model":

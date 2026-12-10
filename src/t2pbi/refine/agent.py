@@ -116,6 +116,14 @@ of Sales, "profit ratio:measure" a model measure, "Order Date:month" a date by m
 - A sheet hidden in Tableau has no page of its own: it's a visual on its dashboard's page.
   Problems named "visual '<sheet>': ..." are about that visual.
 
+Layout is another agent's: after your round, a layout agent looks at every page you changed as
+Desktop draws it, and sizes and arranges its visuals so each can be read in Tableau's arrangement.
+A layout problem ("layout: ..." from the layout checks, "layout-left: ..." what the layout agent
+couldn't fix, with its note) is yours only when it takes what layout can't change: a visual's type
+or fields ("needs-other-type": a one-row table as a card, an icon sheet as an image), or when your
+own change caused it (a visual you moved off the page). Otherwise SKIP it: "SKIPPED n: layout, the
+layout agent's". Don't move or resize visuals for other problems unless the fix needs it.
+
 A model problem (a measure or calculated column left untranslated, as BLANK(), or that Power BI's
 engine finds broken): give it correct DAX for what the Tableau calculation computes. You get its
 TMDL, what Tableau computes, and the rules the first-pass translator followed. Keep its name and
@@ -230,6 +238,44 @@ def build_round_brief(
 _LOOKUP_LIMIT = 6000
 
 
+def guard(lock: threading.Lock, fn: Callable[..., Any]) -> Callable[..., str]:
+    """A tool function run under ``lock``, its answer as text, a refused read or write as its
+    reason: when the model asks for several tool calls in one message, the agent's tool node runs
+    them on parallel threads, and two saves of one file would otherwise interleave."""
+
+    @functools.wraps(fn)  # keeps the signature: the tool's argument schema comes from it
+    def run(*args: Any, **kwargs: Any) -> str:
+        with lock:
+            try:
+                return str(fn(*args, **kwargs))
+            except (ReportFileError, ModelFileError) as exc:
+                return f"Refused: {exc}"
+    return run
+
+
+def lookup(*cli_args: str) -> str:
+    """What Microsoft's ``powerbi-report-author`` CLI answers (a visual type's roles, formatting
+    objects, a literal's encoding), cut to a size a conversation can carry."""
+
+    result = run_report_author(*cli_args)
+    if result is None:
+        return "Lookup unavailable: Microsoft's powerbi-report-author CLI isn't installed."
+    text = json.dumps(result, ensure_ascii=False)
+    return text if len(text) <= _LOOKUP_LIMIT else text[:_LOOKUP_LIMIT] + " …(cut; narrow the lookup)"
+
+
+def saved_text(message: str, errors: list[str], note: str | None = None) -> str:
+    """A save's answer: what was saved, and the validation errors to fix now, if any."""
+
+    message = message[:1].upper() + message[1:]
+    note = f" {note}" if note else ""
+    if not errors:
+        return f"{message}. Validation: no errors.{note}"
+    listed = "\n".join(f"- {e}" for e in errors[:15])
+    more = f"\n(and {len(errors) - 15} more)" if len(errors) > 15 else ""
+    return f"{message}, but the project now has {len(errors)} error(s); fix them:\n{listed}{more}{note}"
+
+
 def make_tools(
     files: ReportFiles,
     page: str | None,
@@ -253,25 +299,8 @@ def make_tools(
 
     lock = threading.Lock()
 
-    def guarded(fn: Callable[..., Any]) -> Callable[..., str]:
-        @functools.wraps(fn)  # keeps the signature: the tool's argument schema comes from it
-        def run(*args: Any, **kwargs: Any) -> str:
-            with lock:
-                try:
-                    return str(fn(*args, **kwargs))
-                except (ReportFileError, ModelFileError) as exc:
-                    return f"Refused: {exc}"
-        return run
-
     def saved(message: str, errors: list[str] | None = None, note: str | None = None) -> str:
-        errors = validate() if errors is None else errors
-        message = message[:1].upper() + message[1:]
-        note = f" {note}" if note else ""
-        if not errors:
-            return f"{message}. Validation: no errors.{note}"
-        listed = "\n".join(f"- {e}" for e in errors[:15])
-        more = f"\n(and {len(errors) - 15} more)" if len(errors) > 15 else ""
-        return f"{message}, but the project now has {len(errors)} error(s); fix them:\n{listed}{more}{note}"
+        return saved_text(message, validate() if errors is None else errors, note)
 
     def saved_model(message: str) -> str:
         assert validate_model is not None
@@ -282,13 +311,6 @@ def make_tools(
         if page_name or page:
             return page_name or page or ""
         raise ReportFileError("say which page: page_name is required (list_pages lists them)")
-
-    def lookup(*cli_args: str) -> str:
-        result = run_report_author(*cli_args)
-        if result is None:
-            return "Lookup unavailable: Microsoft's powerbi-report-author CLI isn't installed."
-        text = json.dumps(result, ensure_ascii=False)
-        return text if len(text) <= _LOOKUP_LIMIT else text[:_LOOKUP_LIMIT] + " …(cut; narrow the lookup)"
 
     def list_pages() -> str:
         """Every report page with its visuals: name (for the file tools), type and title."""
@@ -379,10 +401,10 @@ def make_tools(
         tools += [list_model_objects, read_model_object, write_model_object, delete_model_object]
     if try_in_desktop is not None:
         tools.append(open_in_desktop)
-    return [_strict_tool(guarded(fn)) for fn in tools]
+    return [strict_tool(guard(lock, fn)) for fn in tools]
 
 
-def _strict_tool(fn: Callable[..., str]) -> Any:
+def strict_tool(fn: Callable[..., str]) -> Any:
     """A tool that refuses arguments it doesn't declare. By default they are dropped silently: a
     model that sent a visual's "annotations" beside its file, not in it, saved the file without
     them and never knew (DEVLOG 2026-12-07, refinement's cost)."""
@@ -455,9 +477,14 @@ def _answer_invalid_tool_calls() -> Any:
     return AnswerInvalidToolCalls()
 
 
-def run_agent(chat_model: Any, tools: list, brief: list[dict[str, Any]], max_steps: int = 25) -> AgentRun:
-    """Run one agent conversation of at most ``max_steps`` model calls. Never raises: a failed or
-    cut-off run is reported, and whatever it changed still goes through the review."""
+def run_agent(
+    chat_model: Any, tools: list, brief: list[dict[str, Any]], max_steps: int = 25, *,
+    system_prompt: str = SYSTEM_PROMPT, middleware: tuple[Any, ...] = (),
+) -> AgentRun:
+    """Run one agent conversation of at most ``max_steps`` model calls, with ``system_prompt``
+    (the refinement agent's by default; the layout agent has its own) and extra ``middleware``.
+    Never raises: a failed or cut-off run is reported, and whatever it changed still goes through
+    the review."""
 
     from langchain.agents import create_agent
     from langchain.agents.middleware import ModelCallLimitMiddleware
@@ -467,8 +494,9 @@ def run_agent(chat_model: Any, tools: list, brief: list[dict[str, Any]], max_ste
     agent = create_agent(
         chat_model,
         tools,
-        system_prompt=SYSTEM_PROMPT,
-        middleware=[ModelCallLimitMiddleware(run_limit=max_steps, exit_behavior="error"), _answer_invalid_tool_calls()],
+        system_prompt=system_prompt,
+        middleware=[ModelCallLimitMiddleware(run_limit=max_steps, exit_behavior="error"), _answer_invalid_tool_calls(),
+                    *middleware],
     )
     with counting_usage() as counter:
         try:

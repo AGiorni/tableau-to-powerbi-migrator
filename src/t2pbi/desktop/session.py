@@ -26,7 +26,7 @@ from t2pbi.desktop import bridge
 from t2pbi.desktop.capture import MAX_PAGE_WAIT, SLOW_VISUAL, Capture, VisualLoad, capture_settled
 from t2pbi.desktop.engine import EngineWatch, belongs, visual_fields, visual_of
 from t2pbi.desktop.modeling import ModelingError, ModelingServer
-from t2pbi.fidelity.data import DataFact, data_facts
+from t2pbi.fidelity.data import VisualData, visual_data
 from t2pbi.fidelity.project import Page, Project, read_project
 from t2pbi.validate.model_engine import Definition, check_definitions, model_health
 
@@ -251,13 +251,14 @@ def _validator(server: ModelingServer):
     return validate
 
 
-async def query_data_facts(desktop_pid: int, project: Project, pages: Iterable[str] | None = None) -> list[DataFact]:
-    """Ask the model engine of Desktop ``desktop_pid`` which visuals have no data
-    (:func:`t2pbi.fidelity.data.data_facts`). Raises ``ModelingError`` if it can't be reached."""
+async def query_visual_data(desktop_pid: int, project: Project, pages: Iterable[str] | None = None) -> VisualData:
+    """Ask the model engine of Desktop ``desktop_pid`` which visuals have no data, and how many
+    groups each shows (:func:`t2pbi.fidelity.data.visual_data`). Raises ``ModelingError`` if it
+    can't be reached."""
 
     async with ModelingServer() as server:
         await server.connect_desktop(desktop_pid)
-        return await data_facts(project, server.query, pages)
+        return await visual_data(project, server.query, pages)
 
 
 @asynccontextmanager

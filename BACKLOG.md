@@ -159,13 +159,27 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
          longer than other failures.
        - The judge can't see interactions (links, tooltips): a fix to one is never confirmed.
        - Layout: visuals too small to draw (28 px tables) judged "missing"; visuals Tableau swaps
-         with toggles mapped 0–1 px wide. A layout stage is under discussion.
+         with toggles mapped 0–1 px wide. *Addressed 2026-12-09 (DEVLOG "A layout stage"): the
+         layout stage (`fix_layout`), the layout checks, the first pass at the dashboard's own
+         size, and the judge's "missing" kept for what isn't there. To close once real runs on HR
+         attrition and web traffic show it.* The 0–1 px visuals were already hidden, as Tableau
+         shows them; the toggle itself is a mapping gap (below, "Sheet swaps").
+     - [ ] **The layout stage's follow-ups** *(2026-12-09, DEVLOG "A layout stage")*:
+       - A model change alone doesn't send a page back to the layout stage (only its own files
+         do): a measure that starts returning data can make a visual's labels too long. Narrow it
+         with `pages_using` over the objects the round changed, rather than every page.
+       - A fixed-size page much taller than wide (sales_forecast, 1265 × 1593) is shown fit to the
+         window, small; Tableau scrolls it. `FitToWidth` would read better.
+       - Text overflow in a textbox is left to the looks; no check estimates it.
      - [ ] **The judge's follow-ups** *(2026-12-09, deferred from the per-element judge; DEVLOG)*:
        - Crops of each visual, cut from the capture by its PBIR position, so small text and
          overlaps are seen at full resolution. Measured on Book1: the capture is Desktop's canvas
          (1517×922 with its Filters pane, about 200 px, on the right); a FitToPage 1920×1080 page
          is drawn at (0, 91)–(1316, 831), one scale of 0.685; an ActualSize page is centred at 1.0.
        - Whether the Bridge's `--scale 2` renders sharper text, or only scales the bitmap.
+         *Answered 2026-12-09: sharper (a capture of twice the pixels, the same window; text in a
+         crop reads clearly), in the same time. The layout agent's looks use it, with crops
+         (`desktop/look.py`); the judge still gets the scale-1 page.*
        - One judge: `scripts/fidelity.py` still scores the corpus with `fidelity.visual.judge_sheet`,
          the old rubric judge.
        - Measure what a judgement costs and takes on the corpus's large dashboards (9–29 visuals),
@@ -341,6 +355,14 @@ doesn't diff every file.
   belong to dashboard interactivity (bookmarks, buttons), not to data visuals.
 
 ## Known gaps in Tableau migration
+
+- [ ] **Sheet swaps: the toggle isn't migrated.** *(seen 2026-12-09, DEVLOG "A layout stage")*
+  hr_attrition shows its attrition trend monthly, and buttons swap in the weekly, quarterly and
+  yearly sheets; spend_analytics swaps its trends the same way. Tableau records the sheets swapped
+  out as zones of 0–1 px in a container (20 zones in the corpus), and the buttons as
+  dashboard-object zones the parser doesn't read. The first pass shows what Tableau shows by
+  default (the swapped-out sheets are hidden visuals) but nothing switches them: Power BI would
+  need bookmarks and buttons, or one visual with a field parameter.
 
 - [ ] **Stories are not migrated.** *(verified 2026-11-27)* Tableau's third sheet type (a
   sequence of story points, each showing a sheet or dashboard) isn't parsed at all. A sheet
