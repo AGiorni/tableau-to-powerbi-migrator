@@ -72,6 +72,13 @@ def serializer():
     return JsonPlusSerializer(allowed_msgpack_modules=sorted((t.__module__, t.__name__) for t in state_types()))
 
 
+def clear(out_dir: str | Path) -> None:
+    """Forget a run saved in ``out_dir``: a new run there starts from nothing."""
+
+    for suffix in ("", "-wal", "-shm"):
+        (run_dir(out_dir) / f"{CHECKPOINTS}{suffix}").unlink(missing_ok=True)
+
+
 @contextmanager
 def saver(out_dir: str | Path) -> Iterator[object]:
     """The run's checkpointer, open for as long as the run runs."""

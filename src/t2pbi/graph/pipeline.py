@@ -71,6 +71,7 @@ checkpointable.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 from langgraph.graph import END, START, StateGraph
@@ -78,7 +79,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from t2pbi.desktop import bridge
 from t2pbi.graph import checkpoint, nodes
-from t2pbi.graph.state import MigrationContext, MigrationState
+from t2pbi.graph.state import MigrationContext, MigrationState, Recovery
 from t2pbi.ir.powerbi_ir import PBIModel
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 
@@ -111,6 +112,14 @@ class MigrationResult:
 
 MigrationGraph = CompiledStateGraph[MigrationState, MigrationContext, MigrationState, MigrationState]
 
+# The steps a recovered run can go on with: any step it can be cut off in (it is done again), and
+# the two that reopen Desktop first.
+RECOVERABLE = (
+    "ingest", "unpack_extracts", "map_model", "translate_expressions", "validate_expressions", "map_visuals",
+    "stop_without_llm", "assemble", "validate_tmdl", "validate_pbir", "open_desktop", "close_desktop",
+    "prepare_workspace", "fix_layout", "assess", "judge_pages", "reconcile", "plan_round", "fix_round",
+    "sync_desktop", "finalize_refine", "write_handover", "pause",
+)
 
 
 def build_graph(checkpointer: object | None = None) -> MigrationGraph:
@@ -142,8 +151,12 @@ def build_graph(checkpointer: object | None = None) -> MigrationGraph:
     graph.add_node("finalize_refine", nodes.finalize_refine)
     graph.add_node("write_handover", nodes.write_handover)
     graph.add_node("pause", nodes.pause)
+    graph.add_node("recover", nodes.recover)
 
-    graph.add_edge(START, "ingest")
+    graph.add_conditional_edges(START, nodes.route_start, {"ingest": "ingest", "recover": "recover"})
+    graph.add_conditional_edges("recover", nodes.route_after_recover, {
+        name: name for name in RECOVERABLE
+    })
     graph.add_conditional_edges(
         "ingest",
         nodes.route_packaged_data,
@@ -249,19 +262,70 @@ def migrate(
     (``context.pausable``) is saved in ``out_dir`` as it goes; when it pauses, the result says so
     (``paused``), and :func:`resume` carries it on."""
 
+    if context.pausable:
+        checkpoint.clear(out_dir)  # a new run: an earlier one saved in this folder is forgotten
     return _run(out_dir, context, MigrationState(input_path=str(input_path), out_dir=str(out_dir)))
 
 
+class RunStatus(StrEnum):
+    """What a saved run is waiting for (:func:`saved_status`)."""
+
+    NONE = "none"  # nothing saved in that folder
+    PAUSED = "paused"  # it paused (budget spent, LLM lost): resume answers the pause
+    INTERRUPTED = "interrupted"  # it was cut off mid-step (a crash, a reboot, Ctrl+C): resume recovers it
+    FINISHED = "finished"  # it went to its end
+
+
+def saved_status(out_dir: str | Path) -> RunStatus:
+    """What the run saved in ``out_dir`` is waiting for."""
+
+    if not (checkpoint.run_dir(out_dir) / checkpoint.CHECKPOINTS).is_file():
+        return RunStatus.NONE
+    with checkpoint.saver(out_dir) as saver:
+        saved = build_graph(saver).get_state({"configurable": {"thread_id": checkpoint.THREAD_ID}})
+    if not saved.values:
+        return RunStatus.NONE
+    if saved.interrupts:
+        return RunStatus.PAUSED
+    return RunStatus.INTERRUPTED if saved.next else RunStatus.FINISHED
+
+
 def resume(out_dir: str | Path, context: MigrationContext, action: dict) -> MigrationResult:
-    """Carry on a paused run from where it was saved: ``{"action": "continue", "add_budget": 3.0}``
-    or ``{"action": "finish"}``. ``context`` is the run's own (the CLI rebuilds it from the run's
-    settings): a context isn't saved with the state."""
+    """Carry on a run saved in ``out_dir``: ``{"action": "continue", "add_budget": 3.0}`` or
+    ``{"action": "finish"}``. ``context`` is the run's own (the CLI rebuilds it from the run's
+    settings): a context isn't saved with the state.
+
+    A run that paused gets the answer to its pause (``nodes.pause``). A run that was cut off
+    mid-step (a crash, a reboot, Ctrl+C) is recovered (``nodes.recover``, reached from ``START``
+    with the saved state): the step it was in is done again on a clean footing; ``add_budget``
+    raises its budget first, and ``finish`` is refused (it pauses again at its next gate if over
+    budget). A finished run is returned as it ended."""
 
     from langgraph.types import Command
 
     if not context.pausable:
         raise ValueError("only a run saved as it went (a pausable context) can be resumed")
-    return _run(out_dir, context, Command(resume=action))
+    status = saved_status(out_dir)
+    if status is RunStatus.NONE:
+        raise ValueError(f"no run is saved in {out_dir}")
+    if status is RunStatus.PAUSED:
+        return _run(out_dir, context, Command(resume=action))
+    with checkpoint.saver(out_dir) as saver:
+        saved = build_graph(saver).get_state(run_config(context))
+    if status is RunStatus.FINISHED:
+        return _result(saved.values, None)
+    if action.get("action") == "finish":
+        raise ValueError("the run was cut off mid-step, not paused: resume it first (it pauses again at its next "
+                         "gate if it is over budget)")
+    if action.get("add_budget") and context.budget_meter is not None:
+        context.budget_meter.add(float(action["add_budget"]))
+    earlier = saved.values.get("recover")
+    interrupted = saved.next[0]
+    if interrupted == "recover" and earlier is not None:  # the recovery itself was cut off: again
+        recovery = earlier
+    else:
+        recovery = Recovery(interrupted=interrupted)
+    return _run(out_dir, context, {"recover": recovery})
 
 
 def _run(out_dir: str | Path, context: MigrationContext, start: object) -> MigrationResult:
@@ -274,13 +338,17 @@ def _run(out_dir: str | Path, context: MigrationContext, start: object) -> Migra
     finally:
         bridge.close_all()  # a Power BI Desktop the refinement opened, if a node failed before closing it
     interrupts = final.pop("__interrupt__", None) if isinstance(final, dict) else None
+    return _result(final, interrupts)
+
+
+def _result(final: dict, interrupts: object) -> MigrationResult:
     state = MigrationState.model_validate(final)
     if interrupts:
         return MigrationResult(
             pbip_path=Path(state.pbip_path) if state.pbip_path is not None else None,
             model=state.model or PBIModel(name="(not mapped yet)"),
             report=MigrationReport(issues=state.issues),
-            paused=dict(interrupts[0].value),
+            paused=dict(interrupts[0].value),  # type: ignore[index]
         )
     assert state.model is not None and (state.pbip_path is not None or state.llm_stopped is not None)
     return MigrationResult(

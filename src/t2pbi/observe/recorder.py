@@ -146,8 +146,8 @@ class RunRecorder(BaseCallbackHandler):
 
     def on_chain_start(self, serialized, inputs, *, run_id, metadata=None, name=None, **kwargs) -> None:
         metadata = metadata or {}
-        if metadata.get("checkpoint_ns") or name != metadata.get("langgraph_node") or not name:
-            return  # a router, or a chain inside a step
+        if metadata.get("checkpoint_ns") or name != metadata.get("langgraph_node") or not name or name.startswith("__"):
+            return  # a router, a chain inside a step, or LangGraph's own (__start__: its route to ingest or recover)
         with self._lock:
             self._open_steps[run_id] = StepRecord(name, _phase(name, inputs), self._now())
 

@@ -74,6 +74,7 @@ def test_graph_shape():
         "finalize_refine",
         "write_handover",
         "pause",
+        "recover",
         "__end__",
     }
     edges = {(e.source, e.target, e.data, e.conditional) for e in graph.edges}
@@ -131,6 +132,11 @@ def test_graph_shape():
     for target in ("translate_expressions", "map_visuals", "assemble", "open_desktop", "close_desktop", "plan_round",
                    "sync_desktop", "finalize_refine"):
         assert ("pause", target, None, True) in edges
+    # A run cut off mid-step (a crash, a reboot, Ctrl+C) and resumed starts with recover, which
+    # goes on with the step it was in (DEVLOG 2026-12-14); a new run starts with ingest.
+    assert ("__start__", "ingest", None, True) in edges and ("__start__", "recover", None, True) in edges
+    for target in ("fix_round", "assess", "sync_desktop", "open_desktop", "translate_expressions", "write_handover"):
+        assert ("recover", target, None, True) in edges
 
 
 def test_every_run_translates_with_the_llm(superstore_twb, tmp_path):

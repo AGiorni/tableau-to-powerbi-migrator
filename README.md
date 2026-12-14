@@ -232,6 +232,11 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
   ```
 
   What a run has spent, across every session, is in `<out>/.t2pbi/spend.json`.
+
+  A run cut off in the middle of a step (a crash, a reboot, closing the terminal, Ctrl+C) resumes
+  the same way: `t2pbi resume .\out`. It closes the Power BI Desktop the run left, puts the
+  project's files back as the last finished step left them, and does the step that was cut off
+  again (its model calls are paid twice). Ctrl+C prints that command and exits 130.
 - **A project Desktop refuses is the first problem (S0).** The agent gets what Desktop said, and
   can open the project to try a fix; once it opens, the pages are measured with Desktop's
   evidence.

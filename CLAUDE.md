@@ -74,6 +74,10 @@ orchestration path.
   or `--finish`. A pause must lose nothing: new state goes in `MigrationState` (saved), never in
   a node's memory, and a node that runs again on resume gives the same answer before its
   `interrupt`.
+- A run cut off mid-step (a crash, Ctrl+C) is recovered by `t2pbi resume` (`recover` node): the
+  cut-off step runs again from its start, with the project's files put back to `files_at`. So a
+  node that changes the project's files returns `files_at` (a commit, or `Workspace.snapshot()`),
+  and a node must be safe to run again from its start.
 - Unmappable input degrades with a report warning; it does not raise. A partial migration that
   opens beats a clean failure.
 - The visual catalog JSON is generated, not hand-edited — refresh it with

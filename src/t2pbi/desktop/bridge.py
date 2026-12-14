@@ -129,7 +129,7 @@ def bridge_pids() -> set[int]:
     return {int(s) for s in suffixes if s.isdigit() and int(s) > 0}
 
 
-def _same_file(a: str | Path, b: str | Path) -> bool:
+def same_file(a: str | Path, b: str | Path) -> bool:
     return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
 
 
@@ -163,7 +163,7 @@ def open_report(pbip: Path, timeout: float = 300.0, evidence_dir: Path | None = 
                 state = None  # still starting, or held by a dialog
             opened = (state or {}).get("currentFilePath") or ""
             seen[pid] = opened
-            if state and state.get("bridgeStatus") == "connected" and opened and _same_file(opened, pbip):
+            if state and state.get("bridgeStatus") == "connected" and opened and same_file(opened, pbip):
                 if launched:
                     _LAUNCHED.discard(launched)
                 _LAUNCHED.add(pid)

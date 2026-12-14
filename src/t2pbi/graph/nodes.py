@@ -391,6 +391,61 @@ def _pause_points(state: MigrationState) -> tuple[str, str]:
     return "sync_desktop", "finalize_refine"  # the layout stage, before the assessment
 
 
+def recover(state: MigrationState) -> dict:
+    """Recover a run that was cut off mid-step: a crash, a reboot, Ctrl+C (the owner's request,
+    2026-12-14). The run was saved after its last finished step, so everything up to it is kept;
+    the step that was running is done again, from its start, on a clean footing:
+
+    - Desktop: one this run opened that is still running with its project open is closed (a
+      process id alone is never trusted: after a reboot it may be another program's); the run
+      forgets it either way.
+    - Files: with a workspace (refinement started), the project's files go back to what the last
+      finished step left (``files_at``: a commit, or a snapshot of uncommitted work), which undoes
+      a half-done step and keeps the finished steps' uncommitted work. Before that, the
+      interrupted step rewrites its own output.
+    - Where it goes on: the interrupted step; through ``sync_desktop`` (Desktop reopened) when that
+      step needs Desktop (the layout stage, the assessment, the judge), through ``open_desktop``
+      when it was ``prepare_workspace``.
+
+    The interrupted step's model calls were paid and are done again (``spend.json`` counts both).
+    """
+
+    assert state.recover is not None
+    report = MigrationReport()
+    closed = False
+    if state.desktop_pid is not None and state.pbip_path is not None:
+        try:
+            shown = (bridge.instance(state.desktop_pid) or {}).get("currentFilePath") or ""
+        except bridge.BridgeError:
+            shown = ""
+        if shown and bridge.same_file(shown, state.pbip_path):
+            bridge.close(state.desktop_pid)
+            closed = True
+    restored = None
+    if state.pbip_path is not None and state.files_at is not None:
+        workspace = Workspace(state.pbip_path)
+        if workspace.exists:
+            workspace.restore(state.files_at)
+            restored = state.files_at
+    interrupted = state.recover.interrupted
+    if interrupted in ("fix_layout", "assess", "judge_pages") and state.desktop_status == "open":
+        resume_to = "sync_desktop"
+    elif interrupted == "prepare_workspace" and state.desktop_status in ("open", "refused"):
+        resume_to = "open_desktop"
+    else:
+        resume_to = interrupted
+    done = state.recover.model_copy(update={"pending": False, "resume_to": resume_to, "restored": restored,
+                                            "closed_desktop": closed})
+    report.add(
+        IssueSeverity.WARNING, "recover", "run",
+        f"Recovered a run cut off in {interrupted}: "
+        + (f"the files put back as the last finished step left them ({restored}); " if restored else "")
+        + ("its Desktop closed; " if closed else "")
+        + f"it goes on with {resume_to}. The step's work before the stop is done again.",
+    )
+    return {"recover": done, "recoveries": [*state.recoveries, done], "desktop_pid": None, "issues": report.issues}
+
+
 def assemble(state: MigrationState) -> dict:
     """Write the .pbip project (TMDL semantic model + PBIR report) to disk."""
 
@@ -553,6 +608,7 @@ def prepare_workspace(state: MigrationState, runtime: Runtime[MigrationContext])
             if len(references) < len(pages) else None,
         )
     return {"refine_baseline": baseline, "references": references, "layout_reference": reference_boxes(project),
+            "files_at": baseline,
             "issues": report.issues}
 
 
@@ -777,7 +833,8 @@ def fix_layout(state: MigrationState, runtime: Runtime[MigrationContext]) -> dic
         report.add(IssueSeverity.INFO, "refine", "desktop",
                    f"Desktop couldn't reload the report after the layout stage ({exc}): it is reopened.")
     return {"layout_seen": seen, "layout_findings": left, "layout_looked": looked, "layout_round": state.round,
-            "data_counts": counts, "desktop_stale": stale, "issues": report.issues}
+            "data_counts": counts, "desktop_stale": stale, "files_at": Workspace(pbip_path).snapshot(),
+            "issues": report.issues}
 
 
 def _layout_due(state: MigrationState, project: Project) -> list[Page]:
@@ -1056,7 +1113,8 @@ def reconcile(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
                  ("set aside", outcome.parked)) if keys
             ) or None,
         )
-    return {"problems": problems, "rounds": [*state.rounds, outcome], "issues": report.issues}
+    return {"problems": problems, "rounds": [*state.rounds, outcome], "files_at": outcome.commit or state.files_at,
+            "issues": report.issues}
 
 
 def plan_round(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
@@ -1147,6 +1205,7 @@ def fix_round(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict
             f"Agent ({cost}; {run.tool_calls} tool call(s)): {run.summary or 'no summary'}", detail=detail,
         )
     return {"agent_summary": run.summary, "agent_error": run.error, "round_skipped": skipped, "round_said": said,
+            "files_at": workspace.snapshot(),
             "issues": report.issues}
 
 
@@ -1298,7 +1357,8 @@ def finalize_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -
                 f"Still open: S{problem.severity} {problem.check}" + (f" (set aside: {problem.note})" if problem.status == "parked" else ""),
                 detail=problem.detail or None,
             )
-    update: dict = {"desktop_pid": None, "final_round": final.round if final else None}
+    update: dict = {"desktop_pid": None, "final_round": final.round if final else None,
+                    "files_at": workspace.snapshot() if workspace.exists else state.files_at}
     if stopped is not None:
         report.add(IssueSeverity.ERROR, "llm", "LLM", f"The LLM (Azure OpenAI) isn't answering: {stopped}. "
                    "Refinement stopped; the project ends on its latest round that opens and validates.")
@@ -1399,6 +1459,7 @@ RoundRoute = Literal["round", "done", "llm_lost", "pause"]
 SyncRoute = Literal["layout", "measure", "lost"]
 LayoutRoute = Literal["layout", "measure"]
 AfterLayoutRoute = Literal["measure", "reopen", "llm_lost", "pause"]
+StartRoute = Literal["ingest", "recover"]
 # Where a paused run goes on, or ends (``pause`` works it out from the state).
 PauseRoute = Literal["translate_expressions", "map_visuals", "assemble", "open_desktop", "close_desktop",
                      "plan_round", "sync_desktop", "finalize_refine"]
@@ -1509,6 +1570,19 @@ def route_after_layout(state: MigrationState, runtime: Runtime[MigrationContext]
     if runtime.context.llm_breaker.reason is not None:
         return _lost(runtime)
     return "reopen" if state.desktop_stale else "measure"
+
+
+def route_start(state: MigrationState) -> StartRoute:
+    """A new run starts with ``ingest``; a run cut off mid-step and resumed, with ``recover``."""
+
+    return "recover" if state.recover is not None and state.recover.pending else "ingest"
+
+
+def route_after_recover(state: MigrationState) -> str:
+    """After recovering a run: the step it was cut off in, or the one that prepares it."""
+
+    assert state.recover is not None
+    return state.recover.resume_to
 
 
 def route_after_pause(state: MigrationState) -> PauseRoute:

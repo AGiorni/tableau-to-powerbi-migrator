@@ -27,7 +27,7 @@ from t2pbi.llm.client import provider_error_message
 from t2pbi.observe.usage import Usage
 
 # Report issues from these stages are printed as they're produced (the refinement's decisions).
-_LIVE_STAGES = {"refine", "handover", "pause"}
+_LIVE_STAGES = {"refine", "handover", "pause", "recover"}
 _WIDTH = 160
 
 
@@ -51,8 +51,8 @@ class LiveLog(BaseCallbackHandler):
 
     def on_chain_start(self, serialized, inputs, *, run_id, metadata=None, name=None, **kwargs) -> None:
         metadata = metadata or {}
-        if metadata.get("checkpoint_ns") or name != metadata.get("langgraph_node") or not name:
-            return  # a router, or a chain inside a step
+        if metadata.get("checkpoint_ns") or name != metadata.get("langgraph_node") or not name or name.startswith("__"):
+            return  # a router, a chain inside a step, or LangGraph's own (__start__: its route to ingest or recover)
         self._steps[run_id] = (name, time.monotonic())
         self._calls[name], self._usage[name] = 0, Usage()
         self._print(f"> {name}{_step_label(name, inputs)}")

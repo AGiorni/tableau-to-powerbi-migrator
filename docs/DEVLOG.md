@@ -9,6 +9,76 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-14 — Crash recovery: a run cut off mid-step resumes too
+
+**Why.** A run is saved after every step, but `resume` only answered a pending pause. A run that
+died in the middle of a step (a crash, a reboot, closing the terminal, Ctrl+C) had its
+checkpoints on disk and no way back. The owner asked for recovery on the same machinery. It also
+gives the UI's "stop, close the app, resume later": a stop is just an interrupted run.
+
+**What a crash leaves:**
+- the state as of the last finished step, with `next` naming the step that was running;
+- the project's files possibly half-written by that step;
+- the Desktop gone (a reboot) or orphaned (only Python died);
+- the step's model calls paid (`spend.json`) and lost.
+
+**How it works:**
+- **`saved_status(out)`** tells the cases apart from `graph.get_state`:
+  - **paused:** an interrupt is pending;
+  - **interrupted:** `next` isn't empty, with no interrupt;
+  - **finished:** nothing is left;
+  - **none:** nothing was saved.
+
+  `resume()` answers a pause as before, recovers an interrupted run, and returns a finished one as
+  it ended. On an interrupted run it refuses `finish`, and adds any budget before recovering.
+- **Recovery is in the graph.** `resume()` starts the saved thread again with one input,
+  `{"recover": Recovery(interrupted=<step>)}`. A spike on a three-node graph, with
+  `MemorySaver`, showed three things:
+  - LangGraph runs from `START` with the saved state;
+  - it drops the cut-off task, which isn't run twice;
+  - the new conditional edge `route_start` sends the run to `recover`. A new run goes to `ingest`
+    as before.
+- **`recover` (`graph/nodes.py`):**
+  - **Desktop:** it closes the Desktop the run left only if `bridge.instance(pid)` shows this
+    run's project open. After a reboot a process id may be another program's.
+  - **Files:** it restores the files to `files_at`.
+  - **Where it goes on:** the cut-off step. A step that needs Desktop goes through `sync_desktop`
+    (the layout stage, the assessment, the judge) or `open_desktop` (`prepare_workspace`).
+- **Why a snapshot and not a reset to the last commit.** Between commits, finished steps leave
+  uncommitted work: the developer's round and the layout stage are committed only by `reconcile`,
+  so the judge sees what changed since the last commit. A reset would throw away work the saved
+  state records as done.
+
+  So each step that changes the files records `files_at`:
+  - `prepare_workspace`: the baseline;
+  - `fix_round` and `fix_layout`: a snapshot;
+  - `reconcile`: its commit;
+  - `finalize_refine`: a snapshot.
+
+  `Workspace.snapshot()` writes the tracked paths, new files included, through a temporary git
+  index (`git stash create` would leave new files out). It makes a commit no branch points to, kept
+  under `refs/t2pbi/snapshot`, so HEAD doesn't move. `Workspace.restore` brings the files back to
+  it, the way `finalize_refine` returns to a round.
+- **A new run in a folder clears its old checkpoints** (`checkpoint.clear`), so it never mixes
+  with an earlier run's saved state.
+- **The CLI:**
+  - **`t2pbi resume <out>`** recovers an interrupted run, and says so.
+  - **On Ctrl+C** it prints how to resume and exits 130.
+  - **`run_example.py --resume`** handles both kinds of resume.
+
+**Verified offline** (`tests/test_recover.py`, `test_refine_workspace.py`):
+- **A crash mid-round** that broke a page and left a stray folder: resumed, the files are as round
+  0 left them, the round runs once from its start, and the half-done work never reaches the
+  history.
+- **A crash in the assessment:** resumed, it closes the Desktop the run left (its own) and opens a
+  new one through `sync_desktop`. A process id that isn't the run's Desktop is never closed.
+- **A crash in the translator:** resumed, it translates again and writes the project; `finish` on
+  it is refused, and resuming a finished run returns it as it ended.
+- **Ctrl+C** gives exit 130 and the command to resume.
+- **A snapshot** restores changed, new and deleted files without moving HEAD.
+
+---
+
 ## 2026-12-14 — A spending budget per run; runs that pause and resume
 
 **Why.** The 9 Dec runs spent A$80 in a day with nothing to stop them. Each step had a limit on

@@ -125,6 +125,14 @@ class FakeDesktop:
     def close(self, pid: int) -> None:
         self.closed.append(pid)
 
+    def instance(self, pid: int) -> dict | None:
+        """The Bridge's view of a Desktop: one this fake opened and hasn't closed shows the project."""
+
+        if pid in self.opened and pid not in self.closed and self.project_dir is not None:
+            pbip = next(self.project_dir.glob("*.pbip"), None)
+            return {"pid": pid, "bridgeStatus": "connected", "currentFilePath": str(pbip) if pbip else ""}
+        return None
+
     def screenshot_page(self, pid: int, page_id: str, out_path: Path, scale: float = 1.0) -> Path:
         from PIL import Image, ImageDraw
 
@@ -159,7 +167,7 @@ def fake_desktop(monkeypatch) -> FakeDesktop:
     from t2pbi.graph import nodes
 
     fake = FakeDesktop()
-    for name in ("open_report", "reload", "close", "screenshot_page"):
+    for name in ("open_report", "reload", "close", "screenshot_page", "instance"):
         monkeypatch.setattr(bridge, name, getattr(fake, name))
     monkeypatch.setattr(nodes, "load_data", fake.load_data)
     monkeypatch.setattr(nodes, "broken_measures", fake.broken_measures)

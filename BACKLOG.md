@@ -177,11 +177,15 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
      - [ ] **A spending budget; runs that pause and resume** *(2026-12-14, DEVLOG)*. Built, and
        tested offline. To verify on sol: `scripts/run_example.py hr_attrition --budget 2`, then
        `--resume <run> --add-budget 2` from a new terminal, with `spend.json` against Azure's meters.
+       Crash recovery built too (DEVLOG "Crash recovery"); to verify the same way: Ctrl+C during a
+       round, then `--resume <run>` from a new terminal, and once after a reboot.
        Later:
        - the supervisor UI, in its own plan: a live view, stop, steer, resume;
        - a round cut short by the budget, ending at the agent's next model call rather than at
          the round's end;
-       - a stop the user asks for, through the same pause point;
+       - a stop the user asks for: since 2026-12-14 a stopped process (Ctrl+C, a UI's stop button)
+         is recovered by `t2pbi resume` (DEVLOG "Crash recovery"); a stop at the next step,
+         without losing the step in progress, would go through the pause point;
        - edits made while paused, committed as a "human" round.
        - `test_live_translation_smoke` calls Azure in every full test run when `.env` configures
          it; make it opt-in.

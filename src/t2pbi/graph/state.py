@@ -44,6 +44,17 @@ class Pause(BaseModel):
     decision: str | None = None  # "continue", "continue, +3.00 USD", "finish"
 
 
+class Recovery(BaseModel):
+    """A run that was cut off mid-step (a crash, a reboot, Ctrl+C), recovered (``nodes.recover``):
+    the step it was in, where it goes on, and what was repaired."""
+
+    interrupted: str
+    pending: bool = True  # set by ``resume`` until ``recover`` has run
+    resume_to: str = ""
+    restored: str | None = None  # the files' snapshot put back
+    closed_desktop: bool = False
+
+
 class MigrationState(BaseModel):
     """The graph state. Fields are listed in the order nodes produce them."""
 
@@ -159,6 +170,12 @@ class MigrationState(BaseModel):
     # (MigrationContext.pausable).
     pause: Pause | None = None
     pauses: list[Pause] = Field(default_factory=list)
+    # recover: a run cut off mid-step and resumed (``t2pbi resume``): the latest recovery, and
+    # every one. ``files_at``: the project's files as the last finished step left them (a commit,
+    # or a snapshot that no branch points to: Workspace.snapshot), which recovery puts back.
+    recover: Recovery | None = None
+    recoveries: list[Recovery] = Field(default_factory=list)
+    files_at: str | None = None
 
     # Every node may append; the reducer concatenates instead of overwriting.
     # stop_without_llm (first pass) or finalize_refine (refinement): why the run stopped, when the

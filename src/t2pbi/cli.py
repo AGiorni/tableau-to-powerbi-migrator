@@ -17,6 +17,7 @@ from t2pbi.config import load_budget, load_env_file, load_prices
 from t2pbi.desktop import missing_desktop
 from t2pbi.graph import MigrationContext, MigrationResult, migrate, resume
 from t2pbi.graph.checkpoint import run_dir
+from t2pbi.graph.pipeline import RunStatus, saved_status
 from t2pbi.llm import build_chat_model, check_available
 from t2pbi.mapping.report import IssueSeverity
 from t2pbi.observe import LiveLog
@@ -29,6 +30,8 @@ RUN_SETTINGS = "run.json"
 SPENDING = "spend.json"
 # The CLI's exit code for a run that paused (0 clean, 1 errors left, 2 couldn't do its work).
 PAUSED = 3
+# ... and for a run stopped with Ctrl+C (the shell's own code for it).
+INTERRUPTED = 130
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -108,7 +111,11 @@ def _run_migrate(args: argparse.Namespace) -> int:
     folder = run_dir(args.out)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / RUN_SETTINGS).write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-    return _finish(migrate(settings["input"], settings["out"], context), settings)
+    try:
+        result = migrate(settings["input"], settings["out"], context)
+    except KeyboardInterrupt:
+        return _stopped(settings)
+    return _finish(result, settings)
 
 
 def _run_resume(args: argparse.Namespace) -> int:
@@ -120,11 +127,30 @@ def _run_resume(args: argparse.Namespace) -> int:
     context = _context(settings, args.quiet, fresh=False)
     if isinstance(context, int):
         return context
-    if args.finish:
-        action: dict = {"action": "finish"}
-    else:
-        action = {"action": "continue", "add_budget": args.add_budget}
-    return _finish(resume(settings["out"], context, action), settings)
+    status = saved_status(settings["out"])
+    if status is RunStatus.NONE:
+        print(f"No run to resume in {args.out}: nothing was saved there.", file=sys.stderr)
+        return 2
+    if status is RunStatus.INTERRUPTED and args.finish:
+        print("The run was cut off mid-step, not paused: resume it first (without --finish); it pauses again "
+              "at its next round if it is over budget.", file=sys.stderr)
+        return 2
+    if status is RunStatus.INTERRUPTED:
+        print("Recovering a run that was cut off mid-step: the step is done again from its start.", file=sys.stderr)
+    action: dict = {"action": "finish"} if args.finish else {"action": "continue", "add_budget": args.add_budget}
+    try:
+        result = resume(settings["out"], context, action)
+    except KeyboardInterrupt:
+        return _stopped(settings)
+    return _finish(result, settings)
+
+
+def _stopped(settings: dict) -> int:
+    """Ctrl+C: the run is saved up to its last finished step."""
+
+    print(f"t2pbi stopped. Its work up to the last finished step is saved; carry it on with: "
+          f't2pbi resume "{settings["out"]}"', file=sys.stderr)
+    return INTERRUPTED
 
 
 def _context(settings: dict, quiet: bool, *, fresh: bool) -> MigrationContext | int:
