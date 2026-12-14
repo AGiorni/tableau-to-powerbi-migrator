@@ -9,6 +9,64 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-14 — Verified on Book1 with GPT-sol: the layout stage, a crash, a budget pause
+
+The owner asked for a real test on Book1 within $3 before the branch goes up for review. The run
+was `out/Book1/2026-12-14_1739_41ec4b`, on GPT-6.2 Sol at high reasoning effort, with a $1.00
+budget.
+
+**Power BI Desktop had to be started differently.** The Store updated Desktop to 2.160.1233 after
+9 Dec. Started by its file path, as the Bridge CLI does, it now refuses ("spawn EPERM"; PowerShell:
+"Access is denied"), even outside the sandbox and with Desktop open. Started from the Start menu,
+or by opening a `.pbip` through its file association, it works.
+- `bridge.open_report` falls back to that (`os.startfile`) when the CLI's start fails with EPERM;
+  the run then finds its Desktop as before, by the new pipe showing its project.
+- The run's first two attempts stopped after the first pass for this reason, as designed: no
+  Desktop, no refinement.
+- `PBI_DESKTOP_PATH` in `.env` still names the old version's folder; t2pbi falls back to the Store
+  install.
+
+**What happened, in three sessions:**
+1. **First pass and the layout stage**, then the Python process killed 30 s into round 1. Spent
+   $0.29.
+   - The layout agent finished both pages within its budget: the dashboard in 7 calls and 4 looks,
+     the tooltip page in 9 calls and 2 looks.
+   - The judge found 18 problems.
+2. **`--resume`: crash recovery,** then the run until its budget was spent.
+   - "Recovered a run cut off in fix_round": the files put back to round 0's commit, the Desktop
+     the killed process left closed, round 1 run from its start.
+   - Round 1 cost $0.42.
+   - The run was under its budget after round 1, so round 2 ran. Round 2 was 31 agent calls and
+     1.6 M tokens (96 % cached), $0.80.
+   - The run then paused before round 3 at **$1.69 of $1.00**: the overshoot by design (a round
+     in progress finishes).
+   - The README showed the pause and both ways on.
+3. **`--resume --finish`:** no model call. The run ended on round 2, the latest that opens and
+   validates, and wrote the handover (25 problems: 6 resolved, 0 errors left).
+
+**Spending:** $1.69 in all, and $0.015 more for the two attempts Desktop blocked.
+
+| Step | Cost |
+|---|---|
+| Developer agent (two rounds and the round cut off) | $1.08 |
+| Layout agent | $0.39 |
+| Judge | $0.21 |
+| Translator | $0.004 |
+
+**The caching fix holds on sol:**
+- the translator read 3,089 of its 3,936 input tokens from the cache (0 % before);
+- the judge read its Tableau side on repeat looks (2,186 tokens).
+
+**Seen:**
+- **14 retried attempts and no failed call:** the deployment's rate limit, absorbed by the
+  client's retries.
+- **The live log printed the pause as "FAILED pause: GraphInterrupt".** LangGraph pauses by
+  raising it. Now it prints "PAUSED", with the cost by step.
+- **The run's README after the last session reports that session only** (its LLM health, its
+  time). The spending line covers every session. BACKLOG.
+
+---
+
 ## 2026-12-14 — Crash recovery: a run cut off mid-step resumes too
 
 **Why.** A run is saved after every step, but `resume` only answered a pending pause. A run that

@@ -163,3 +163,25 @@ def test_phoenix_tracing_is_skipped_when_no_server_listens(monkeypatch, tmp_path
     assert phoenix_module.enable_phoenix() is None
     message = capsys.readouterr().err
     assert "no Phoenix is listening" in message or "tracing packages are missing" in message
+
+
+def test_the_live_log_shows_a_pause_not_a_failure():
+    """LangGraph pauses a run by raising GraphInterrupt from the pause node: the log says paused,
+    with what the run cost, not FAILED (seen on Book1, 2026-12-14)."""
+
+    import io
+    from uuid import uuid4
+
+    from langgraph.errors import GraphInterrupt
+    from langgraph.types import Interrupt
+
+    from t2pbi.observe import LiveLog
+
+    out = io.StringIO()
+    log = LiveLog(stream=out)
+    run = uuid4()
+    log.on_chain_start({}, {}, run_id=run, metadata={"langgraph_node": "pause"}, name="pause")
+    log.on_chain_error(GraphInterrupt((Interrupt(value={"detail": "The run has spent its budget.",
+                                                       "summary": "Spent 1.69 USD"}),)), run_id=run)
+
+    assert out.getvalue().splitlines()[1:] == ["  PAUSED pause: The run has spent its budget.", "    Spent 1.69 USD"]

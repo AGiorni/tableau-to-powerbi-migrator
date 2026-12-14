@@ -175,7 +175,14 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
          stage's budget (about 15 calls, only pages whose checks fail). *Sol's prices are in `.env`
          since 2026-12-14.*
      - [ ] **A spending budget; runs that pause and resume** *(2026-12-14, DEVLOG)*. Built, and
-       tested offline. To verify on sol: `scripts/run_example.py hr_attrition --budget 2`, then
+       tested offline. *Verified on Book1 with sol on 2026-12-14 (DEVLOG "Verified on Book1"):
+       a crash mid-round recovered, a budget pause at $1.69 of $1.00 (one round's overshoot), a
+       finish.* Left from that run:
+       - A resumed run's README reports only its last session's LLM health and time; it should add
+         up every session, as its spending line does.
+       - `PBI_DESKTOP_PATH` goes stale when the Store updates Desktop. t2pbi falls back to the
+         Store install, and to opening the project by its file association when Desktop refuses to
+         be started by path. Consider dropping the setting for the Store install. To verify on sol: `scripts/run_example.py hr_attrition --budget 2`, then
        `--resume <run> --add-budget 2` from a new terminal, with `spend.json` against Azure's meters.
        Crash recovery built too (DEVLOG "Crash recovery"); to verify the same way: Ctrl+C during a
        round, then `--resume <run>` from a new terminal, and once after a reboot.

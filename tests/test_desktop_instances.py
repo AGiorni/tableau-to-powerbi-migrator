@@ -180,3 +180,26 @@ def test_no_engine_of_its_own_is_an_error_not_someone_elses(monkeypatch):
     with pytest.raises(modeling.ModelingError, match="pid 42948"):
         asyncio.run(server.connect_desktop(42948))
     assert not any(r["operation"] == "Connect" for r in requests)
+
+
+def test_a_desktop_that_refuses_to_be_started_by_path_is_opened_through_its_file(fake, tmp_path, monkeypatch):
+    """The Store's Desktop 2.160 (2026-12) refuses the CLI's start by file path ("spawn EPERM");
+    the project is opened through its file association instead, and found as any Desktop."""
+
+    ours = tmp_path / "a" / "Book1.pbip"
+    ours.parent.mkdir()
+    ours.write_text("{}")
+    fb = fake(before=set(), after={300}, states={300: [_connected(300, ours)]}, launched=0, open_reports=0)
+    started: list[str] = []
+
+    def refused(*args: str, timeout: float = 120.0) -> dict:
+        if args[0] == "open":
+            raise bridge.BridgeError("powerbi-desktop open: UNEXPECTED_ERROR: spawn EPERM")
+        return fb.run(*args, timeout=timeout)
+
+    monkeypatch.setattr(bridge, "_run", refused)
+    monkeypatch.setattr(bridge.sys, "platform", "win32")
+    monkeypatch.setattr(bridge.os, "startfile", started.append, raising=False)
+
+    assert bridge.open_report(ours, timeout=30) == 300
+    assert started == [str(ours.resolve())]

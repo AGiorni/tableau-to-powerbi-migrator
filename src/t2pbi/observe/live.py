@@ -71,8 +71,17 @@ class LiveLog(BaseCallbackHandler):
 
     def on_chain_error(self, error, *, run_id, **kwargs) -> None:
         step = self._steps.pop(run_id, None)
-        if step is not None:
-            self._print(f"  FAILED {step[0]}: {type(error).__name__}: {error}")
+        if step is None:
+            return
+        if type(error).__name__ == "GraphInterrupt":  # LangGraph's way of pausing (nodes.pause), not a failure
+            value = getattr((getattr(error, "args", None) or [[None]])[0][0], "value", None)
+            detail = value.get("detail") if isinstance(value, dict) else ""
+            self._print(f"  PAUSED {step[0]}: {detail}".rstrip())
+            summary = value.get("summary") if isinstance(value, dict) else None
+            for line in (summary or "").splitlines():
+                self._print(f"    {line}")
+            return
+        self._print(f"  FAILED {step[0]}: {type(error).__name__}: {error}")
 
     # ---------------------------------------------------------------- model and tool calls
 

@@ -147,7 +147,16 @@ def open_report(pbip: Path, timeout: float = 300.0, evidence_dir: Path | None = 
     pbip = Path(pbip).resolve()
     before = bridge_pids()
     # The CLI's own wait would only find "a" Desktop (see the module docstring); this one is ours.
-    payload = _run("open", str(pbip), "--timeout", "1", timeout=60)
+    try:
+        payload = _run("open", str(pbip), "--timeout", "1", timeout=60)
+    except BridgeError as exc:
+        if "EPERM" not in str(exc) or sys.platform != "win32":
+            raise
+        # The Store's Desktop 2.160 (2026-12) refuses to be started by its file path ("spawn
+        # EPERM", "Access is denied"), the CLI's way; opening the project through its file
+        # association activates it as the Start menu does. The Desktop is found below like any.
+        os.startfile(str(pbip))  # type: ignore[attr-defined]  # Windows only
+        payload = {}
     launched_id = payload.get("launched", {}).get("launchedProcessId")
     launched = int(launched_id) if launched_id else None
     if launched:
