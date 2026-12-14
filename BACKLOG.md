@@ -171,9 +171,18 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
          - that sol takes tools with a reasoning effort and reads images.
        - A smaller model for the translator's first attempt, the main model for its repairs:
          measure on the corpus (`scripts/fidelity.py --local` with the LLM) before deciding.
-       - Reasoning effort per step (the judge and the translator at medium), the layout stage's
-         budget (about 15 calls, only pages whose checks fail), and sol's prices in `.env`
-         (`T2PBI_PRICE_*`, the cache-write price as input).
+       - Reasoning effort per step (the judge and the translator at medium), and the layout
+         stage's budget (about 15 calls, only pages whose checks fail). *Sol's prices are in `.env`
+         since 2026-12-14.*
+     - [ ] **A spending budget; runs that pause and resume** *(2026-12-14, DEVLOG)*. Built, and
+       tested offline. To verify on sol: `scripts/run_example.py hr_attrition --budget 2`, then
+       `--resume <run> --add-budget 2` from a new terminal, with `spend.json` against Azure's meters.
+       Later:
+       - the supervisor UI, in its own plan: a live view, stop, steer, resume;
+       - a round cut short by the budget, ending at the agent's next model call rather than at
+         the round's end;
+       - a stop the user asks for, through the same pause point;
+       - edits made while paused, committed as a "human" round.
        - `test_live_translation_smoke` calls Azure in every full test run when `.env` configures
          it; make it opt-in.
      - [ ] **The layout stage's follow-ups** *(2026-12-09, DEVLOG "A layout stage")*:
@@ -197,8 +206,10 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        - Measure what a judgement costs and takes on the corpus's large dashboards (9–29 visuals),
          against the model's 120 s time limit per attempt.
      Left from the review:
-     - [ ] A checkpointer, so a long run can resume (state is serializable; Desktop's pid isn't
-       resumable, so a resumed run reopens it).
+     - [x] A checkpointer, so a long run can resume (state is serializable; Desktop's pid isn't
+       resumable, so a resumed run reopens it). *(Done 2026-12-14: `graph/checkpoint.py`, the
+       `pause` node, `t2pbi resume`; DEVLOG "A spending budget per run". A pause comes only from
+       the budget or a lost LLM so far; a stop the user asks for is in the item above.)*
      - [ ] The derived checks lag the mapper, and they now rank problems: a check wrong about the
        migration sends the agent after a non-problem (see "The scorer lags the mapper").
      - [ ] Report the agent's kept fixes by kind across runs, so repeated ones become first-pass

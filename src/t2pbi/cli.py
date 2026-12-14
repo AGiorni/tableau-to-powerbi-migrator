@@ -1,4 +1,10 @@
-"""Command-line interface for t2pbi."""
+"""Command-line interface for t2pbi.
+
+A run is saved as it goes in its output folder (``<out>/.t2pbi``), so it can pause and resume:
+when it has spent its budget (``--budget``), or when the LLM stops answering, it pauses with what
+it has cost so far and exits 3; ``t2pbi resume <out> --add-budget N`` carries it on, ``--finish``
+ends it (the owner's decisions, 2026-12-14).
+"""
 
 from __future__ import annotations
 
@@ -7,14 +13,22 @@ import json
 import sys
 from pathlib import Path
 
-from t2pbi.config import load_env_file
+from t2pbi.config import load_budget, load_env_file, load_prices
 from t2pbi.desktop import missing_desktop
-from t2pbi.graph import MigrationContext, migrate
+from t2pbi.graph import MigrationContext, MigrationResult, migrate, resume
+from t2pbi.graph.checkpoint import run_dir
 from t2pbi.llm import build_chat_model, check_available
 from t2pbi.mapping.report import IssueSeverity
 from t2pbi.observe import LiveLog
+from t2pbi.observe.budget import BudgetMeter
 from t2pbi.observe.phoenix import enable_phoenix
 from t2pbi.validate import missing_validators
+
+# What a run needs to be resumed: its own settings, written when it starts.
+RUN_SETTINGS = "run.json"
+SPENDING = "spend.json"
+# The CLI's exit code for a run that paused (0 clean, 1 errors left, 2 couldn't do its work).
+PAUSED = 3
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,16 +67,69 @@ def main(argv: list[str] | None = None) -> int:
         "the source: for previews and testing. Needs pip install -e \".[extract]\".",
     )
     migrate_cmd.add_argument(
-        "--quiet",
-        action="store_true",
-        help="Don't print the live log (each step, and the agent's model and tool calls) to stderr.",
+        "--budget",
+        type=float,
+        help="What the run may spend on the LLM, in T2PBI_PRICE_CURRENCY (default: T2PBI_BUDGET; none "
+        "if empty). Spent, the run pauses before its next round or translate pass (a round in "
+        "progress finishes) and says what it cost. Needs the model's prices (T2PBI_PRICE_*).",
     )
+    _quiet(migrate_cmd)
+
+    resume_cmd = sub.add_parser("resume", help="Carry on a run that paused, or end it.")
+    resume_cmd.set_defaults(handler=_run_resume)
+    resume_cmd.add_argument("out", help="The paused run's output directory.")
+    what = resume_cmd.add_mutually_exclusive_group()
+    what.add_argument("--add-budget", type=float, metavar="AMOUNT",
+                      help="Give the run this much more to spend, and carry it on.")
+    what.add_argument("--finish", action="store_true",
+                      help="End the run now: the project ends on its latest round that opens and validates.")
+    _quiet(resume_cmd)
 
     args = parser.parse_args(argv)
     return args.handler(args)
 
 
+def _quiet(cmd: argparse.ArgumentParser) -> None:
+    cmd.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Don't print the live log (each step, and the agent's model and tool calls) to stderr.",
+    )
+
+
 def _run_migrate(args: argparse.Namespace) -> int:
+    budget = args.budget if args.budget is not None else load_budget()
+    settings = {"input": str(Path(args.input).resolve()), "out": str(Path(args.out).resolve()), "refine": args.refine,
+                "reference_images": args.reference_images, "use_packaged_data": args.use_packaged_data,
+                "budget": budget, "report": args.report}
+    context = _context(settings, args.quiet, fresh=True)
+    if isinstance(context, int):
+        return context
+    folder = run_dir(args.out)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / RUN_SETTINGS).write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    return _finish(migrate(settings["input"], settings["out"], context), settings)
+
+
+def _run_resume(args: argparse.Namespace) -> int:
+    path = run_dir(args.out) / RUN_SETTINGS
+    if not path.is_file():
+        print(f"No run to resume in {args.out}: {path} doesn't exist.", file=sys.stderr)
+        return 2
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    context = _context(settings, args.quiet, fresh=False)
+    if isinstance(context, int):
+        return context
+    if args.finish:
+        action: dict = {"action": "finish"}
+    else:
+        action = {"action": "continue", "add_budget": args.add_budget}
+    return _finish(resume(settings["out"], context, action), settings)
+
+
+def _context(settings: dict, quiet: bool, *, fresh: bool) -> MigrationContext | int:
+    """The run's context, from its settings; an exit code when it can't run."""
+
     # Every written project is validated (TMDL with TOM, PBIR with powerbi-report-author) and
     # opened in Power BI Desktop, so the validators and Desktop's tools are required, as the LLM is.
     missing = missing_validators()
@@ -73,6 +140,21 @@ def _run_migrate(args: argparse.Namespace) -> int:
     if missing:
         print("t2pbi opens every project in Power BI Desktop; it needs " + "; and ".join(missing) + ".", file=sys.stderr)
         return 2
+    prices = load_prices()
+    meter = None
+    spend = run_dir(settings["out"]) / SPENDING
+    if settings.get("budget") is not None or (not fresh and spend.is_file()):
+        if not prices.known:
+            print("A budget needs the model's prices: set T2PBI_PRICE_INPUT, T2PBI_PRICE_CACHED_INPUT and "
+                  "T2PBI_PRICE_OUTPUT in .env (see .env.example).", file=sys.stderr)
+            return 2
+        if fresh:
+            spend.unlink(missing_ok=True)  # a new run in this folder starts from nothing
+        meter = BudgetMeter(prices, settings.get("budget"), spend, prices.currency)
+    elif prices.known:  # no budget: the spending is still counted and kept
+        if fresh:
+            spend.unlink(missing_ok=True)
+        meter = BudgetMeter(prices, None, spend, prices.currency)
     chat_model = build_chat_model()
     if chat_model is None:
         print(
@@ -82,7 +164,7 @@ def _run_migrate(args: argparse.Namespace) -> int:
         )
         return 2
     # Configured isn't answering: one tiny call proves it before any work (an LLM that stops
-    # answering during the run stops it too: t2pbi.llm.breaker).
+    # answering during the run pauses it: t2pbi.llm.breaker).
     problem = check_available(chat_model)
     if problem is not None:
         print(
@@ -93,14 +175,32 @@ def _run_migrate(args: argparse.Namespace) -> int:
         )
         return 2
     enable_phoenix()  # traces to a local Phoenix, if T2PBI_PHOENIX=true
-    context = MigrationContext(
+    return MigrationContext(
         chat_model=chat_model,
-        refine=args.refine,
-        reference_images=args.reference_images,
-        use_packaged_data=args.use_packaged_data,
-        callbacks=() if args.quiet else (LiveLog(max_round_steps=MigrationContext.max_round_steps),),
+        refine=settings["refine"],
+        reference_images=settings.get("reference_images"),
+        use_packaged_data=settings.get("use_packaged_data", False),
+        callbacks=() if quiet else (LiveLog(max_round_steps=MigrationContext.max_round_steps),),
+        pausable=True,
+        budget_meter=meter,
     )
-    result = migrate(args.input, args.out, context)
+
+
+def _finish(result: MigrationResult, settings: dict) -> int:
+    """Say how the run ended (or paused), and the exit code."""
+
+    if result.paused is not None:
+        paused = result.paused
+        out = settings["out"]
+        print(f"t2pbi paused: {paused['detail']}", file=sys.stderr)
+        if paused.get("summary"):
+            print(paused["summary"], file=sys.stderr)
+        print(f"Next: {paused['resume_to']}. Its work so far is saved in {out}.", file=sys.stderr)
+        print(f"  carry on:  t2pbi resume \"{out}\" --add-budget <amount>"
+              + ("   (or without --add-budget, once the LLM answers again)" if paused["reason"] == "llm_lost" else ""),
+              file=sys.stderr)
+        print(f"  end it:    t2pbi resume \"{out}\" --finish", file=sys.stderr)
+        return PAUSED
 
     if result.pbip_path is not None:
         print(f"Wrote project: {result.pbip_path}")
@@ -108,12 +208,16 @@ def _run_migrate(args: argparse.Namespace) -> int:
     print(f"Issues: {len(result.errors)} error(s) remaining, {len(warnings)} warning(s).")
     for error in result.errors[:10]:
         print(f"  {error}")
+    spend = run_dir(settings["out"]) / SPENDING
+    if spend.is_file():
+        data = json.loads(spend.read_text(encoding="utf-8"))
+        print(f"Spent on the LLM: {data['spent']:.2f} {data['currency']} ({data['calls']} model call(s)).")
 
-    if args.report:
-        Path(args.report).write_text(
+    if settings.get("report"):
+        Path(settings["report"]).write_text(
             json.dumps(result.report.model_dump(), indent=2), encoding="utf-8"
         )
-        print(f"Report written: {args.report}")
+        print(f"Report written: {settings['report']}")
 
     if result.stopped is not None:
         # The LLM stopped answering: t2pbi couldn't do its work, as without an LLM at all.

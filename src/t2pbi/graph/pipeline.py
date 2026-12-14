@@ -77,7 +77,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from t2pbi.desktop import bridge
-from t2pbi.graph import nodes
+from t2pbi.graph import checkpoint, nodes
 from t2pbi.graph.state import MigrationContext, MigrationState
 from t2pbi.ir.powerbi_ir import PBIModel
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
@@ -104,13 +104,18 @@ class MigrationResult:
     # refinement, on its latest round that opens and validates). The CLI exits 2. None: the run
     # went to its end.
     stopped: str | None = None
+    # The run paused (nodes.pause): why, where it goes on, what it has spent. Resume it with
+    # :func:`resume`; the CLI exits 3. None: it didn't.
+    paused: dict | None = None
 
 
 MigrationGraph = CompiledStateGraph[MigrationState, MigrationContext, MigrationState, MigrationState]
 
 
-def build_graph() -> MigrationGraph:
-    """Build and compile the migration graph."""
+
+def build_graph(checkpointer: object | None = None) -> MigrationGraph:
+    """Build and compile the migration graph; with a ``checkpointer``, saved after every step, so
+    it can pause and resume (t2pbi.graph.checkpoint)."""
 
     graph = StateGraph(MigrationState, context_schema=MigrationContext)
 
@@ -136,6 +141,7 @@ def build_graph() -> MigrationGraph:
     graph.add_node("sync_desktop", nodes.sync_desktop)
     graph.add_node("finalize_refine", nodes.finalize_refine)
     graph.add_node("write_handover", nodes.write_handover)
+    graph.add_node("pause", nodes.pause)
 
     graph.add_edge(START, "ingest")
     graph.add_conditional_edges(
@@ -156,12 +162,12 @@ def build_graph() -> MigrationGraph:
     graph.add_conditional_edges(
         "validate_expressions",
         nodes.route_after_expression_validation,
-        {"repair": "translate_expressions", "done": "map_visuals", "llm_lost": "stop_without_llm"},
+        {"repair": "translate_expressions", "done": "map_visuals", "llm_lost": "stop_without_llm", "pause": "pause"},
     )
     graph.add_conditional_edges(
         "map_visuals",
         nodes.route_after_visuals,
-        {"done": "assemble", "llm_lost": "stop_without_llm"},
+        {"done": "assemble", "llm_lost": "stop_without_llm", "pause": "pause"},
     )
     graph.add_conditional_edges(
         "stop_without_llm",
@@ -182,30 +188,34 @@ def build_graph() -> MigrationGraph:
     graph.add_conditional_edges(
         "open_desktop",
         nodes.route_refine,
-        {"refine": "prepare_workspace", "done": "close_desktop"},
+        {"refine": "prepare_workspace", "done": "close_desktop", "pause": "pause"},
     )
     graph.add_edge("close_desktop", "write_handover")
     graph.add_conditional_edges("prepare_workspace", nodes.route_layout, {"layout": "fix_layout", "measure": "assess"})
     graph.add_conditional_edges(
         "fix_layout", nodes.route_after_layout,
-        {"measure": "assess", "reopen": "sync_desktop", "llm_lost": "stop_without_llm"},
+        {"measure": "assess", "reopen": "sync_desktop", "llm_lost": "stop_without_llm", "pause": "pause"},
     )
     graph.add_edge("assess", "judge_pages")
     graph.add_edge("judge_pages", "reconcile")
     graph.add_conditional_edges(
         "reconcile",
         nodes.route_rounds,
-        {"round": "plan_round", "done": "finalize_refine", "llm_lost": "stop_without_llm"},
+        {"round": "plan_round", "done": "finalize_refine", "llm_lost": "stop_without_llm", "pause": "pause"},
     )
     graph.add_edge("plan_round", "fix_round")
     graph.add_edge("fix_round", "sync_desktop")
     graph.add_conditional_edges(
         "sync_desktop", nodes.route_after_sync, {"layout": "fix_layout", "measure": "assess", "lost": "finalize_refine"},
     )
+    graph.add_conditional_edges("pause", nodes.route_after_pause, {
+        target: target for target in ("translate_expressions", "map_visuals", "assemble", "open_desktop",
+                                      "close_desktop", "plan_round", "sync_desktop", "finalize_refine")
+    })
     graph.add_edge("finalize_refine", "write_handover")
     graph.add_edge("write_handover", END)
 
-    return graph.compile()
+    return graph.compile(checkpointer=checkpointer)
 
 
 def recursion_limit(context: MigrationContext) -> int:
@@ -221,7 +231,12 @@ def run_config(context: MigrationContext) -> dict:
     reports to. The LLM breaker comes first: a call it stops never starts, so the other watchers
     (the live log) don't see it begin. Whatever runs the graph passes this."""
 
-    return {"recursion_limit": recursion_limit(context), "callbacks": [context.llm_breaker, *context.callbacks]}
+    meter = [context.budget_meter] if context.budget_meter is not None else []
+    config: dict = {"recursion_limit": recursion_limit(context),
+                    "callbacks": [context.llm_breaker, *meter, *context.callbacks]}
+    if context.pausable:
+        config["configurable"] = {"thread_id": checkpoint.THREAD_ID}
+    return config
 
 
 def migrate(
@@ -230,15 +245,43 @@ def migrate(
     context: MigrationContext,
 ) -> MigrationResult:
     """Invoke the migration graph on one workbook and return its typed result. The context's
-    chat model is required (``ingest`` refuses a run without one)."""
+    chat model is required (``ingest`` refuses a run without one). A run that can pause
+    (``context.pausable``) is saved in ``out_dir`` as it goes; when it pauses, the result says so
+    (``paused``), and :func:`resume` carries it on."""
 
+    return _run(out_dir, context, MigrationState(input_path=str(input_path), out_dir=str(out_dir)))
+
+
+def resume(out_dir: str | Path, context: MigrationContext, action: dict) -> MigrationResult:
+    """Carry on a paused run from where it was saved: ``{"action": "continue", "add_budget": 3.0}``
+    or ``{"action": "finish"}``. ``context`` is the run's own (the CLI rebuilds it from the run's
+    settings): a context isn't saved with the state."""
+
+    from langgraph.types import Command
+
+    if not context.pausable:
+        raise ValueError("only a run saved as it went (a pausable context) can be resumed")
+    return _run(out_dir, context, Command(resume=action))
+
+
+def _run(out_dir: str | Path, context: MigrationContext, start: object) -> MigrationResult:
     try:
-        final = build_graph().invoke(
-            MigrationState(input_path=str(input_path), out_dir=str(out_dir)), run_config(context), context=context
-        )
+        if context.pausable:
+            with checkpoint.saver(out_dir) as saver:
+                final = build_graph(saver).invoke(start, run_config(context), context=context)
+        else:
+            final = build_graph().invoke(start, run_config(context), context=context)
     finally:
         bridge.close_all()  # a Power BI Desktop the refinement opened, if a node failed before closing it
+    interrupts = final.pop("__interrupt__", None) if isinstance(final, dict) else None
     state = MigrationState.model_validate(final)
+    if interrupts:
+        return MigrationResult(
+            pbip_path=Path(state.pbip_path) if state.pbip_path is not None else None,
+            model=state.model or PBIModel(name="(not mapped yet)"),
+            report=MigrationReport(issues=state.issues),
+            paused=dict(interrupts[0].value),
+        )
     assert state.model is not None and (state.pbip_path is not None or state.llm_stopped is not None)
     return MigrationResult(
         pbip_path=Path(state.pbip_path) if state.pbip_path is not None else None,

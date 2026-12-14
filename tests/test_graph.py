@@ -73,6 +73,7 @@ def test_graph_shape():
         "sync_desktop",
         "finalize_refine",
         "write_handover",
+        "pause",
         "__end__",
     }
     edges = {(e.source, e.target, e.data, e.conditional) for e in graph.edges}
@@ -122,6 +123,14 @@ def test_graph_shape():
     assert ("finalize_refine", "write_handover", None, False) in edges
     # Every run that opened Desktop ends with its handover brief and problem ledger.
     assert ("write_handover", "__end__", None, False) in edges
+    # A run that can pause does, between steps: its budget spent, or the LLM lost (the owner's
+    # decisions, 2026-12-14); then it goes on, or ends, where the state says.
+    # (A route named as its target node is drawn without a label.)
+    for source in ("validate_expressions", "map_visuals", "open_desktop", "fix_layout", "reconcile"):
+        assert (source, "pause", None, True) in edges
+    for target in ("translate_expressions", "map_visuals", "assemble", "open_desktop", "close_desktop", "plan_round",
+                   "sync_desktop", "finalize_refine"):
+        assert ("pause", target, None, True) in edges
 
 
 def test_every_run_translates_with_the_llm(superstore_twb, tmp_path):

@@ -84,6 +84,12 @@ class LLMBreaker(BaseCallbackHandler):
         self._unanswered = 0
         self._lock = threading.Lock()
 
+    def reset(self) -> None:
+        """Let calls through again: a paused run resumes, the service back (``nodes.pause``)."""
+
+        with self._lock:
+            self.reason, self._unanswered = None, 0
+
     def on_chat_model_start(self, serialized: Any, messages: Any, **kwargs: Any) -> None:
         if self.reason is not None:
             raise LLMUnavailable(self.reason)

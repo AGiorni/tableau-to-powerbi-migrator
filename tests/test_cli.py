@@ -51,22 +51,41 @@ def test_a_run_whose_llm_doesnt_answer_a_test_call_is_refused(monkeypatch, capsy
     assert not any(tmp_path.iterdir())
 
 
-def test_a_run_whose_llm_stops_answering_stops_loudly(monkeypatch, capsys, book1_sheets_twb, tmp_path, unavailable_chat):
-    """It answers the test call, then nothing: the run stops in the translator, with no project,
-    exit 2 and the reason on stderr; the report is still written."""
+def test_a_run_whose_llm_stops_answering_pauses_resumably(monkeypatch, capsys, book1_sheets_twb, tmp_path,
+                                                         unavailable_chat):
+    """It answers the test call, then nothing: the run pauses in the translator (the owner's
+    decision, 2026-12-14; it stopped before), saved with its settings, exit 3, the reason and how
+    to resume on stderr. No project yet."""
+
+    import json
 
     _tools_present(monkeypatch)
     monkeypatch.setattr(cli, "build_chat_model", lambda: unavailable_chat(answers=1))
-    report = tmp_path / "report.json"
+    out_dir = tmp_path / "out"
 
-    assert cli.main(["migrate", str(book1_sheets_twb), "--out", str(tmp_path / "out"), "--report", str(report),
-                     "--quiet"]) == 2
+    assert cli.main(["migrate", str(book1_sheets_twb), "--out", str(out_dir), "--quiet"]) == cli.PAUSED
     out, err = capsys.readouterr()
-    assert ("t2pbi stopped: the LLM (Azure OpenAI) isn't answering: 2 model call(s) in a row got no answer (the "
-            "last: ModelTimeoutError: Request timed out.). No project was written.") in err
-    assert "Wrote project" not in out
-    assert not list(tmp_path.rglob("*.pbip"))
-    assert "isn't answering" in report.read_text(encoding="utf-8")
+    assert "t2pbi paused: The LLM stopped answering: 2 model call(s) in a row got no answer" in err
+    assert f't2pbi resume "{out_dir.resolve()}" --finish' in err and "Next: translate_expressions." in err
+    assert "Wrote project" not in out and not list(tmp_path.rglob("*.pbip"))
+    settings = json.loads((out_dir / ".t2pbi" / "run.json").read_text(encoding="utf-8"))
+    assert settings["input"] == str(book1_sheets_twb.resolve()) and settings["budget"] is None
+    assert (out_dir / ".t2pbi" / "checkpoints.sqlite").is_file()
+
+
+def test_resume_needs_a_paused_run(capsys, tmp_path):
+    assert cli.main(["resume", str(tmp_path)]) == 2
+    assert "No run to resume in" in capsys.readouterr().err
+
+
+def test_a_budget_needs_prices(monkeypatch, capsys, superstore_twb, tmp_path):
+    _tools_present(monkeypatch)
+    for name in ("T2PBI_PRICE_INPUT", "T2PBI_PRICE_CACHED_INPUT", "T2PBI_PRICE_OUTPUT"):
+        monkeypatch.delenv(name, raising=False)  # another test may have loaded the developer's .env
+    monkeypatch.setattr(cli, "build_chat_model", lambda: pytest.fail("the LLM is asked for after the budget's prices"))
+
+    assert cli.main(["migrate", str(superstore_twb), "--out", str(tmp_path / "out"), "--budget", "5"]) == 2
+    assert "A budget needs the model's prices" in capsys.readouterr().err
 
 
 def test_the_eula_is_asked_of_the_user_never_accepted(monkeypatch):

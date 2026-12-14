@@ -42,7 +42,7 @@ _END = {"close_desktop", "finalize_refine", "write_handover", "stop_without_llm"
 # What kind of work each step is, for the time breakdown.
 _ACTIVITY = {
     "fix_round": "development agent (LLM)", "judge_pages": "visual judge (LLM)",
-    "fix_layout": "layout agent (LLM, Desktop looks)",
+    "fix_layout": "layout agent (LLM, Desktop looks)", "pause": "paused, waiting for the user",
     "translate_expressions": "translator (LLM)", "map_visuals": "mapping, with the visual router (LLM)",
     "open_desktop": "Power BI Desktop", "sync_desktop": "Power BI Desktop",
     "assess": "measuring (Desktop: data, captures; validators)", "validate_tmdl": "validators",

@@ -21,6 +21,7 @@ graph TD
     validate_expressions -.->|repair| translate_expressions
     validate_expressions -.->|done| map_visuals
     validate_expressions -.->|llm_lost| stop_without_llm
+    validate_expressions -.->|pause| pause
     map_visuals -.->|done| assemble
     map_visuals -.->|llm_lost| stop_without_llm
     stop_without_llm -.->|end| END
@@ -50,6 +51,11 @@ graph TD
     sync_desktop -.->|lost| finalize_refine
     finalize_refine --> write_handover
     write_handover --> END
+    map_visuals -.->|pause| pause
+    open_desktop -.->|pause| pause
+    fix_layout -.->|pause| pause
+    reconcile -.->|pause| pause
+    pause -.->|resume or finish| translate_expressions & map_visuals & assemble & open_desktop & close_desktop & plan_round & sync_desktop & finalize_refine
 ```
 
 Dotted edges are decisions made by a router at run time. Regenerate the exact diagram from the
@@ -62,9 +68,9 @@ LLM is required: the CLI won't run without it. An unusable answer still degrades
 (the calculation stays `BLANK()` with an error, the sheet is skipped with a warning), so the
 project always opens. A call that gets no answer fails the same way: each attempt waits at most
 2 minutes (`T2PBI_AZURE_OPENAI_TIMEOUT`), with 2 retries. But an LLM that stops answering stops
-the run, loudly: the CLI checks with one test call before it starts, and after 2 calls in a row
-with no answer the run stops (`stop_without_llm`) and exits 2. In the first pass no project is
-written; in refinement the project ends on its latest round that opens and validates.
+the work, loudly: the CLI checks with one test call before it starts, and after 2 calls in a row
+with no answer the run **pauses**, saved, and exits 3; `t2pbi resume <out>` carries it on once the
+service answers again (see "A budget, pausing and resuming" below).
 
 ## Status
 
@@ -207,11 +213,25 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
   Rounds aren't scored: each is taken to improve the project, so the run ends on the latest
   round, as long as Desktop opens it and the validators pass; otherwise on the latest one that
   does, with a commit returning to it.
-- **The project is always written, unless the LLM stops answering in the first pass.** The CLI
-  exits with 1 when errors remain in it at the end: after refinement, the errors still open in
-  the round the project ends on. It exits with 2 when t2pbi couldn't do its work: a required tool
-  or the LLM missing, or the LLM not answering, before the run or during it. That lets scripts
-  and CI tell.
+- **The project is always written, unless the run pauses in the first pass.** The CLI exits
+  with 1 when errors remain in it at the end: after refinement, the errors still open in the
+  round the project ends on. It exits with 2 when t2pbi couldn't do its work: a required tool or
+  the LLM missing, or the LLM not answering the test call before the run. It exits with 3 when
+  the run paused (its budget spent, or the LLM lost during the run). That lets scripts and CI
+  tell.
+- **A budget, pausing and resuming.** `--budget 5` gives a run 5 (in `T2PBI_PRICE_CURRENCY`,
+  USD by default) to spend on the LLM, priced per token type from `T2PBI_PRICE_*` in `.env`.
+  The run is saved after every step (`<out>/.t2pbi/`). When it has spent its budget it pauses
+  between steps (a round in progress finishes, then it pauses before the next round or
+  translate pass) and prints what it cost, by step. An LLM that stops answering pauses it the same
+  way. Then:
+
+  ```powershell
+  t2pbi resume .\out --add-budget 3   # carry on with 3 more
+  t2pbi resume .\out --finish         # end now: the latest round that opens and validates
+  ```
+
+  What a run has spent, across every session, is in `<out>/.t2pbi/spend.json`.
 - **A project Desktop refuses is the first problem (S0).** The agent gets what Desktop said, and
   can open the project to try a fix; once it opens, the pages are measured with Desktop's
   evidence.

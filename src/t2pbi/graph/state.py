@@ -25,8 +25,23 @@ from t2pbi.ir.powerbi_ir import PBIModel, PBIReportPage
 from t2pbi.ir.tableau_ir import TableauCalculatedField, TableauWorkbook
 from t2pbi.llm.breaker import LLMBreaker
 from t2pbi.mapping.report import MigrationIssue
+from t2pbi.observe.budget import BudgetMeter
 from t2pbi.refine.pictures import PageShot
 from t2pbi.refine.problems import Problem, RoundOutcome
+
+
+class Pause(BaseModel):
+    """A run paused (``nodes.pause``): why, where it picks up, where it ends if told to finish,
+    what it had spent, and what the user decided."""
+
+    reason: Literal["budget", "llm_lost"]
+    detail: str
+    resume_to: str  # the node the run continues with
+    finish_to: str  # the node it ends through
+    spent: float | None = None
+    budget: float | None = None
+    round: int = 0
+    decision: str | None = None  # "continue", "continue, +3.00 USD", "finish"
 
 
 class MigrationState(BaseModel):
@@ -139,9 +154,15 @@ class MigrationState(BaseModel):
     # finalize_refine: the round the project ends on (the latest that opens and validates).
     final_round: int | None = None
 
+    # pause: the run's latest pause (its budget spent, or the LLM stopped answering), and every
+    # pause with what the user decided. A run pauses only when it can be resumed
+    # (MigrationContext.pausable).
+    pause: Pause | None = None
+    pauses: list[Pause] = Field(default_factory=list)
+
     # Every node may append; the reducer concatenates instead of overwriting.
     # stop_without_llm (first pass) or finalize_refine (refinement): why the run stopped, when the
-    # LLM stopped answering (MigrationContext.llm_breaker). None: it didn't.
+    # LLM stopped answering (MigrationContext.llm_breaker) and the run can't pause. None: it didn't.
     llm_stopped: str | None = None
     issues: Annotated[list[MigrationIssue], operator.add] = Field(default_factory=list)
 
@@ -200,3 +221,11 @@ class MigrationContext:
     # routers then take the llm_lost route: an LLM that stops answering stops the run
     # (t2pbi.llm.breaker). migrate() puts it first among the callbacks. One per run.
     llm_breaker: LLMBreaker = field(default_factory=LLMBreaker)
+    # The run is saved as it goes (a checkpointer: t2pbi.graph.checkpoint), so it can pause and
+    # resume: an LLM that stops answering, or a budget spent, pauses it (the owner's decisions,
+    # 2026-12-14). The CLI's runs always are; without it (tests, offline scoring) an LLM that
+    # stops answering stops the run, as before.
+    pausable: bool = False
+    # What the run spends, priced, and its budget (t2pbi.observe.budget); None: not watched. The
+    # budget is checked between steps: a round in progress finishes, then the run pauses.
+    budget_meter: BudgetMeter | None = None

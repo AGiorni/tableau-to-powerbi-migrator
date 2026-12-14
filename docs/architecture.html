@@ -356,6 +356,7 @@ html { scroll-behavior: smooth; }
     "local": "local"
   },
   "changes": [
+    {"date": "14 Dec", "text": "A run can pause and resume (the owner's decisions): it is saved after every step (a SQLite checkpointer in <out>/.t2pbi); when its budget is spent (--budget, priced per token type by observe/budget.py) or the LLM stops answering, the pause node closes Desktop and hands the user the cost by step; t2pbi resume --add-budget N carries it on, --finish ends it. The budget is checked between steps only: a round in progress finishes. An LLM that stops answering no longer stops a CLI run (it did since 8 Dec).", "nodes": ["pause", "validate_expressions", "map_visuals", "open_desktop", "fix_layout", "reconcile", "write_handover"]},
     {"date": "9 Dec", "text": "A layout stage (the owner's design): fix_layout runs before each assessment on the pages changed, a layout agent that looks at the page as Desktop draws it and makes every visible visual readable in Tableau's arrangement; what it can't fix goes on the list (source layout). The layout checks run in every assessment. The first pass keeps a fixed-size dashboard's size (no more uneven stretch to 1920 x 1080), hides sheets parked off the dashboard and stacks visuals in Tableau's zone order. The judge is told which visuals are shown and have data; missing on a visual that is shown and has data is relabelled readability, and readability is left to the layout stage. Round 0 is committed when the layout changed anything.", "nodes": ["fix_layout", "prepare_workspace", "assess", "judge_pages", "reconcile", "fix_round", "sync_desktop", "map_visuals"]},
     {"date": "9 Dec", "text": "Every run that opened Desktop ends with write_handover: the developer's brief (handover.md: what each page is for, data, model, what's still open and why) and the problem ledger (problems.csv/json: every problem, when and how it was addressed). Every LLM failure is shown (the owner's call): an answer a step couldn't use is a custom event the live log prints (! LLM) and the run recorder lists, with failed calls and the OpenAI client's retried attempts; the visual router no longer hides its failures. The agent's report per target and each round's changed files are kept (round_said; RoundOutcome.said, .changed). scripts/run_example.py runs local examples into a folder per run.", "nodes": ["write_handover", "fix_round", "reconcile", "map_visuals", "validate_expressions", "judge_pages"]},
     {"date": "9 Dec", "text": "Rounds aren't scored any more (the owner's decision): each look of the judge finds differences the last one didn't, mostly ones that were always there, and comparing scores ended both real Book1 runs on round 0, the agent's work undone. Refinement runs 5 rounds (max_rounds) and ends on the latest round that opens and validates (final_round).", "nodes": ["reconcile", "finalize_refine"]},
@@ -418,6 +419,8 @@ html { scroll-behavior: smooth; }
     "round_said": "The agent's report on each target: FIXED, TRIED or SKIPPED, and what it said; reconcile keeps it with the round, for the problem ledger.",
     "final_round": "The round the project ends on: the latest that opens and validates (Desktop opens it, no S0 open after it).",
     "llm_stopped": "Why the run stopped, when the LLM stopped answering (2 calls in a row with no answer): the CLI exits 2. None: it didn't.",
+    "pause": "The run's latest pause: why (its budget spent, the LLM lost), where it goes on, where it ends if told to finish, what it had spent, and what the user decided.",
+    "pauses": "Every pause of the run, with what the user decided; the handover lists them.",
     "issues": "Everything any node found: the migration report. Appended to, never replaced."
   },
   "context": {
@@ -427,6 +430,8 @@ html { scroll-behavior: smooth; }
     "refine": "Run the refinement stage (--refine).",
     "max_layout_steps": "The layout agent's model calls per page (default 30).",
     "max_layout_looks": "The layout agent's looks at a page drawn in Desktop, per page (default 5).",
+    "pausable": "The run is saved as it goes (a SQLite checkpointer in <out>/.t2pbi), so it can pause and resume: the CLI's always are. Without it (tests, offline scoring) an LLM that stops answering stops the run.",
+    "budget_meter": "What the run spends, priced per token type (observe/budget.py), and its budget; written to <out>/.t2pbi/spend.json after every call. Spent, the run pauses before its next round or translate pass.",
     "round_size": "Problems per round: the most severe on the list (default 5).",
     "max_rounds": "Rounds at most (default 5): a fixed budget. Rounds aren't scored; the project ends on the latest that opens and validates.",
     "max_attempts": "Rounds a problem is targeted before it is set aside (default 2).",
@@ -516,6 +521,12 @@ html { scroll-behavior: smooth; }
      "tools": [["llm", "the layout agent: reads the checks and its looks, moves, resizes and formats visuals"], ["bridge", "reloads the report and captures the page for each look"], ["mcp", "how many groups each visual shows (about a table's rows)"], ["author", "formatting and literal lookups; validates each save"]],
      "code": ["refine/layout_agent.py", "refine/layout.py", "desktop/look.py", "fidelity/data.py"],
      "fails": "A look Desktop can't draw: the page isn't looked at this time. A run cut short (its budget, a provider error) counts as not looked at: its leftovers aren't the page's, and what it left before is carried over. A failed final reload reopens Desktop before the assessment."},
+    {"id": "pause", "row": 11, "col": 2, "card": "paused: budget spent or LLM lost", "changed": "14 Dec",
+     "does": "Pauses a run that can be resumed (the owner's decisions, 14 Dec): its budget is spent, or the LLM stopped answering. Reached between steps only, so a round in progress finishes: before a repair pass of the translator (validate_expressions), after mapping visuals when the LLM was lost (map_visuals), before refinement starts (open_desktop), after the layout stage when the LLM was lost (fix_layout), and before each round (reconcile). Its edges aren't drawn: from the state it works out where the run goes on (translate_expressions, map_visuals, open_desktop, plan_round or sync_desktop) and where it ends if told to finish (map_visuals with the fields left BLANK(), assemble, close_desktop or finalize_refine). The checkpointer saved everything after the last step; it closes Desktop, and interrupt() hands the user why, the cost by step and the budget. Resumed (t2pbi resume --add-budget N, or --finish), it raises the budget, resets the LLM breaker, records the pause and goes on.",
+     "reads": ["desktop_pid", "pages", "pauses", "pbip_path", "pending_expressions", "refine_baseline", "round", "rounds", "untranslated"], "writes": ["pause", "pauses", "desktop_pid", "pending_expressions", "untranslated", "dax_feedback", "issues"], "context": ["llm_breaker", "budget_meter", "pausable"],
+     "tools": [["bridge", "closes Desktop; a resumed run reopens it on its way back in"]],
+     "code": ["graph/nodes.py", "graph/checkpoint.py", "observe/budget.py"],
+     "fails": "A run that can't pause (no checkpointer: tests, offline scoring) never comes here: an LLM that stops answering stops it at stop_without_llm, and no budget is checked."},
     {"id": "assess", "row": 13, "col": 1, "card": "measure everything, capture pages", "changed": "9 Dec",
      "does": "Measures the project from every source of evidence but the judge and lists what it finds as problems: the checks derived from the workbook, the validators, the calculations left untranslated, the layout checks on every page (with what the layout stage left on the pages it finished looking at this time; on the others its earlier leftovers are carried over), and with Desktop open its engine (broken measures, a failed refresh) and the data facts of every page. With Desktop open it also captures the pages the judge is to look at: only those the round changed (all of them after a model change), so the judge's noise doesn't move problems nobody touched. Each page is drawn once, and its own visuals' queries are waited for while a background watch polls the model engine (a capture alone gives up on a slow visual after about 30 s and shows a spinner); after 3 minutes it is captured anyway, the judge to be told which visuals were still loading. Then two captures must agree. A page that never holds still in the run's Desktop, because each capture loads it afresh and a map pans again, is captured in a second Desktop opened on it. The slow visuals' load times go in the report and to the agent.",
      "reads": ["workbook", "input_path", "pbip_path", "out_dir", "untranslated", "desktop_status", "desktop_pid", "model_facts", "references", "judge_scores", "load_times", "data_counts", "layout_reference", "layout_findings", "layout_looked", "layout_round", "round"], "writes": ["findings", "measured", "unmeasured", "shots", "load_times", "data_counts", "issues"], "context": ["max_page_wait"],
@@ -557,7 +568,7 @@ html { scroll-behavior: smooth; }
      "code": ["graph/nodes.py", "refine/problems.py", "refine/workspace.py"]},
     {"id": "write_handover", "row": 19, "col": 1, "card": "handover brief, problem ledger", "changed": "9 Dec",
      "does": "Writes the run's deliverables beside the project, at the end of every run that opened Desktop. handover.md, the brief a developer picks the work up from: what each page is for (the judge's reading of the Tableau original), the Tableau sheets on it and the Power BI visuals standing for them; the data (each table's source, columns, relationships); the model (measures and calculated columns as the final build has them, the untranslated ones marked); what is still open and why the accelerator didn't fix it; what each round changed; the first pass's known gaps. problems.csv / problems.json, the ledger: every problem found, where it is, its severity, when it was found, the rounds that targeted it and what the agent said, the round that resolved it and how (the agent's words, the files it changed, its commit), and why it is still open. Assembled from the run's state and files, with no model call.",
-     "reads": ["desktop_status", "final_round", "input_path", "intents", "issues", "judge_scores", "model", "pbip_path", "problems", "references", "rounds", "workbook"], "writes": ["issues"], "context": [], "tools": [],
+     "reads": ["desktop_status", "final_round", "input_path", "intents", "issues", "judge_scores", "model", "pauses", "pbip_path", "problems", "references", "rounds", "workbook"], "writes": ["issues"], "context": [], "tools": [],
      "code": ["refine/handover.py", "refine/ledger.py", "refine/facts.py"]},
     {"id": "__end__", "label": "END", "row": 20, "col": 1, "kind": "terminal", "card": "MigrationResult · exit 1 / 2 stopped",
      "does": "migrate() returns the .pbip path, the model and the report. Errors still in the project at the end (after refinement, the error-class problems still open in the round the project ends on) make the CLI exit 1. A run the LLM stopped (llm_stopped) makes it exit 2, with the reason on stderr; in the first pass there is no .pbip.",
@@ -603,6 +614,19 @@ html { scroll-behavior: smooth; }
     {"from": "sync_desktop", "to": "assess", "route": "measure", "when": "Desktop opened the project (no page changed) or refused it: assess the round", "ctx": [], "shape": ["chanR", 924, 35, 35, 15]},
     {"from": "sync_desktop", "to": "finalize_refine", "route": "lost", "when": "Desktop can't be used any more", "ctx": [], "shape": ["drop", 0, 35, "R", 17]},
     {"from": "finalize_refine", "to": "write_handover", "shape": ["down"]},
+    {"from": "validate_expressions", "to": "pause", "shape": ["none"]},
+    {"from": "map_visuals", "to": "pause", "shape": ["none"]},
+    {"from": "open_desktop", "to": "pause", "shape": ["none"]},
+    {"from": "fix_layout", "to": "pause", "shape": ["none"]},
+    {"from": "reconcile", "to": "pause", "shape": ["none"]},
+    {"from": "pause", "to": "translate_expressions", "shape": ["none"]},
+    {"from": "pause", "to": "map_visuals", "shape": ["none"]},
+    {"from": "pause", "to": "assemble", "shape": ["none"]},
+    {"from": "pause", "to": "open_desktop", "shape": ["none"]},
+    {"from": "pause", "to": "close_desktop", "shape": ["none"]},
+    {"from": "pause", "to": "plan_round", "shape": ["none"]},
+    {"from": "pause", "to": "sync_desktop", "shape": ["none"]},
+    {"from": "pause", "to": "finalize_refine", "shape": ["none"]},
     {"from": "write_handover", "to": "__end__", "shape": ["down"]}
   ]
 }
@@ -643,6 +667,7 @@ html { scroll-behavior: smooth; }
   function geom(e) {
     const a = box(nodes.get(e.from));
     const s = e.shape;
+    if (s[0] === "none") return null;  // not drawn: the node's card lists these routes
     if (s[0] === "stub") {
       const ex = COLX[2], yy = a.y + s[1];
       return { pts: [[a.x + a.w, yy], [ex, yy]], lab: [(a.x + a.w + ex) / 2, yy], end: [ex, yy] };
@@ -709,6 +734,7 @@ html { scroll-behavior: smooth; }
   const labelLayer = el("g", { class: "g-labels" });
   spec.edges.forEach((e) => {
     const g = geom(e);
+    if (!g) return;
     const grp = el("g", { class: `e ${e.route ? "e-route" : "e-next"}` }, edgeLayer);
     el("path", { d: pathD(g.pts) }, grp);
     arrow(g.pts, grp);
@@ -960,7 +986,7 @@ html { scroll-behavior: smooth; }
 <section id="llm">
   <div class="section-head">
     <h2>Where the LLM is called</h2>
-    <p>Two places in the first pass, three more in refinement (<code>--refine</code>), all reading the chat model from <code>runtime.context</code>. The LLM is required: the CLI won't run without Azure OpenAI. Every answer is re-checked in code, and an unusable one takes a failure path that is reported, so a misbehaving LLM never produces a broken file. A call that gets no answer fails like any provider error: each attempt waits at most 120 s (<code>T2PBI_AZURE_OPENAI_TIMEOUT</code>), with 2 retries (one call waited 3 hours before the limit). But an LLM that <em>stops</em> answering stops the run, loudly: after 2 calls in a row with no answer the breaker (<code>llm/breaker.py</code>) trips, no later call is made, and the run takes <code>llm_lost</code> to <code>stop_without_llm</code> and exits 2: the first pass without writing a project, refinement on its latest round that opens and validates. The CLI also makes one test call before a run starts. Tests and offline scoring use <code>NoAnswerChat</code>, a stand-in that never answers, which takes exactly those paths.</p>
+    <p>Two places in the first pass, three more in refinement (<code>--refine</code>), all reading the chat model from <code>runtime.context</code>. The LLM is required: the CLI won't run without Azure OpenAI. Every answer is re-checked in code, and an unusable one takes a failure path that is reported, so a misbehaving LLM never produces a broken file. A call that gets no answer fails like any provider error: each attempt waits at most 120 s (<code>T2PBI_AZURE_OPENAI_TIMEOUT</code>), with 2 retries (one call waited 3 hours before the limit). But an LLM that <em>stops</em> answering stops the work, loudly: after 2 calls in a row with no answer the breaker (<code>llm/breaker.py</code>) trips and no later call is made. A run that can resume (the CLI's) <em>pauses</em>, saved, and exits 3; <code>t2pbi resume</code> carries it on once the service answers again (the owner's decision, 14 Dec). One that can't (tests, offline scoring) takes <code>llm_lost</code> to <code>stop_without_llm</code> and exits 2: the first pass without writing a project, refinement on its latest round that opens and validates. A run can also have a spending budget (<code>--budget</code>): spent, it pauses before its next round or translate pass, with its cost by step. The CLI also makes one test call before a run starts. Tests and offline scoring use <code>NoAnswerChat</code>, a stand-in that never answers, which takes exactly those paths.</p>
   </div>
   <div class="table-wrap">
     <table>
@@ -1155,7 +1181,7 @@ python scripts\snapshot_outputs.py compare a.json b.json</pre>
 </section>
 
 <footer>
-  Checked against <span class="mono">feature/layout-stage</span> after the layout stage was added (<span class="mono">fix_layout</span>, <span class="mono">refine/layout.py</span>, <span class="mono">refine/layout_agent.py</span>, <span class="mono">desktop/look.py</span>) and the translator's and judge's prompts were built for Azure's cache, 10 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
+  Checked against <span class="mono">feature/layout-stage</span> after the layout stage was added (<span class="mono">fix_layout</span>, <span class="mono">refine/layout.py</span>, <span class="mono">refine/layout_agent.py</span>, <span class="mono">desktop/look.py</span>) and the translator's and judge's prompts were built for Azure's cache, and runs began pausing and resuming (<span class="mono">pause</span>, <span class="mono">graph/checkpoint.py</span>, <span class="mono">observe/budget.py</span>), 14 Dec 2026. The graph is drawn from the <span class="mono">graph-spec</span> JSON in this file; <span class="mono">tests/test_architecture_doc.py</span> fails when its nodes, routes, fields or files no longer match the code. If the code has moved since, trust the code, and update this map.
 </footer>
 
 </div>

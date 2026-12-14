@@ -27,7 +27,7 @@ from t2pbi.llm.client import provider_error_message
 from t2pbi.observe.usage import Usage
 
 # Report issues from these stages are printed as they're produced (the refinement's decisions).
-_LIVE_STAGES = {"refine", "handover"}
+_LIVE_STAGES = {"refine", "handover", "pause"}
 _WIDTH = 160
 
 

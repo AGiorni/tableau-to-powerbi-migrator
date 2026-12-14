@@ -34,7 +34,7 @@ from t2pbi.fidelity.data import count_key
 from t2pbi.fidelity.derived import derive_expectations
 from t2pbi.fidelity.project import Page, Project
 from t2pbi.fidelity.references import match_screenshots
-from t2pbi.graph.state import MigrationContext, MigrationState
+from t2pbi.graph.state import MigrationContext, MigrationState, Pause
 from t2pbi.ingest import extracts, load_workbook
 from t2pbi.ir.powerbi_ir import PBIMeasure
 from t2pbi.ir.tableau_ir import strip_brackets
@@ -308,6 +308,87 @@ def stop_without_llm(state: MigrationState, runtime: Runtime[MigrationContext]) 
     report = MigrationReport()
     report.add(IssueSeverity.ERROR, "llm", "LLM", f"The LLM (Azure OpenAI) isn't answering: {reason}. {then}")
     return {"llm_stopped": reason, "issues": report.issues}
+
+
+def pause(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
+    """Pause the run: its budget is spent, or the LLM stopped answering (the owner's decisions,
+    2026-12-14). Everything done so far is saved (the checkpointer saved the state after the last
+    step; the project's files are as that step left them), Desktop is closed, and the run waits
+    for the user, with what it has cost so far.
+
+    It picks up where it stopped, or ends, as the user decides (``interrupt``; resumed with
+    ``t2pbi resume``): ``{"action": "continue", "add_budget": 3.0}`` or ``{"action": "finish"}``.
+    Where that is follows from the state (see :func:`_pause_points`):
+
+    - in the first pass, before a translate pass: translate again, or leave the fields still
+      pending ``BLANK()`` and go on mapping visuals;
+    - while mapping visuals (the LLM lost): map them again, or write the project as it is;
+    - before refinement starts: reopen Desktop and refine, or close it and end;
+    - before a round: the next round (it reopens Desktop itself), or end on the latest sound round;
+    - after the layout stage (the LLM lost): reopen Desktop and go on, or end.
+
+    Runs again from the start when resumed (LangGraph's rule): what comes before ``interrupt``
+    must give the same answer twice.
+    """
+
+    from langgraph.types import interrupt
+
+    context = runtime.context
+    meter = context.budget_meter
+    if context.llm_breaker.reason is not None:
+        reason, detail = "llm_lost", f"The LLM stopped answering: {context.llm_breaker.reason}."
+    elif meter is not None and meter.exceeded:
+        reason, detail = "budget", f"The run has spent its budget ({meter.spent:.2f} of {meter.budget:.2f} {meter.currency})."
+    else:  # resumed in a new process after the LLM stopped answering: its breaker is a new one
+        reason, detail = "llm_lost", "The LLM stopped answering."
+    resume_to, finish_to = _pause_points(state)
+    paused = Pause(reason=reason, detail=detail, resume_to=resume_to, finish_to=finish_to, round=state.round,
+                   spent=meter.spent if meter else None, budget=meter.budget if meter else None)
+    if state.desktop_pid is not None:
+        bridge.close(state.desktop_pid)  # a resumed run reopens it on its way back in
+    answer = interrupt({
+        **paused.model_dump(),
+        "spending": meter.report() if meter else None,
+        "summary": meter.describe() if meter else None,
+    })
+
+    answer = answer if isinstance(answer, dict) else {}
+    report = MigrationReport()
+    update: dict = {"desktop_pid": None}
+    if answer.get("action") == "finish":
+        decision = "finish"
+        if resume_to == "translate_expressions":  # the fields still pending stay BLANK()
+            untranslated = dict(state.untranslated)
+            for key, calc in state.pending_expressions.items():
+                untranslated[key] = "column" if calc.row_level else "measure"
+                report.add(IssueSeverity.ERROR, "expression", calc.display_name,
+                           "Not translated: the run was told to finish when it paused; left as BLANK().")
+            update |= {"pending_expressions": {}, "untranslated": untranslated, "dax_feedback": {}}
+    else:
+        added = answer.get("add_budget")
+        decision = "continue"
+        if added and meter is not None:
+            meter.add(float(added))
+            decision = f"continue, +{float(added):.2f} {meter.currency}"
+        context.llm_breaker.reset()
+    paused = paused.model_copy(update={"decision": decision})
+    then = finish_to if decision == "finish" else resume_to
+    report.add(IssueSeverity.INFO, "pause", "run", f"Paused ({reason}): {detail} Decided: {decision}; the run goes on with {then}.")
+    return {**update, "pause": paused, "pauses": [*state.pauses, paused], "issues": report.issues}
+
+
+def _pause_points(state: MigrationState) -> tuple[str, str]:
+    """Where a paused run goes on, and where it ends if told to finish, from how far it got."""
+
+    if state.pbip_path is None:  # the first pass
+        if not state.pages:  # before a translate pass
+            return ("translate_expressions" if state.pending_expressions else "map_visuals"), "map_visuals"
+        return "map_visuals", "assemble"
+    if state.refine_baseline is None:  # before refinement starts
+        return "open_desktop", "close_desktop"
+    if state.rounds and state.rounds[-1].round == state.round:  # a round reconciled: before the next
+        return "plan_round", "finalize_refine"
+    return "sync_desktop", "finalize_refine"  # the layout stage, before the assessment
 
 
 def assemble(state: MigrationState) -> dict:
@@ -1243,6 +1324,7 @@ def write_handover(state: MigrationState) -> dict:
         desktop_status=state.desktop_status, problems=state.problems, rounds=state.rounds, ledger=rows,
         intents=state.intents, judge_scores=state.judge_scores, screenshots=set(state.references),
         final_round=state.final_round, issues=state.issues,
+        pauses=[f"{p.detail} {p.decision or 'undecided'}" for p in state.pauses],
     ))
     (project_dir / "handover.md").write_text(brief, encoding="utf-8")
     report = MigrationReport()
@@ -1306,17 +1388,20 @@ def _page_id(project: Project, display_name: str) -> str | None:
 # --------------------------------------------------------------------------------------------
 
 ExpressionRoute = Literal["translate", "nothing_to_translate"]
-RepairRoute = Literal["repair", "done", "llm_lost"]
-VisualsRoute = Literal["done", "llm_lost"]
+RepairRoute = Literal["repair", "done", "llm_lost", "pause"]
+VisualsRoute = Literal["done", "llm_lost", "pause"]
 LLMStopRoute = Literal["finalize", "end"]
 OutputValidationRoute = Literal["validate", "skip"]
-RefineRoute = Literal["refine", "done"]
+RefineRoute = Literal["refine", "done", "pause"]
 DataRoute = Literal["packaged_data", "source_connections"]
 DesktopRoute = Literal["desktop", "skip"]
-RoundRoute = Literal["round", "done", "llm_lost"]
+RoundRoute = Literal["round", "done", "llm_lost", "pause"]
 SyncRoute = Literal["layout", "measure", "lost"]
 LayoutRoute = Literal["layout", "measure"]
-AfterLayoutRoute = Literal["measure", "reopen", "llm_lost"]
+AfterLayoutRoute = Literal["measure", "reopen", "llm_lost", "pause"]
+# Where a paused run goes on, or ends (``pause`` works it out from the state).
+PauseRoute = Literal["translate_expressions", "map_visuals", "assemble", "open_desktop", "close_desktop",
+                     "plan_round", "sync_desktop", "finalize_refine"]
 
 
 def route_expressions(
@@ -1333,14 +1418,16 @@ def route_after_expression_validation(state: MigrationState, runtime: Runtime[Mi
     stopped answering: a repair pass, and every step after, would only fail the same way."""
 
     if runtime.context.llm_breaker.reason is not None:
-        return "llm_lost"
+        return _lost(runtime)
+    if state.pending_expressions and _over_budget(runtime):
+        return "pause"
     return "repair" if state.pending_expressions else "done"
 
 
 def route_after_visuals(state: MigrationState, runtime: Runtime[MigrationContext]) -> VisualsRoute:
     """Write the project, unless the LLM stopped answering while sheets were being routed."""
 
-    return "llm_lost" if runtime.context.llm_breaker.reason is not None else "done"
+    return _lost(runtime) if runtime.context.llm_breaker.reason is not None else "done"
 
 
 def route_after_llm_stop(state: MigrationState) -> LLMStopRoute:
@@ -1378,7 +1465,9 @@ def route_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
     refuses is refined too (making it open is the first work item); not when Desktop couldn't be
     used, since refinement needs its evidence."""
 
-    return "refine" if runtime.context.refine and state.desktop_status in ("open", "refused") else "done"
+    if not (runtime.context.refine and state.desktop_status in ("open", "refused")):
+        return "done"
+    return "pause" if _over_budget(runtime) else "refine"
 
 
 def route_rounds(state: MigrationState, runtime: Runtime[MigrationContext]) -> RoundRoute:
@@ -1390,10 +1479,10 @@ def route_rounds(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
 
     context = runtime.context
     if context.llm_breaker.reason is not None:
-        return "llm_lost"
+        return _lost(runtime)
     if state.desktop_status == "unavailable" or not rank(state.problems) or state.round >= context.max_rounds:
         return "done"
-    return "round"
+    return "pause" if _over_budget(runtime) else "round"
 
 
 def route_after_sync(state: MigrationState) -> SyncRoute:
@@ -1418,5 +1507,27 @@ def route_after_layout(state: MigrationState, runtime: Runtime[MigrationContext]
     if the LLM stopped answering."""
 
     if runtime.context.llm_breaker.reason is not None:
-        return "llm_lost"
+        return _lost(runtime)
     return "reopen" if state.desktop_stale else "measure"
+
+
+def route_after_pause(state: MigrationState) -> PauseRoute:
+    """After a pause: where the run goes on, or, told to finish, where it ends."""
+
+    assert state.pause is not None
+    return state.pause.finish_to if state.pause.decision == "finish" else state.pause.resume_to  # type: ignore[return-value]
+
+
+def _lost(runtime: Runtime[MigrationContext]) -> Literal["llm_lost", "pause"]:
+    """The LLM stopped answering: a run that can pause, pauses (the owner's decision, 2026-12-14),
+    else it stops (``stop_without_llm``)."""
+
+    return "pause" if runtime.context.pausable else "llm_lost"
+
+
+def _over_budget(runtime: Runtime[MigrationContext]) -> bool:
+    """The run has spent its budget and can pause (checked only between steps: a round in
+    progress finishes)."""
+
+    meter = runtime.context.budget_meter
+    return runtime.context.pausable and meter is not None and meter.exceeded

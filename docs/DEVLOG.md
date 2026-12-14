@@ -9,6 +9,99 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-14 — A spending budget per run; runs that pause and resume
+
+**Why.** The 9 Dec runs spent A$80 in a day with nothing to stop them. Each step had a limit on
+model calls, but nothing limited tokens or money. The owner wants a run to:
+1. pause when it has spent its budget;
+2. keep all its work;
+3. report what it has cost so far;
+4. go on when given more, or end.
+
+The same mechanism is the base of the supervisor UI the owner is designing in another session:
+stopping, closing the app and resuming later, with a human at a pause point.
+
+**The owner's decisions:**
+- **Scope:** the budget, pause and resume, and the cost report, from the CLI. The UI gets its own
+  plan.
+- **The budget is money,** priced per token type.
+- **A round in progress finishes, then the run pauses.** The budget is checked between steps, never
+  inside an agent's conversation. A run can overshoot by up to one round and its assessment: one
+  developer-agent round was 17 minutes and most of a run's tokens on 9 Dec.
+- **An LLM that stops answering pauses the run, resumably,** instead of stopping it. This reverses
+  2026-12-08 for runs that can resume.
+
+**What was built:**
+- **`observe/budget.py`, `BudgetMeter`:** a callback like the LLM breaker.
+  - It prices every answered call by token type (`cost()`; the input price is the cache-write
+    price on these deployments, DEVLOG 10 Dec) and adds it up per graph step.
+  - After every call it writes `<out>/.t2pbi/spend.json`: the budget and each amount added, and
+    the tokens and cost by step.
+  - A resumed run goes on from that file, and a UI can read it live.
+- **`graph/checkpoint.py`:** a SQLite checkpointer per run (`<out>/.t2pbi/checkpoints.sqlite`, one
+  thread).
+  - langgraph-checkpoint 4.x warns, and will later refuse, when it reads back types not on its
+    allowlist. The allowlist is every class a `MigrationState` field can hold, found by walking
+    the state, so a new field needs no list kept by hand.
+  - A real run's state (the IRs, problems, rounds) round-trips through it. Tuples come back as
+    lists, which the state's validation turns back into tuples.
+- **The `pause` node.** It is reached through a `pause` route from five gates:
+  - before a repair pass of the translator;
+  - after visual mapping when the LLM was lost;
+  - before refinement starts;
+  - after the layout stage when the LLM was lost;
+  - before each round.
+
+  It works out from the state where the run goes on and where it ends if told to finish, closes
+  Desktop, and calls `interrupt()` with the cost report. On resume it raises the budget, resets
+  the breaker and records the pause (`state.pauses`; the handover lists them).
+
+  A node runs again from its start when resumed (LangGraph's rule), so what comes before
+  `interrupt` gives the same answer twice. In a new process the breaker is a new one, so a pause
+  that isn't over budget is taken to be the LLM's.
+- **Rerunning work:**
+  - **On resume, a round rebuilds its own Desktop:** `fix_round` without Desktop only skips the
+    engine's DAX check, as it always did, and `sync_desktop` after the round reopens it.
+  - **A run paused before refinement resumes through `open_desktop`;** one paused after the
+    layout stage resumes through `sync_desktop`.
+  - **Nothing is redone:** a pause falls only between steps, after the last round's commit.
+- **`migrate()` and `resume()`:** `migrate()` saves when the context is `pausable` and returns
+  `MigrationResult.paused`; `resume()` runs the same graph with `Command(resume=...)`. Without a
+  checkpointer (tests, offline scoring) nothing pauses: an LLM that stops answering still ends at
+  `stop_without_llm`.
+- **CLI:**
+  - **`--budget`** (default `T2PBI_BUDGET`); a budget without prices is refused.
+  - **A paused run** prints its cost by step and how to go on, and exits **3**.
+  - **`t2pbi resume <out> --add-budget N | --finish`**, with the run's settings rebuilt from
+    `<out>/.t2pbi/run.json`.
+  - **`scripts/run_example.py`** takes `--budget` and `--resume <run> --add-budget N | --finish`.
+    The README there shows a pause and the spending of every session.
+- **Prices:** `.env` now holds GPT-6.2 Sol's in USD:
+  - input 2.50: the 30-minute cache-write price, since this deployment bills all uncached input
+    as cache writes;
+  - cached input 0.10;
+  - output 10.00.
+
+  They come from Microsoft's PTU sizing page, which gives each token type as a multiple of the
+  input price (cached 0.05×, cache write 1.25×, output 5×), and the $2.00 input listing.
+  `T2PBI_PRICE_CURRENCY` labels the reports.
+
+**Verified offline** (`tests/test_pause.py`, `test_cli.py`, `test_graph.py`):
+- **A budget pause:**
+  - A $0.50 budget pauses before round 2, after round 1 spent $1.
+  - Resumed with $5 more, only round 2 runs, in a Desktop opened again.
+  - Told to finish, the run ends on its latest sound round with the handover written.
+- **An LLM-lost pause:**
+  - The run pauses in the first pass, before writing a project, saved to SQLite.
+  - Resumed with a model that answers, it writes the project.
+  - Without a checkpointer it still stops.
+- **The meter:** its total and budget carry across sessions.
+- **The CLI:** it pauses with exit 3, and a budget without prices is refused.
+
+**Not yet verified with the real model**: a budgeted run on sol, resumed from a new terminal.
+
+---
+
 ## 2026-12-10 — What Azure bills and caches; prompts built for it; GPT-sol instead of GPT-astra
 
 **What happened.** The 9 Dec runs used up the owner's Azure credits. Azure's breakdown by meter for
