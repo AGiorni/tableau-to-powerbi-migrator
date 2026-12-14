@@ -78,3 +78,15 @@ def test_the_ledger_is_written_as_json_and_csv(tmp_path):
     with (tmp_path / "problems.csv").open(encoding="utf-8-sig") as f:
         read = list(csv.DictReader(f))
     assert len(read) == 4 and read[2]["targeted_in_rounds"] == "1; 2"  # COLOUR: lists joined
+
+
+def test_a_layout_problem_names_its_visual_and_isnt_the_judges():
+    rows = ledger([
+        Problem(key="viz::layout: visual 'Job Satisfaction' overlap 'Age Group'", source=ProblemSource.LAYOUT,
+                level="visual", severity=3, pages=["viz"]),
+        Problem(key="viz::layout-left: visual 'Job Satisfaction' needs-other-type", source=ProblemSource.LAYOUT,
+                level="visual", severity=2, pages=["viz"], soft=True),
+    ], [])
+
+    assert [(r["element"], r["source"], r["judge"]) for r in rows] == [
+        ("visual 'Job Satisfaction'", "layout", False), ("visual 'Job Satisfaction'", "layout", False)]

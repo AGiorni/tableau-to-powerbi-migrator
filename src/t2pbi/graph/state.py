@@ -25,8 +25,34 @@ from t2pbi.ir.powerbi_ir import PBIModel, PBIReportPage
 from t2pbi.ir.tableau_ir import TableauCalculatedField, TableauWorkbook
 from t2pbi.llm.breaker import LLMBreaker
 from t2pbi.mapping.report import MigrationIssue
+from t2pbi.observe.budget import BudgetMeter
 from t2pbi.refine.pictures import PageShot
 from t2pbi.refine.problems import Problem, RoundOutcome
+
+
+class Pause(BaseModel):
+    """A run paused (``nodes.pause``): why, where it picks up, where it ends if told to finish,
+    what it had spent, and what the user decided."""
+
+    reason: Literal["budget", "llm_lost"]
+    detail: str
+    resume_to: str  # the node the run continues with
+    finish_to: str  # the node it ends through
+    spent: float | None = None
+    budget: float | None = None
+    round: int = 0
+    decision: str | None = None  # "continue", "continue, +3.00 USD", "finish"
+
+
+class Recovery(BaseModel):
+    """A run that was cut off mid-step (a crash, a reboot, Ctrl+C), recovered (``nodes.recover``):
+    the step it was in, where it goes on, and what was repaired."""
+
+    interrupted: str
+    pending: bool = True  # set by ``resume`` until ``recover`` has run
+    resume_to: str = ""
+    restored: str | None = None  # the files' snapshot put back
+    closed_desktop: bool = False
 
 
 class MigrationState(BaseModel):
@@ -96,6 +122,25 @@ class MigrationState(BaseModel):
     # query took in Desktop's model engine (or that it was still loading); kept for pages a round
     # didn't capture again. Context for the agent.
     load_times: dict[str, str] = Field(default_factory=dict)
+    # fix_layout and assess: how many groups each visual shows (about the rows of a table),
+    # "<page>::<visual name>" -> count (t2pbi.fidelity.data); kept for pages not queried again.
+    # The layout checks size tables by it; the judge is told which visuals have data.
+    data_counts: dict[str, int] = Field(default_factory=dict)
+    # fix_layout (refinement): the layout stage. ``layout_seen``: page -> the hash of its files when
+    # the stage last looked at it (a page whose files changed since is due again).
+    # ``layout_findings``: what it couldn't fix with layout alone, "<page>::layout-left: ..." ->
+    # (severity, note); ``layout_looked``: the pages it finished looking at; both count only in the
+    # assessment of ``layout_round``, the round it last ran in, so they never come back stale.
+    layout_seen: dict[str, str] = Field(default_factory=dict)
+    layout_findings: dict[str, tuple[int, str]] = Field(default_factory=dict)
+    layout_looked: list[str] = Field(default_factory=list)
+    layout_round: int | None = None
+    # prepare_workspace: each visual's box as the first pass placed it (its Tableau zone),
+    # "<page>::<visual name>" -> (x, y, width, height): the layout checks' baseline for overlaps.
+    layout_reference: dict[str, tuple[float, float, float, float]] = Field(default_factory=dict)
+    # fix_layout: Desktop shows older report files than the project's (its last reload failed):
+    # it is reopened before the assessment. sync_desktop clears it.
+    desktop_stale: bool = False
     # assess -> judge_pages: the pages captured for the judge in this assessment, page -> its
     # capture (empty when none was).
     shots: dict[str, PageShot] = Field(default_factory=dict)
@@ -120,9 +165,21 @@ class MigrationState(BaseModel):
     # finalize_refine: the round the project ends on (the latest that opens and validates).
     final_round: int | None = None
 
+    # pause: the run's latest pause (its budget spent, or the LLM stopped answering), and every
+    # pause with what the user decided. A run pauses only when it can be resumed
+    # (MigrationContext.pausable).
+    pause: Pause | None = None
+    pauses: list[Pause] = Field(default_factory=list)
+    # recover: a run cut off mid-step and resumed (``t2pbi resume``): the latest recovery, and
+    # every one. ``files_at``: the project's files as the last finished step left them (a commit,
+    # or a snapshot that no branch points to: Workspace.snapshot), which recovery puts back.
+    recover: Recovery | None = None
+    recoveries: list[Recovery] = Field(default_factory=list)
+    files_at: str | None = None
+
     # Every node may append; the reducer concatenates instead of overwriting.
     # stop_without_llm (first pass) or finalize_refine (refinement): why the run stopped, when the
-    # LLM stopped answering (MigrationContext.llm_breaker). None: it didn't.
+    # LLM stopped answering (MigrationContext.llm_breaker) and the run can't pause. None: it didn't.
     llm_stopped: str | None = None
     issues: Annotated[list[MigrationIssue], operator.add] = Field(default_factory=list)
 
@@ -158,6 +215,9 @@ class MigrationContext:
     # Seconds a page's own visuals may take to load in Desktop, from its first draw, before the
     # judge's capture is taken anyway (and the judge told which visuals were still loading).
     max_page_wait: float = 180.0
+    # The layout stage, per page it looks at: model calls, and looks at the page drawn in Desktop.
+    max_layout_steps: int = 30
+    max_layout_looks: int = 5
     # Open the project in Power BI Desktop after validation: every run proves the project opens,
     # with its data loaded and its measures checked by the engine. Required: the CLI won't start
     # without Desktop's tools and always opens it. Off only in tests and offline scoring (no
@@ -178,3 +238,11 @@ class MigrationContext:
     # routers then take the llm_lost route: an LLM that stops answering stops the run
     # (t2pbi.llm.breaker). migrate() puts it first among the callbacks. One per run.
     llm_breaker: LLMBreaker = field(default_factory=LLMBreaker)
+    # The run is saved as it goes (a checkpointer: t2pbi.graph.checkpoint), so it can pause and
+    # resume: an LLM that stops answering, or a budget spent, pauses it (the owner's decisions,
+    # 2026-12-14). The CLI's runs always are; without it (tests, offline scoring) an LLM that
+    # stops answering stops the run, as before.
+    pausable: bool = False
+    # What the run spends, priced, and its budget (t2pbi.observe.budget); None: not watched. The
+    # budget is checked between steps: a round in progress finishes, then the run pauses.
+    budget_meter: BudgetMeter | None = None

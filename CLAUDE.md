@@ -60,12 +60,24 @@ orchestration path.
 - The LLM is **required** (the user's decision, 2026-12-01): there is no no-LLM mode or route, the
   CLI stops without Azure OpenAI, and `MigrationContext.chat_model` has no default. An unusable
   answer still degrades and is reported (a calculation stays `BLANK()`, a sheet is skipped), never
-  breaks the project. But an LLM that stops *answering* stops the run, loudly (the user's
-  decision, 2026-12-08): after 2 calls in a row with no answer, `llm_lost` → `stop_without_llm`,
-  exit 2; in the first pass with no project, in refinement on its best round (`t2pbi.llm.breaker`).
+  breaks the project. But an LLM that stops *answering* stops the work, loudly: after 2 calls in a
+  row with no answer the breaker trips (`t2pbi.llm.breaker`). A run that can resume (the CLI's:
+  `MigrationContext.pausable`, saved by a checkpointer) **pauses** (`pause` node, exit 3) and
+  `t2pbi resume` carries it on (the user's decision, 2026-12-14); one that can't (tests, offline
+  scoring) takes `llm_lost` → `stop_without_llm`, exit 2.
   Tests and offline scoring pass `t2pbi.llm.NoAnswerChat`, a stand-in that never answers (an
   empty answer, not an error), so they stay offline and repeatable; don't add a user-facing way
   around the LLM.
+- A run can have a spending budget (`--budget`, priced per token type: `t2pbi.observe.budget`;
+  the user's decision, 2026-12-14). Spent, it pauses between steps, never inside a round: before
+  its next round or translate pass, with its cost by step; `t2pbi resume <out> --add-budget N`
+  or `--finish`. A pause must lose nothing: new state goes in `MigrationState` (saved), never in
+  a node's memory, and a node that runs again on resume gives the same answer before its
+  `interrupt`.
+- A run cut off mid-step (a crash, Ctrl+C) is recovered by `t2pbi resume` (`recover` node): the
+  cut-off step runs again from its start, with the project's files put back to `files_at`. So a
+  node that changes the project's files returns `files_at` (a commit, or `Workspace.snapshot()`),
+  and a node must be safe to run again from its start.
 - Unmappable input degrades with a report warning; it does not raise. A partial migration that
   opens beats a clean failure.
 - The visual catalog JSON is generated, not hand-edited — refresh it with

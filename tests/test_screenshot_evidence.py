@@ -304,7 +304,7 @@ def test_the_judge_is_told_which_visuals_were_still_loading(tmp_path, fake_chat)
     told = build_messages(JudgeInputs(page="Sixty", page_id="p", tableau_images=[png], tableau={}, inventory=page,
                                       powerbi_image=png, powerbi={}, loading=shot.loading))
 
-    texts = [block["text"] for block in told[1].content if block["type"] == "text"]
+    texts = [block["text"] for message in told[1:] for block in message.content if block["type"] == "text"]
     assert shot.loading == ["Sixty"] and any("still loading" in t and "'Sixty'" in t for t in texts)
     # The corpus scorer's judge (fidelity.visual) is told too, and only when something was loading.
     chat = fake_chat('{"criteria": {}, "score": 8, "summary": "fine"}')
@@ -388,6 +388,12 @@ def test_visuals_without_data_become_facts_and_unqueryable_ones_are_skipped():
     assert "blank for every State/Province" in facts[0].detail
     assert "placeholder (BLANK())" in facts[0].detail  # it says why
     assert asyncio.run(data_facts(PROJECT, query, pages=["Other"])) == []
+    # The same queries give each visual's group count (the layout stage's rows of a table, and
+    # the judge's "has data"); an unqueryable visual has none.
+    from t2pbi.fidelity.data import visual_data
+
+    counts = asyncio.run(visual_data(PROJECT, query)).counts
+    assert counts == {"Overview::v1": 0, "Overview::v2": 4, "Other::v2": 4}
 
 
 def test_the_judge_is_told_the_data_facts(tmp_path, fake_chat):

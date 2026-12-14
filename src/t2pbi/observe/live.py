@@ -27,7 +27,7 @@ from t2pbi.llm.client import provider_error_message
 from t2pbi.observe.usage import Usage
 
 # Report issues from these stages are printed as they're produced (the refinement's decisions).
-_LIVE_STAGES = {"refine", "handover"}
+_LIVE_STAGES = {"refine", "handover", "pause", "recover"}
 _WIDTH = 160
 
 
@@ -51,8 +51,8 @@ class LiveLog(BaseCallbackHandler):
 
     def on_chain_start(self, serialized, inputs, *, run_id, metadata=None, name=None, **kwargs) -> None:
         metadata = metadata or {}
-        if metadata.get("checkpoint_ns") or name != metadata.get("langgraph_node") or not name:
-            return  # a router, or a chain inside a step
+        if metadata.get("checkpoint_ns") or name != metadata.get("langgraph_node") or not name or name.startswith("__"):
+            return  # a router, a chain inside a step, or LangGraph's own (__start__: its route to ingest or recover)
         self._steps[run_id] = (name, time.monotonic())
         self._calls[name], self._usage[name] = 0, Usage()
         self._print(f"> {name}{_step_label(name, inputs)}")
@@ -71,8 +71,17 @@ class LiveLog(BaseCallbackHandler):
 
     def on_chain_error(self, error, *, run_id, **kwargs) -> None:
         step = self._steps.pop(run_id, None)
-        if step is not None:
-            self._print(f"  FAILED {step[0]}: {type(error).__name__}: {error}")
+        if step is None:
+            return
+        if type(error).__name__ == "GraphInterrupt":  # LangGraph's way of pausing (nodes.pause), not a failure
+            value = getattr((getattr(error, "args", None) or [[None]])[0][0], "value", None)
+            detail = value.get("detail") if isinstance(value, dict) else ""
+            self._print(f"  PAUSED {step[0]}: {detail}".rstrip())
+            summary = value.get("summary") if isinstance(value, dict) else None
+            for line in (summary or "").splitlines():
+                self._print(f"    {line}")
+            return
+        self._print(f"  FAILED {step[0]}: {type(error).__name__}: {error}")
 
     # ---------------------------------------------------------------- model and tool calls
 
@@ -83,6 +92,8 @@ class LiveLog(BaseCallbackHandler):
         if step == "fix_round":
             budget = f"/{self.max_round_steps}" if self.max_round_steps else ""
             self._print(f"    model call {calls}{budget}")
+        elif step == "fix_layout":  # its pages' calls together: each page has its own budget
+            self._print(f"    model call {calls}")
 
     def on_llm_end(self, response, **kwargs) -> None:
         usage = Usage()
@@ -107,10 +118,12 @@ class LiveLog(BaseCallbackHandler):
         self._print(f"    model call failed: {provider_error_message(error)}")
 
     def on_custom_event(self, name, data, *, run_id, **kwargs) -> None:
-        from t2pbi.llm.events import UNUSABLE
+        from t2pbi.llm.events import PROGRESS, UNUSABLE
 
         if name == UNUSABLE and isinstance(data, dict):  # never silent: the owner's call, 2026-12-09
             self._print(f"  ! LLM: {data.get('where')}: {data.get('why')}")
+        elif name == PROGRESS and isinstance(data, dict):
+            self._print(f"  . {data.get('what')}")
 
     def on_tool_start(self, serialized, input_str, *, run_id, inputs=None, **kwargs) -> None:
         name = (serialized or {}).get("name") or "tool"

@@ -21,6 +21,7 @@ graph TD
     validate_expressions -.->|repair| translate_expressions
     validate_expressions -.->|done| map_visuals
     validate_expressions -.->|llm_lost| stop_without_llm
+    validate_expressions -.->|pause| pause
     map_visuals -.->|done| assemble
     map_visuals -.->|llm_lost| stop_without_llm
     stop_without_llm -.->|end| END
@@ -32,17 +33,29 @@ graph TD
     validate_pbir -.->|skip| END
     open_desktop -.->|refine| prepare_workspace
     open_desktop -.->|done| close_desktop
-    close_desktop --> END
-    prepare_workspace --> assess
-    assess --> reconcile
+    close_desktop --> write_handover
+    prepare_workspace -.->|layout| fix_layout
+    prepare_workspace -.->|measure| assess
+    fix_layout -.->|measure| assess
+    fix_layout -.->|reopen| sync_desktop
+    fix_layout -.->|llm_lost| stop_without_llm
+    assess --> judge_pages
+    judge_pages --> reconcile
     reconcile -.->|round| plan_round
     reconcile -.->|done| finalize_refine
     reconcile -.->|llm_lost| stop_without_llm
     plan_round --> fix_round
     fix_round --> sync_desktop
+    sync_desktop -.->|layout| fix_layout
     sync_desktop -.->|measure| assess
     sync_desktop -.->|lost| finalize_refine
-    finalize_refine --> END
+    finalize_refine --> write_handover
+    write_handover --> END
+    map_visuals -.->|pause| pause
+    open_desktop -.->|pause| pause
+    fix_layout -.->|pause| pause
+    reconcile -.->|pause| pause
+    pause -.->|resume or finish| translate_expressions & map_visuals & assemble & open_desktop & close_desktop & plan_round & sync_desktop & finalize_refine
 ```
 
 Dotted edges are decisions made by a router at run time. Regenerate the exact diagram from the
@@ -55,9 +68,9 @@ LLM is required: the CLI won't run without it. An unusable answer still degrades
 (the calculation stays `BLANK()` with an error, the sheet is skipped with a warning), so the
 project always opens. A call that gets no answer fails the same way: each attempt waits at most
 2 minutes (`T2PBI_AZURE_OPENAI_TIMEOUT`), with 2 retries. But an LLM that stops answering stops
-the run, loudly: the CLI checks with one test call before it starts, and after 2 calls in a row
-with no answer the run stops (`stop_without_llm`) and exits 2. In the first pass no project is
-written; in refinement the project ends on its latest round that opens and validates.
+the work, loudly: the CLI checks with one test call before it starts, and after 2 calls in a row
+with no answer the run **pauses**, saved, and exits 3; `t2pbi resume <out>` carries it on once the
+service answers again (see "A budget, pausing and resuming" below).
 
 ## Status
 
@@ -146,9 +159,19 @@ refinement agent then fixes what the first pass got wrong, in rounds:
 t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images .\samples\Book1\screenshots
 ```
 
+0. **Make every visual readable.** Before each assessment, a layout agent looks at each page
+   with screenshots that changed since it last looked (every one the first time), as Desktop
+   draws it: the whole page and close-ups of its visuals, captured at twice the screen's scale
+   after reloading the report. It keeps Tableau's arrangement and makes each visible visual
+   readable by moving and resizing visuals and changing their formatting, never their type,
+   fields or text, and never showing what Tableau hides. What it can't fix that way goes on the
+   list (a one-row table that only a card would show, for the agent below). The first pass
+   already gives a fixed-size dashboard's page the dashboard's own size.
 1. **Assess everything into one issue list.** Every source of evidence is measured:
    - the checks derived from the workbook, and the validators;
    - the calculations the first pass left untranslated;
+   - the layout checks: a visible visual off the page, of no size, too small for its type, or
+     covered by another more than in Tableau's arrangement;
    - with Power BI Desktop: whether it opens the project, its model engine (broken measures, a
      refresh that fails), the visuals with no data, and a visual judge comparing each page with
      your screenshots of the Tableau sheet (`--reference-images`: one folder per sheet, named
@@ -178,21 +201,42 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
    Every save is validated (a model save also by Desktop's engine), and the errors go back to
    it. It ends by saying, for each problem, whether it fixed it, tried, or skipped it and why.
 3. **Assess everything again and revise the list.** Desktop is reopened (it never reloads a
-   changed model; about a minute on Book1) and everything is measured again. Each problem on the
+   changed model; about a minute on Book1), the layout agent looks at the pages the round
+   changed, and everything is measured again. Each problem on the
    list is checked: resolved, still open, or new (one the judge sees only now, or one the round
    broke). A problem tried twice without success, or skipped with a reason, is set aside. Then
    the next round starts, until nothing is left to work on or five rounds have run.
 
 - **The output folder becomes a git repository.** The first pass is the baseline commit, and
-  each round is one commit, with what it resolved and what is new (`git log`, `git diff`).
+  each round is one commit, the layout agent's changes included (round 0: its layout of the first
+  pass), with what it resolved and what is new (`git log`, `git diff`).
   Rounds aren't scored: each is taken to improve the project, so the run ends on the latest
   round, as long as Desktop opens it and the validators pass; otherwise on the latest one that
   does, with a commit returning to it.
-- **The project is always written, unless the LLM stops answering in the first pass.** The CLI
-  exits with 1 when errors remain in it at the end: after refinement, the errors still open in
-  the round the project ends on. It exits with 2 when t2pbi couldn't do its work: a required tool
-  or the LLM missing, or the LLM not answering, before the run or during it. That lets scripts
-  and CI tell.
+- **The project is always written, unless the run pauses in the first pass.** The CLI exits
+  with 1 when errors remain in it at the end: after refinement, the errors still open in the
+  round the project ends on. It exits with 2 when t2pbi couldn't do its work: a required tool or
+  the LLM missing, or the LLM not answering the test call before the run. It exits with 3 when
+  the run paused (its budget spent, or the LLM lost during the run). That lets scripts and CI
+  tell.
+- **A budget, pausing and resuming.** `--budget 5` gives a run 5 (in `T2PBI_PRICE_CURRENCY`,
+  USD by default) to spend on the LLM, priced per token type from `T2PBI_PRICE_*` in `.env`.
+  The run is saved after every step (`<out>/.t2pbi/`). When it has spent its budget it pauses
+  between steps (a round in progress finishes, then it pauses before the next round or
+  translate pass) and prints what it cost, by step. An LLM that stops answering pauses it the same
+  way. Then:
+
+  ```powershell
+  t2pbi resume .\out --add-budget 3   # carry on with 3 more
+  t2pbi resume .\out --finish         # end now: the latest round that opens and validates
+  ```
+
+  What a run has spent, across every session, is in `<out>/.t2pbi/spend.json`.
+
+  A run cut off in the middle of a step (a crash, a reboot, closing the terminal, Ctrl+C) resumes
+  the same way: `t2pbi resume .\out`. It closes the Power BI Desktop the run left, puts the
+  project's files back as the last finished step left them, and does the step that was cut off
+  again (its model calls are paid twice). Ctrl+C prints that command and exits 130.
 - **A project Desktop refuses is the first problem (S0).** The agent gets what Desktop said, and
   can open the project to try a fix; once it opens, the pages are measured with Desktop's
   evidence.

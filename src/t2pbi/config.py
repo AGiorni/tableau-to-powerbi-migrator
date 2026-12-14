@@ -103,13 +103,16 @@ def _effort(raw: str) -> str | None:
 
 @dataclass(frozen=True)
 class Prices:
-    """What the model costs, in US dollars per 1 million tokens, for the cost estimate of a run
-    (t2pbi.observe.recorder). None when not set: the estimate then gives tokens only. Reasoning
-    tokens are billed as output."""
+    """What the model costs per 1 million tokens, in ``currency``, for a run's cost (t2pbi.observe:
+    the recorder's estimate, the budget). None when not set: the estimate then gives tokens only,
+    and a run can't have a budget. Reasoning tokens are billed as output. On a deployment that
+    bills all uncached input as cache writes (DEVLOG 2026-12-10), ``input`` is the cache-write
+    price."""
 
     input: float | None = None
     cached_input: float | None = None
     output: float | None = None
+    currency: str = "USD"
 
     @property
     def known(self) -> bool:
@@ -122,7 +125,25 @@ def load_prices() -> Prices:
         input=_price("T2PBI_PRICE_INPUT"),
         cached_input=_price("T2PBI_PRICE_CACHED_INPUT"),
         output=_price("T2PBI_PRICE_OUTPUT"),
+        currency=_setting("T2PBI_PRICE_CURRENCY", "USD") or "USD",
     )
+
+
+def load_budget() -> float | None:
+    """The default spending budget per run (``T2PBI_BUDGET``, in the prices' currency); None: no
+    budget."""
+
+    load_env_file()
+    raw = _setting("T2PBI_BUDGET")
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not value > 0:
+        raise ValueError(f"T2PBI_BUDGET must be an amount above 0, got {raw!r}")
+    return value
 
 
 def _price(name: str) -> float | None:
@@ -134,7 +155,7 @@ def _price(name: str) -> float | None:
     except ValueError:
         value = -1.0
     if not value >= 0:
-        raise ValueError(f"{name} must be a price in US dollars per 1M tokens, got {raw!r}")
+        raise ValueError(f"{name} must be a price per 1M tokens, got {raw!r}")
     return value
 
 

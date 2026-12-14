@@ -69,7 +69,8 @@ class ReportFiles:
 
     def overview(self, page: str) -> dict:
         """What a page shows now, compactly: its size, and each visual's type, title, fields per
-        role, sort and position (x, y, width, height, in the page's units)."""
+        role, sort and position (x, y, width, height, in the page's units), and whether it's
+        hidden."""
 
         page_json, page_raw = self._page(page)
         visuals = []
@@ -91,6 +92,7 @@ class ReportFiles:
                 "sort": [f"{describe(s['field'])} {s.get('direction', 'Ascending').lower()}"
                          for s in query.get("sortDefinition", {}).get("sort", []) if "field" in s],
                 "position": [_round(position.get(k)) for k in ("x", "y", "width", "height")],
+                **({"hidden": True} if raw.get("isHidden") is True else {}),
             })
         return {
             "page": page,
@@ -117,6 +119,12 @@ class ReportFiles:
 
     def read_visual(self, page: str, visual: str) -> str:
         return self._visual(page, visual).read_text(encoding="utf-8")
+
+    def identify(self, page: str, visual: str) -> tuple[str, str | None]:
+        """A visual named by its name, title or sheet, as (its name, the sheet it was made from)."""
+
+        raw = _load(self._visual(page, visual))
+        return str(raw.get("name")), sheet_annotation(raw)
 
     # ---------------------------------------------------------------- writing
 

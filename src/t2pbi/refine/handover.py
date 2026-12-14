@@ -49,6 +49,8 @@ class HandoverInputs:
     screenshots: set[str] = field(default_factory=set)
     final_round: int | None = None
     issues: list[MigrationIssue] = field(default_factory=list)
+    # The run's pauses (its budget spent, the LLM lost), each "why: what was decided".
+    pauses: list[str] = field(default_factory=list)
 
 
 def render(h: HandoverInputs) -> str:
@@ -87,6 +89,8 @@ def _summary(h: HandoverInputs) -> list[str]:
                      f"{sum(p.status == 'parked' for p in h.problems)} of them set aside).")
     else:
         lines.append("- **Refinement:** not run: this is the first pass as the rules and the translator wrote it.")
+    if h.pauses:
+        lines.append(f"- **Paused {len(h.pauses)} time(s):** " + "; ".join(h.pauses) + ".")
     lines.append("- Severity: S0 doesn't open or validate, S1 missing or empty, S2 means something else, "
                  "S3 behaves or slices differently, S4 looks different.")
     return lines

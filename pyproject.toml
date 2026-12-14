@@ -13,6 +13,8 @@ dependencies = [
     "pydantic>=2.7",
     # 0.6 introduced context_schema / Runtime, which the migration graph is built on.
     "langgraph>=0.6",
+    # Saves a run after every step, so it can pause and resume (t2pbi.graph.checkpoint).
+    "langgraph-checkpoint-sqlite>=3.0",
     "langchain-core>=0.3",
     # create_agent and its middleware run the refinement agent (t2pbi.refine.agent).
     "langchain>=1.0",

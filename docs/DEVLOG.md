@@ -9,6 +9,416 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-14 — Verified on Book1 with GPT-sol: the layout stage, a crash, a budget pause
+
+The owner asked for a real test on Book1 within $3 before the branch goes up for review. The run
+was `out/Book1/2026-12-14_1739_41ec4b`, on GPT-6.2 Sol at high reasoning effort, with a $1.00
+budget.
+
+**Power BI Desktop had to be started differently.** The Store updated Desktop to 2.160.1233 after
+9 Dec. Started by its file path, as the Bridge CLI does, it now refuses ("spawn EPERM"; PowerShell:
+"Access is denied"), even outside the sandbox and with Desktop open. Started from the Start menu,
+or by opening a `.pbip` through its file association, it works.
+- `bridge.open_report` falls back to that (`os.startfile`) when the CLI's start fails with EPERM;
+  the run then finds its Desktop as before, by the new pipe showing its project.
+- The run's first two attempts stopped after the first pass for this reason, as designed: no
+  Desktop, no refinement.
+- `PBI_DESKTOP_PATH` in `.env` still names the old version's folder; t2pbi falls back to the Store
+  install.
+
+**What happened, in three sessions:**
+1. **First pass and the layout stage**, then the Python process killed 30 s into round 1. Spent
+   $0.29.
+   - The layout agent finished both pages within its budget: the dashboard in 7 calls and 4 looks,
+     the tooltip page in 9 calls and 2 looks.
+   - The judge found 18 problems.
+2. **`--resume`: crash recovery,** then the run until its budget was spent.
+   - "Recovered a run cut off in fix_round": the files put back to round 0's commit, the Desktop
+     the killed process left closed, round 1 run from its start.
+   - Round 1 cost $0.42.
+   - The run was under its budget after round 1, so round 2 ran. Round 2 was 31 agent calls and
+     1.6 M tokens (96 % cached), $0.80.
+   - The run then paused before round 3 at **$1.69 of $1.00**: the overshoot by design (a round
+     in progress finishes).
+   - The README showed the pause and both ways on.
+3. **`--resume --finish`:** no model call. The run ended on round 2, the latest that opens and
+   validates, and wrote the handover (25 problems: 6 resolved, 0 errors left).
+
+**Spending:** $1.69 in all, and $0.015 more for the two attempts Desktop blocked.
+
+| Step | Cost |
+|---|---|
+| Developer agent (two rounds and the round cut off) | $1.08 |
+| Layout agent | $0.39 |
+| Judge | $0.21 |
+| Translator | $0.004 |
+
+**The caching fix holds on sol:**
+- the translator read 3,089 of its 3,936 input tokens from the cache (0 % before);
+- the judge read its Tableau side on repeat looks (2,186 tokens).
+
+**Seen:**
+- **14 retried attempts and no failed call:** the deployment's rate limit, absorbed by the
+  client's retries.
+- **The live log printed the pause as "FAILED pause: GraphInterrupt".** LangGraph pauses by
+  raising it. Now it prints "PAUSED", with the cost by step.
+- **The run's README after the last session reports that session only** (its LLM health, its
+  time). The spending line covers every session. BACKLOG.
+
+---
+
+## 2026-12-14 — Crash recovery: a run cut off mid-step resumes too
+
+**Why.** A run is saved after every step, but `resume` only answered a pending pause. A run that
+died in the middle of a step (a crash, a reboot, closing the terminal, Ctrl+C) had its
+checkpoints on disk and no way back. The owner asked for recovery on the same machinery. It also
+gives the UI's "stop, close the app, resume later": a stop is just an interrupted run.
+
+**What a crash leaves:**
+- the state as of the last finished step, with `next` naming the step that was running;
+- the project's files possibly half-written by that step;
+- the Desktop gone (a reboot) or orphaned (only Python died);
+- the step's model calls paid (`spend.json`) and lost.
+
+**How it works:**
+- **`saved_status(out)`** tells the cases apart from `graph.get_state`:
+  - **paused:** an interrupt is pending;
+  - **interrupted:** `next` isn't empty, with no interrupt;
+  - **finished:** nothing is left;
+  - **none:** nothing was saved.
+
+  `resume()` answers a pause as before, recovers an interrupted run, and returns a finished one as
+  it ended. On an interrupted run it refuses `finish`, and adds any budget before recovering.
+- **Recovery is in the graph.** `resume()` starts the saved thread again with one input,
+  `{"recover": Recovery(interrupted=<step>)}`. A spike on a three-node graph, with
+  `MemorySaver`, showed three things:
+  - LangGraph runs from `START` with the saved state;
+  - it drops the cut-off task, which isn't run twice;
+  - the new conditional edge `route_start` sends the run to `recover`. A new run goes to `ingest`
+    as before.
+- **`recover` (`graph/nodes.py`):**
+  - **Desktop:** it closes the Desktop the run left only if `bridge.instance(pid)` shows this
+    run's project open. After a reboot a process id may be another program's.
+  - **Files:** it restores the files to `files_at`.
+  - **Where it goes on:** the cut-off step. A step that needs Desktop goes through `sync_desktop`
+    (the layout stage, the assessment, the judge) or `open_desktop` (`prepare_workspace`).
+- **Why a snapshot and not a reset to the last commit.** Between commits, finished steps leave
+  uncommitted work: the developer's round and the layout stage are committed only by `reconcile`,
+  so the judge sees what changed since the last commit. A reset would throw away work the saved
+  state records as done.
+
+  So each step that changes the files records `files_at`:
+  - `prepare_workspace`: the baseline;
+  - `fix_round` and `fix_layout`: a snapshot;
+  - `reconcile`: its commit;
+  - `finalize_refine`: a snapshot.
+
+  `Workspace.snapshot()` writes the tracked paths, new files included, through a temporary git
+  index (`git stash create` would leave new files out). It makes a commit no branch points to, kept
+  under `refs/t2pbi/snapshot`, so HEAD doesn't move. `Workspace.restore` brings the files back to
+  it, the way `finalize_refine` returns to a round.
+- **A new run in a folder clears its old checkpoints** (`checkpoint.clear`), so it never mixes
+  with an earlier run's saved state.
+- **The CLI:**
+  - **`t2pbi resume <out>`** recovers an interrupted run, and says so.
+  - **On Ctrl+C** it prints how to resume and exits 130.
+  - **`run_example.py --resume`** handles both kinds of resume.
+
+**Verified offline** (`tests/test_recover.py`, `test_refine_workspace.py`):
+- **A crash mid-round** that broke a page and left a stray folder: resumed, the files are as round
+  0 left them, the round runs once from its start, and the half-done work never reaches the
+  history.
+- **A crash in the assessment:** resumed, it closes the Desktop the run left (its own) and opens a
+  new one through `sync_desktop`. A process id that isn't the run's Desktop is never closed.
+- **A crash in the translator:** resumed, it translates again and writes the project; `finish` on
+  it is refused, and resuming a finished run returns it as it ended.
+- **Ctrl+C** gives exit 130 and the command to resume.
+- **A snapshot** restores changed, new and deleted files without moving HEAD.
+
+---
+
+## 2026-12-14 — A spending budget per run; runs that pause and resume
+
+**Why.** The 9 Dec runs spent A$80 in a day with nothing to stop them. Each step had a limit on
+model calls, but nothing limited tokens or money. The owner wants a run to:
+1. pause when it has spent its budget;
+2. keep all its work;
+3. report what it has cost so far;
+4. go on when given more, or end.
+
+The same mechanism is the base of the supervisor UI the owner is designing in another session:
+stopping, closing the app and resuming later, with a human at a pause point.
+
+**The owner's decisions:**
+- **Scope:** the budget, pause and resume, and the cost report, from the CLI. The UI gets its own
+  plan.
+- **The budget is money,** priced per token type.
+- **A round in progress finishes, then the run pauses.** The budget is checked between steps, never
+  inside an agent's conversation. A run can overshoot by up to one round and its assessment: one
+  developer-agent round was 17 minutes and most of a run's tokens on 9 Dec.
+- **An LLM that stops answering pauses the run, resumably,** instead of stopping it. This reverses
+  2026-12-08 for runs that can resume.
+
+**What was built:**
+- **`observe/budget.py`, `BudgetMeter`:** a callback like the LLM breaker.
+  - It prices every answered call by token type (`cost()`; the input price is the cache-write
+    price on these deployments, DEVLOG 10 Dec) and adds it up per graph step.
+  - After every call it writes `<out>/.t2pbi/spend.json`: the budget and each amount added, and
+    the tokens and cost by step.
+  - A resumed run goes on from that file, and a UI can read it live.
+- **`graph/checkpoint.py`:** a SQLite checkpointer per run (`<out>/.t2pbi/checkpoints.sqlite`, one
+  thread).
+  - langgraph-checkpoint 4.x warns, and will later refuse, when it reads back types not on its
+    allowlist. The allowlist is every class a `MigrationState` field can hold, found by walking
+    the state, so a new field needs no list kept by hand.
+  - A real run's state (the IRs, problems, rounds) round-trips through it. Tuples come back as
+    lists, which the state's validation turns back into tuples.
+- **The `pause` node.** It is reached through a `pause` route from five gates:
+  - before a repair pass of the translator;
+  - after visual mapping when the LLM was lost;
+  - before refinement starts;
+  - after the layout stage when the LLM was lost;
+  - before each round.
+
+  It works out from the state where the run goes on and where it ends if told to finish, closes
+  Desktop, and calls `interrupt()` with the cost report. On resume it raises the budget, resets
+  the breaker and records the pause (`state.pauses`; the handover lists them).
+
+  A node runs again from its start when resumed (LangGraph's rule), so what comes before
+  `interrupt` gives the same answer twice. In a new process the breaker is a new one, so a pause
+  that isn't over budget is taken to be the LLM's.
+- **Rerunning work:**
+  - **On resume, a round rebuilds its own Desktop:** `fix_round` without Desktop only skips the
+    engine's DAX check, as it always did, and `sync_desktop` after the round reopens it.
+  - **A run paused before refinement resumes through `open_desktop`;** one paused after the
+    layout stage resumes through `sync_desktop`.
+  - **Nothing is redone:** a pause falls only between steps, after the last round's commit.
+- **`migrate()` and `resume()`:** `migrate()` saves when the context is `pausable` and returns
+  `MigrationResult.paused`; `resume()` runs the same graph with `Command(resume=...)`. Without a
+  checkpointer (tests, offline scoring) nothing pauses: an LLM that stops answering still ends at
+  `stop_without_llm`.
+- **CLI:**
+  - **`--budget`** (default `T2PBI_BUDGET`); a budget without prices is refused.
+  - **A paused run** prints its cost by step and how to go on, and exits **3**.
+  - **`t2pbi resume <out> --add-budget N | --finish`**, with the run's settings rebuilt from
+    `<out>/.t2pbi/run.json`.
+  - **`scripts/run_example.py`** takes `--budget` and `--resume <run> --add-budget N | --finish`.
+    The README there shows a pause and the spending of every session.
+- **Prices:** `.env` now holds GPT-6.2 Sol's in USD:
+  - input 2.50: the 30-minute cache-write price, since this deployment bills all uncached input
+    as cache writes;
+  - cached input 0.10;
+  - output 10.00.
+
+  They come from Microsoft's PTU sizing page, which gives each token type as a multiple of the
+  input price (cached 0.05×, cache write 1.25×, output 5×), and the $2.00 input listing.
+  `T2PBI_PRICE_CURRENCY` labels the reports.
+
+**Verified offline** (`tests/test_pause.py`, `test_cli.py`, `test_graph.py`):
+- **A budget pause:**
+  - A $0.50 budget pauses before round 2, after round 1 spent $1.
+  - Resumed with $5 more, only round 2 runs, in a Desktop opened again.
+  - Told to finish, the run ends on its latest sound round with the handover written.
+- **An LLM-lost pause:**
+  - The run pauses in the first pass, before writing a project, saved to SQLite.
+  - Resumed with a model that answers, it writes the project.
+  - Without a checkpointer it still stops.
+- **The meter:** its total and budget carry across sessions.
+- **The CLI:** it pauses with exit 3, and a budget without prices is refused.
+
+**Not yet verified with the real model**: a budgeted run on sol, resumed from a new terminal.
+
+---
+
+## 2026-12-10 — What Azure bills and caches; prompts built for it; GPT-sol instead of GPT-astra
+
+**What happened.** The 9 Dec runs used up the owner's Azure credits. Azure's breakdown by meter for
+that day, against the tokens our recorder counted:
+
+| Meter (GPT-astra, short context, Global) | Our tokens × the price | The bill |
+|---|---|---|
+| Cache writes (`Cd Wr`, 15.07 per 1M) | A$53.74 | A$53.24 |
+| Output (`Opt`, 60.28) | A$21.06 | A$20.95 |
+| Cached input (`Cd Inp`, 0.61) | A$5.52 | A$5.41 |
+
+- **There is no plain input meter.** Every input token not read from the cache is billed as a
+  cache write, 25 % above the input price (12.06). Prices are in AUD.
+- **By step:**
+  - **the translator, A$38:** of that, web traffic A$35, from 232 calls, 2.2 M tokens, none read
+    from the cache;
+  - **the developer agent, A$27:** about 90 % of its input read from the cache;
+  - **the judge, A$12:** none read from the cache;
+  - **the layout test run, A$3.**
+- **The rest of the day's A$123:** GPT-luna A$20.75 (the Book1 runs and the stopped HR run), a sol
+  deployment A$3.80, and Logic Apps "Consumption" meters A$17.37, which aren't this project.
+
+**What the cache reuses**, from the Phoenix traces of the GPT-luna runs (7 Dec), the last ones
+traced:
+- **Developer agent:** every call read exactly the previous call's whole prompt minus 3 tokens (78
+  of 80). The first call of a new round read the agent's 14 tools plus its instructions (2,658 or
+  2,704 tokens).
+- **Translator and judge** (no tools): read only when a whole earlier prompt repeated exactly,
+  e.g. the same calculation in a later run (1,028 of 1,031 tokens; a judge page, 4,002 of 4,005).
+  Never a beginning shared with a different prompt: not the 128-token steps OpenAI's caching reads
+  in.
+
+So the cache reuses whole earlier prompts and the instructions at a request's start. Whether
+every message end is a cache point can't be told from these traces.
+
+**The translator's prompt was built against it.** It sent its instructions (about 700 tokens, too
+few to cache), then one message with the model schema and the calculation. The schema (about 9,500
+tokens on web traffic) was never a cached start, so every call paid for it at the cache-write
+rate.
+
+**Changed:**
+- **Translator:** the schema goes in the system message, after the instructions. Instructions plus
+  schema are the same start for every field of a pass, and for its repairs; the two kinds of
+  instructions (measure, row-level column) are two starts.
+- **Judge:** the Tableau side (its images, facts and element ids) is a message of its own, before the
+  Power BI page and what is known. If every message end is a cache point, a later look at a page
+  reads it from the cache; if not, it costs what it did.
+
+On web traffic the translator should fall from about A$35 to about A$5 at GPT-astra's prices.
+
+**The owner's decisions:**
+- **GPT-sol (deployment `gpt-6.2-sol`) replaces GPT-astra:** very capable, about a quarter of the
+  price. Reasoning effort stays high.
+- **A smaller model for the translator: not now.** With the cache working it costs about A$1 a run
+  on sol, and a weaker translator's wrong-but-valid DAX would surface later as developer-agent
+  work, which costs more (BACKLOG).
+
+**Not verified yet**: the token budget ran out, so no call could be made. The next run must show:
+- that sol takes tools with a reasoning effort on the Responses API, and reads images;
+- the translator's cached share (0 % before);
+- the judge's cached tokens on a repeat look.
+
+**Also found**: `tests/test_translator.py::test_live_translation_smoke` calls Azure whenever `.env`
+configures it, so every full test run spends tokens; it failed once the quota was gone.
+
+---
+
+## 2026-12-09 — A layout stage: every visual visible and readable, before the judge looks
+
+**The problem**, from the first GPT-astra runs on HR attrition: content that is present but
+can't be seen, and the judge calling it missing. Three of its five S1 "missing" findings on `viz`
+were tables 28 px tall that drew a header and no row; 13 findings were readability (ellipsized
+donut values, survey tables showing scrollbars, slicers showing only their heading, a date card
+cut at its edges). Rated S1, they took the agent's first slots, and the ledger and handover sent
+a developer looking for absent content. Code alone can't find all of it: what Desktop decides as
+it draws (an axis label cut, a value ellipsized) only the drawn page shows.
+
+**The owner's decisions:**
+- A layout stage: a node, `fix_layout`, with an agent focused on layout only, that looks at the
+  page as Desktop draws it. Deterministic layout checks are its compass and its gate; looks at the
+  drawn page (the page and close-ups of visuals) are its eyes.
+- Its goal is Tableau's arrangement with every visible visual readable, not "good use of space": a
+  bigger canvas adds no room on screen (Desktop fits the page to the window). It never unhides
+  what Tableau hides. It edits positions, sizes, stacking and formatting; never types, fields or
+  annotations. Its leftovers are problems on the list (source `layout`).
+- It runs only with `--refine`, before each assessment, on the pages changed since it last looked
+  (every page the first time): a conditional edge after `prepare_workspace` and after
+  `sync_desktop`.
+- The first pass keeps Tableau's size: a fixed-size dashboard's page is the dashboard's size.
+- The judge: told which visuals are shown and have data; "missing" means no counterpart or no
+  data; a code safety net relabels the rest; readability is the layout stage's.
+
+**What was built:**
+- **First pass** (`mapping/visual_mapper.py`). A dashboard with a size gets a page of that size (a
+  range: its largest; automatic: 1920 × 1080 as before); the grid maps onto it and text keeps its
+  size. HR's 1450 × 950 had been stretched 1.32× across and 1.14× down. A zone wholly outside the
+  grid is hidden (HR's "Avg. Satisfaction Score" at x = 103310, web traffic's viz-in-tooltip bar,
+  spend_analytics' download sheets). The collapsed-zone rule is now in grid units (under 100):
+  "under 2 px" moved with the page size. In the corpus both rules classify every zone as before
+  (collapsed 0–83; the next smallest, 182 and 414, are parked off the grid; then 769). Visuals
+  stack in the zones' order (`z` = 1000 × index): every visual had z = 0, so overlaps were left to
+  Desktop, and a resized table drew under its neighbour in the spike.
+- **Layout checks** (`refine/layout.py`), in every assessment and in the developer's
+  `check_issues`: `off-page` (S1 if less than half shows, else S3), `zero-size` (S1), `too-small`
+  for its type (S2; a table its header and up to 3 rows, sized by its data when known), `overlap`
+  (S3, only beyond the first pass's own overlap: floating layouts overlap on purpose). On HR's
+  first pass they flag the five survey tables (49 px; they need 98, or 54 for one row), the header
+  tables and slicers (25–27 px) and the date card (30 px); no overlap, by construction.
+- **Data counts**: `data_facts`' queries already counted each visual's non-blank groups; now kept
+  (`state.data_counts`), for the table check and the judge's "has data".
+- **A look** (`desktop/look.py`): the report reloaded when its files changed since Desktop read
+  them (never right after an open), the page captured at scale 2, the page cut from the capture
+  and close-ups of visuals by their positions.
+- **The layout agent** (`refine/layout_agent.py`): one `create_agent` conversation per page due,
+  its tools guarded to layout (a write that changes the type, query, fields, text, title text,
+  name, annotations or hidden flag is refused); `leave(visual, aspect, severity, why)` records a
+  leftover under a key code builds (`<page>::layout-left: visual '<sheet>' <aspect>`, aspects
+  too-small, clipped, overlap, unreadable-text, needs-other-type; S2–S4). 30 model calls and 5
+  looks per page. `run_agent` takes a system prompt and middleware.
+- **The graph**: `prepare_workspace` → [layout] `fix_layout` | [measure] `assess`;
+  `sync_desktop` → [layout] | [measure] | [lost]; `fix_layout` → [measure] | [reopen]
+  (its final reload failed) | [llm_lost]. State: `layout_seen` (a hash of each page's files),
+  `layout_findings`, `layout_looked`, `layout_round`, `layout_reference` (the first pass's boxes),
+  `desktop_stale`, `data_counts`. Recursion limit 36 + 2T + 7R.
+- **The judge** is told, per element, whether its visual is shown, has data and fails a layout
+  check; "missing" is no counterpart or no data. `relabel_missing` makes "missing" on a visual
+  that is shown and has data "readability" (S2 at most), and `drop_covered` drops readability on a
+  page the layout stage looked at this time, or one a layout check measures. Both recorded in the
+  judgement's `dropped`.
+- **The developer agent** is told layout is the layout agent's: it takes a layout problem only
+  for a type or fields change (`needs-other-type`), or one it caused; otherwise SKIPPED.
+
+**Measured in a spike** (the real deployment, a real Desktop on a copy of HR):
+- **Pictures mid-conversation.** A tool's answer can't carry images on Chat Completions, and on
+  the Responses API langchain-openai sends them as `input_image` inside the function output, which
+  Azure's support for is unknown. A middleware that adds a user message with the pictures after
+  the tool's answer works: the model read 882 and 732 from a donut's close-up. On Chat Completions
+  this deployment refuses tools with a reasoning effort at all (the developer agent's constraint
+  too). The pictures are added to the conversation once (`before_model`), so later calls carry
+  them as the cached beginning, rather than re-sending them uncached each call.
+- **Reload and capture**: a reload takes about 3.5 s, keeps the data and applies a resized visual;
+  a capture about 5 s; three in a row, stable. Scale 2 is twice the pixels of the same window,
+  text sharp in a close-up, in the same time.
+- **Where the page is in a capture**: the canvas ends at the Filters pane's 1 px grey border (2 px
+  at scale 2); `FitToPage` scales to fit and centres (1920 × 1080 in 1316 × 802: 0.685, 31 px
+  down), `ActualSize` centres at its size. Exact on the captures.
+- **Tooltip pages capture** (ActualSize, centred), so they could be looked at; they have no
+  screenshots in the corpus, so the stage's scope (pages with screenshots) leaves them out.
+
+**A review of the plan found a bug before it was written**: the judge's rule for which pages to
+look at again is "changed since the last commit" (`workspace.changed`), and `model_errors` and
+`finalize_refine` read the same. A layout commit would have swept the developer's uncommitted
+round into it, and the judge would never have looked at the developer's work. So `fix_layout`
+commits nothing; `reconcile` commits every round, round 0 included (`Round 0: layout of the first
+pass`, when the stage changed anything; else the baseline). The review also caught leftovers that
+would have come back stale (`layout_round`), a key namespace shared by hard and soft layout
+problems (`layout:` and `layout-left:`), and data counts arriving after the stage that needs them
+(`fix_layout` queries its own pages).
+
+**Corpus check of the sizes**: 25 dashboards are fixed-size, 4 automatic (Book1, australian_skills,
+sales_pipeline, sales_summary), superstore_analysis a range. The 2550–2900 px "vscroll" sizes in
+superstore_business and Book1 belong to phone layouts, which the parser never reads.
+
+**Verified**: the tests (`test_layout`, `test_look`, `test_layout_agent`; the graph's: the stage
+before each assessment on the pages changed, never committing, its leftovers carried and resolved,
+one reload; the routes; the judge's relabel and coverage), ruff; the first-pass snapshot on the
+tracked samples changes only `z` (none has a fixed size); the local corpus scores the same
+(2895/3249 derived, 826 validator errors) before and after.
+
+**A first real run, round 0 only** (HR attrition, GPT-astra at high effort, a real Desktop, the
+layout budget cut to 14 calls to keep it short):
+- The chain works: the page drawn and reloaded, three looks, 62 saves, all validated, two writes
+  refused for changing a query. It ran out of its 14 calls, so it counted as not looked at (its
+  leftovers dropped, the judge's readability kept), as designed. 930 s, 802k tokens (86 %
+  cached): about 55k per call, the brief's pictures and the visuals' files.
+- Before and after: the donuts show their values instead of "1…", the Job Role table all its
+  rows, the survey tables their rows instead of scrollbars, the slicers and the date card can be
+  read; Tableau's arrangement is kept.
+- **It showed the judge calling 9 sheets Tableau doesn't show "missing", S1**: the trends a
+  toggle swaps out, the "(A)" survey variants, the parked tooltip sheet ("hidden with no switch to
+  show it"). The toggle is a mapping gap (BACKLOG, "Sheet swaps"), not missing content, and it
+  took 9 of the judge's 10 S1 slots. A zone now says itself whether it is shown when the
+  dashboard opens (`TableauDashboardZone.collapsed`, `.off_dashboard`, `.shown`: the first pass's
+  rules, moved to the IR); the judge's elements (`facts.zone_ids`) are only those, and the facts
+  name the others apart (`sheets_on_it_not_shown_when_it_opens`). The first-pass output is
+  unchanged.
+
+---
+
 ## 2026-12-09 — Organised test runs: a folder per run, a handover, a ledger, costs; every LLM failure shown
 
 **The question** (the owner's): the next test runs (HR attrition and web traffic, from

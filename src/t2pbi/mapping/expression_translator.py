@@ -157,12 +157,17 @@ def translate_calc(
 
     Never raises: a provider failure comes back as ``Translation(None, error)`` so the migration
     continues, but the reason reaches the report instead of being swallowed.
+
+    The schema goes in the system message, after the instructions: the same start for every field
+    of a pass, which Azure reads from its cache. It reuses only a whole earlier prompt or the
+    instructions at a request's start, never a shared beginning inside a message; with the schema
+    in the field's own message, web traffic's 232 calls paid for its 9,500 tokens every time, at
+    the cache-write rate (DEVLOG 2026-12-10).
     """
 
     from langchain_core.messages import HumanMessage, SystemMessage
 
     user = (
-        f"Model schema (tables and their columns):\n{schema_context}\n\n"
         f"Field name: {calc.display_name}\n"
         f"This field belongs to table: {owning_table or '(unknown)'}\n"
         f"Result data type: {calc.datatype.value}\n"
@@ -173,7 +178,9 @@ def translate_calc(
         user += f"\n\n{view_context}"
     if feedback:
         user += "\n\nYour previous attempt was invalid: " + "; ".join(feedback) + "\nReturn corrected DAX."
-    system = _COLUMN_SYSTEM_PROMPT if calc.row_level else _SYSTEM_PROMPT
+    system = (_COLUMN_SYSTEM_PROMPT if calc.row_level else _SYSTEM_PROMPT) + (
+        f"\n\nModel schema (tables and their columns):\n{schema_context}"
+    )
     try:
         response = chat_model.invoke(
             [SystemMessage(content=system), HumanMessage(content=user)]

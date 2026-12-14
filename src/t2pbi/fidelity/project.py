@@ -34,6 +34,10 @@ class Visual:
     position: tuple[float, float, float, float] | None = None
     # A textbox's text, its paragraphs joined by newlines.
     text: str | None = None
+    # On the page but not drawn ("isHidden"): a zone the Tableau author hid, a sheet swapped out.
+    hidden: bool = False
+    # Its place in the page's stacking order: a higher z is drawn over a lower one.
+    z: int = 0
 
 
 @dataclass
@@ -147,7 +151,15 @@ def _read_visual(path: Path) -> Visual:
         sheet=sheet_annotation(raw),
         position=_position(raw),
         text=_textbox_text(body),
+        hidden=raw.get("isHidden") is True,
+        z=_z(raw),
     )
+
+
+def _z(raw: dict) -> int:
+    position = raw.get("position")
+    value = position.get("z") if isinstance(position, dict) else None
+    return int(value) if isinstance(value, (int, float)) else 0
 
 
 def _position(raw: dict) -> tuple[float, float, float, float] | None:

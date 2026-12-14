@@ -100,6 +100,30 @@ class Workspace:
                 folder.rmdir()
         self._git("checkout", commit, "--", *[p for p in self.tracked if self._in(commit, p)])
 
+    def snapshot(self) -> str:
+        """The project's files as they are now, new ones included, as a commit object that no
+        branch points to: HEAD and the branch don't move, so what changed since the last commit
+        stays what it was. :meth:`restore` brings the files back to it. Kept under a ref so git
+        doesn't prune it. Crash recovery restores the last one (t2pbi.graph.nodes.recover)."""
+
+        import os
+        import tempfile
+
+        self._require()
+        handle, index = tempfile.mkstemp(prefix="t2pbi-index-")
+        os.close(handle)
+        os.unlink(index)  # git creates it
+        try:
+            env = {"GIT_INDEX_FILE": index}
+            self._git("read-tree", "HEAD", env=env)
+            self._git("add", "--all", "--", *[p for p in self.tracked if (self.root / p).exists()], env=env)
+            tree = self._git("write-tree", env=env).strip()
+        finally:
+            Path(index).unlink(missing_ok=True)
+        commit = self._git("commit-tree", tree, "-p", "HEAD", "-m", "t2pbi snapshot").strip()
+        self._git("update-ref", "refs/t2pbi/snapshot", commit)
+        return commit[:12]
+
     def _in(self, commit: str, path: str) -> bool:
         return bool(self._git("ls-tree", "--name-only", commit, "--", path).strip())
 
@@ -145,10 +169,13 @@ class Workspace:
         if not self.exists:
             raise WorkspaceError(f"{self.root} is not a t2pbi workspace (call init first)")
 
-    def _git(self, *args: str) -> str:
+    def _git(self, *args: str, env: dict[str, str] | None = None) -> str:
+        import os
+
         proc = subprocess.run(
             ["git", "-C", str(self.root), *_IDENTITY, *args],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, check=False,
+            env={**os.environ, **env} if env else None,
         )
         if proc.returncode != 0:
             raise WorkspaceError(f"git {args[0]} failed: {proc.stderr.strip()[:300]}")

@@ -39,14 +39,16 @@ def tableau_facts(workbook: TableauWorkbook, sheet: str) -> dict[str, Any]:
 
 
 def zone_ids(workbook: TableauWorkbook, dash: TableauDashboard) -> list[tuple[str, TableauDashboardZone]]:
-    """A dashboard's visible zones with their element ids, in the dashboard's order, each element
-    once: ``sheet '<name>'``, ``filter '<field>'`` or ``text '<first words>'``."""
+    """A dashboard's zones shown when it opens, with their element ids, in the dashboard's order,
+    each element once: ``sheet '<name>'``, ``filter '<field>'`` or ``text '<first words>'``. A zone
+    the author hid, a sheet a toggle swapped out (collapsed) or one parked outside the dashboard
+    isn't one: Tableau doesn't show it, and its visual is hidden too (DEVLOG 2026-12-09)."""
 
     spec = _specs(workbook)
     seen: set[str] = set()
     found = []
     for zone in dash.zones:
-        if zone.hidden:
+        if not zone.shown:
             continue
         if zone.kind == "worksheet" and zone.worksheet:
             element = f"sheet '{zone.worksheet}'"
@@ -115,19 +117,24 @@ def _worksheet_facts(workbook: TableauWorkbook, ws: TableauWorksheet, spec) -> d
 
 
 def _dashboard_facts(workbook: TableauWorkbook, dash: TableauDashboard, spec) -> dict[str, Any]:
-    shown = [z.worksheet for z in dash.zones if z.kind == "worksheet"]
+    shown = [z.worksheet for z in dash.zones if z.kind == "worksheet" and z.shown]
+    # On the dashboard but not shown when it opens: swapped out by a toggle, hidden by the author,
+    # or parked outside it (a tooltip's sheet). Their visuals are hidden too.
+    not_shown = [z.worksheet for z in dash.zones if z.kind == "worksheet" and not z.shown and z.worksheet not in shown]
     hidden = [ws.name for ws in workbook.worksheets if ws.hidden and ws.name in shown]
     visible = list(dict.fromkeys(name for name in shown if name and name not in hidden))
     facts: dict[str, Any] = {
         "dashboard": dash.name,
         "shows_sheets": shown,
-        "filter_cards": [spec(z.field) for z in dash.zones if z.kind == "filter" and z.field],
+        "filter_cards": [spec(z.field) for z in dash.zones if z.kind == "filter" and z.field and z.shown],
     }
+    if not_shown:
+        facts["sheets_on_it_not_shown_when_it_opens"] = list(dict.fromkeys(not_shown))
     if dash.width and dash.height:
         facts["size"] = [dash.width, dash.height]
     if dash.legend_sheets:
         facts["shows_the_colour_legend_of"] = dash.legend_sheets
-    texts = [zone_text(z) for z in dash.zones if z.kind == "text" and not z.hidden and zone_text(z)]
+    texts = [zone_text(z) for z in dash.zones if z.kind == "text" and z.shown and zone_text(z)]
     if texts:
         facts["text_objects"] = texts
     # Where each element sits, in % of the dashboard (Tableau's 100000-unit grid).

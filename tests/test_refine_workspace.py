@@ -103,3 +103,33 @@ def test_a_commits_build_is_exported_and_its_changes_listed(project_dir, tmp_pat
     assert not list(first.glob(".export*"))  # no archive left behind
     assert ws.changed_files(baseline, round_1) == ["Book.Report/definition/pages/p1/page.json"]
     assert "Tooltip" in page.read_text(encoding="utf-8")  # the workspace is as it was
+
+
+def test_a_snapshot_keeps_uncommitted_work_without_moving_the_branch(project_dir):
+    """Crash recovery puts the files back as the last finished step left them: changed, new and
+    deleted files alike, its uncommitted work kept, the branch where it was (DEVLOG 2026-12-14)."""
+
+    ws = Workspace(project_dir / "Book.pbip")
+    ws.init()
+    head = ws.head()
+    pages = project_dir / "Book.Report" / "definition" / "pages"
+    (pages / "p1" / "page.json").write_text('{"name": "p1", "type": "Tooltip"}', encoding="utf-8")
+    (pages / "p2").mkdir()
+    (pages / "p2" / "page.json").write_text('{"name": "p2"}', encoding="utf-8")  # a new, untracked file
+
+    snapshot = ws.snapshot()
+
+    assert ws.head() == head and ws.changed("Book.Report")  # the round's work is still uncommitted
+    # Then a step half-writes and dies: p1 broken, p2 deleted, a stray p3.
+    (pages / "p1" / "page.json").write_text("broken", encoding="utf-8")
+    (pages / "p2" / "page.json").unlink()
+    (pages / "p3").mkdir()
+    (pages / "p3" / "page.json").write_text("{}", encoding="utf-8")
+
+    ws.restore(snapshot)
+
+    assert "Tooltip" in (pages / "p1" / "page.json").read_text(encoding="utf-8")
+    assert (pages / "p2" / "page.json").read_text(encoding="utf-8") == '{"name": "p2"}'
+    assert not (pages / "p3").exists()
+    assert ws.head() == head and ws.changed("Book.Report")
+    assert ws.log()[0][1] == "Baseline: deterministic migration"  # no commit made

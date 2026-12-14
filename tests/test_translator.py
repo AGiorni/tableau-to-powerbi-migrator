@@ -62,6 +62,35 @@ def test_translate_updates_measures(superstore_twb, tmp_path, fake_chat):
     assert any(i.severity is IssueSeverity.INFO for i in _expression_issues(result))
 
 
+def test_every_field_of_a_pass_starts_with_the_same_instructions_and_schema(superstore_twb, tmp_path):
+    """Azure reads a request's start from its cache only when it is a whole message seen before:
+    with the schema in each field's own message, web traffic's 232 calls paid for its 9,500 tokens
+    every time (DEVLOG 2026-12-10). The schema is in the system message; only the field differs."""
+
+    from types import SimpleNamespace
+
+    class Keeps:
+        def __init__(self) -> None:
+            self.calls: list[list] = []
+
+        def invoke(self, messages):
+            self.calls.append(messages)
+            return SimpleNamespace(content="BLANK()")
+
+    chat = Keeps()
+    _migrate(superstore_twb, tmp_path, chat)
+
+    # Superstore's two calculations (a measure, a row-level column: two kinds of instructions), then
+    # their repairs, in the same order.
+    first_pass, repairs = chat.calls[:2], chat.calls[2:4]
+    schema = {call[0].content.split("Model schema (tables and their columns):\n", 1)[1] for call in first_pass}
+    assert len(schema) == 1 and "Superstore" in schema.pop()  # the same schema, at the end of the instructions
+    fields = [call[-1].content for call in first_pass]
+    assert all("Tableau formula:\n" in f and "Model schema" not in f for f in fields)
+    assert [call[0].content for call in repairs] == [call[0].content for call in first_pass]  # starts the same
+    assert all("previous attempt was invalid" in call[-1].content for call in repairs)
+
+
 def test_a_model_that_never_answers_leaves_placeholders_and_errors(superstore_twb, tmp_path, mapped):
     result = _migrate(superstore_twb, tmp_path, NoAnswerChat())
 

@@ -96,9 +96,11 @@ def changed_share(a: Path, b: Path) -> float:
 
 
 def capture_settled(
-    pid: int, page_id: str, out: Path, *, max_shots: int = MAX_SHOTS, threshold: float = SETTLED_CHANGE
+    pid: int, page_id: str, out: Path, *, max_shots: int = MAX_SHOTS, threshold: float = SETTLED_CHANGE,
+    scale: float = 1.0,
 ) -> Capture:
-    """Capture page ``page_id`` of Desktop ``pid`` to ``out`` until two captures in a row agree.
+    """Capture page ``page_id`` of Desktop ``pid`` to ``out`` until two captures in a row agree;
+    ``scale``: pixels per screen pixel (2 draws text sharp enough to read in a crop).
 
     ``out`` holds the last capture either way. Raises :class:`bridge.BridgeError` if a capture
     fails.
@@ -106,12 +108,12 @@ def capture_settled(
 
     out.parent.mkdir(parents=True, exist_ok=True)
     previous = out.with_name(f"{out.stem}.previous{out.suffix}")
-    bridge.screenshot_page(pid, page_id, out)
+    bridge.screenshot_page(pid, page_id, out, scale=scale)
     shots, change = 1, 1.0
     try:
         while shots < max_shots:
             out.replace(previous)
-            bridge.screenshot_page(pid, page_id, out)
+            bridge.screenshot_page(pid, page_id, out, scale=scale)
             shots += 1
             change = changed_share(previous, out)
             if change < threshold:

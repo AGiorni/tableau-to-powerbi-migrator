@@ -42,6 +42,7 @@ _END = {"close_desktop", "finalize_refine", "write_handover", "stop_without_llm"
 # What kind of work each step is, for the time breakdown.
 _ACTIVITY = {
     "fix_round": "development agent (LLM)", "judge_pages": "visual judge (LLM)",
+    "fix_layout": "layout agent (LLM, Desktop looks)", "pause": "paused, waiting for the user",
     "translate_expressions": "translator (LLM)", "map_visuals": "mapping, with the visual router (LLM)",
     "open_desktop": "Power BI Desktop", "sync_desktop": "Power BI Desktop",
     "assess": "measuring (Desktop: data, captures; validators)", "validate_tmdl": "validators",
@@ -145,8 +146,8 @@ class RunRecorder(BaseCallbackHandler):
 
     def on_chain_start(self, serialized, inputs, *, run_id, metadata=None, name=None, **kwargs) -> None:
         metadata = metadata or {}
-        if metadata.get("checkpoint_ns") or name != metadata.get("langgraph_node") or not name:
-            return  # a router, or a chain inside a step
+        if metadata.get("checkpoint_ns") or name != metadata.get("langgraph_node") or not name or name.startswith("__"):
+            return  # a router, a chain inside a step, or LangGraph's own (__start__: its route to ingest or recover)
         with self._lock:
             self._open_steps[run_id] = StepRecord(name, _phase(name, inputs), self._now())
 
