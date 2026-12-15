@@ -497,6 +497,10 @@ def run_agent(
         system_prompt=system_prompt,
         middleware=[ModelCallLimitMiddleware(run_limit=max_steps, exit_behavior="error"), _answer_invalid_tool_calls(),
                     *middleware],
+        # Never saved: invoked inside a step, the agent would inherit the run's checkpointer and
+        # save its whole conversation (pictures too) after every call, about 1 GB a run, which
+        # nothing reads (a run never pauses inside a round; recover redoes the step from its start).
+        checkpointer=False,
     )
     with counting_usage() as counter:
         try:

@@ -34,7 +34,7 @@ class Pause(BaseModel):
     """A run paused (``nodes.pause``): why, where it picks up, where it ends if told to finish,
     what it had spent, and what the user decided."""
 
-    reason: Literal["budget", "llm_lost"]
+    reason: Literal["budget", "llm_lost", "asked"]  # "asked": the user asked for a pause (t2pbi.control)
     detail: str
     resume_to: str  # the node the run continues with
     finish_to: str  # the node it ends through

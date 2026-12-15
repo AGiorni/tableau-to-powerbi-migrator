@@ -53,6 +53,25 @@ orchestration path.
   still take a `MigrationReport`; a node creates a fresh one and returns its `issues`.
 - `tests/test_graph.py` pins the topology and routing — update it with any graph change.
 
+## The supervisor UI
+
+`t2pbi ui` ([ui/server.py](src/t2pbi/ui/server.py), FastAPI; the React page in `ui/`) starts and
+watches runs; it is not a runner. It starts each run as its own `python -m t2pbi migrate|resume`
+process and only reads run folders, so closing it leaves a run going.
+
+- **What the UI shows must be written to the run folder** (`<out>/.t2pbi/`): the checkpointed
+  state, `events.jsonl` (the `RunRecorder`'s live record), `spend.json`, `process.json` (the
+  heartbeat). Need something new on screen? Record it there; never reach into a live process.
+- **Controls are requests, read at the graph's existing gates** ([control.py](src/t2pbi/control.py)):
+  `pause.request` is one more reason for the `pause` route; `stop.request` makes the run's
+  heartbeat thread interrupt it as Ctrl+C would, and `recover` redoes the step on resume.
+- **Display logic lives in Python** ([ui/runs.py](src/t2pbi/ui/runs.py), [ui/words.py](src/t2pbi/ui/words.py)),
+  where pytest covers it; the TypeScript types in `ui/src/api.ts` mirror its views. Every graph
+  node needs a plain name in `words.STEPS` (`tests/test_ui_words.py`).
+- **Build the page** after changing `ui/`: `npm ci` then `npm run build` in `ui/` (type-checks,
+  then writes `ui/dist/`, gitignored). `npm run dev` serves it with hot reload against a running
+  `t2pbi ui`.
+
 ## Conventions
 
 - Deterministic code parses and generates; LLMs are used **only** where the workbook is genuinely

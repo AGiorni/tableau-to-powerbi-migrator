@@ -9,6 +9,140 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-15 — What a finished run hands over, and the agents' 1 GB of checkpoints
+
+**The UI didn't say where the work was.** The owner's first run from the UI (Book1, $2.93 of a
+$3 budget, 5 rounds) finished, and its page looked like a running one's: nothing named the
+project's path or showed the handover. Now a finished run leads with a hand-off panel:
+- **The deliverables, each with its full path and a button:**
+  - the project, opened in Desktop from there;
+  - the handover brief, shown as a page in a Handover tab, the run's first tab;
+  - the problem ledger;
+  - the data snapshots of a packaged run;
+  - the git history of the rounds.
+- **Where to start:** the handover's "Still open" section.
+
+Every run's header also names its folder.
+
+- **A finished run opens the project itself, not a copy.** A copy (`open_copy`) is for a run that
+  can still go on: its own Desktop may have the folder open, and saving there would overwrite
+  the agent's work under git. A finished run has nothing left working in that folder. The
+  project is what the developer carries on from, and their changes show in git on top of the
+  last round. The server refuses `project` for a run that hasn't finished (409).
+- **Paths never come from a request.** `POST .../open {what}` names one of four things, and the
+  server works out each path from the run's state.
+- **The handover is rendered in Python, with raw HTML off** (markdown-it-py, CommonMark preset
+  with tables). The brief holds what the LLM wrote and names from a third-party workbook, so the
+  page must show any markup in them as text. Book1's handover has a DAX measure that builds an
+  SVG: it shows as code. markdown-it also refuses `javascript:` links. The page puts the HTML in
+  with `dangerouslySetInnerHTML`, safe only because of this. Keep the renderer's `html: False`.
+- **A run's start time comes from its event log's first line.** `process.json` says when the
+  latest session started, and a resume rewrites it, so a resumed run showed its resume time.
+
+**The agents' checkpoints: a subgraph inherits the run's checkpointer.** Book1's
+`.t2pbi/checkpoints.sqlite` was 1.19 GB:
+- 460 checkpoints in `fix_layout`'s namespace and 335 in `fix_round`'s, up to 5 MB each;
+- the run's own 54 checkpoints, 5 MB in all.
+
+A graph compiled with no checkpointer of its own (`create_agent`'s default) and invoked inside
+a node picks the parent's up from the config (`pregel/main.py`). The agents' graphs therefore
+saved their whole conversation, screenshots included, after every model and tool call. Nothing
+reads those checkpoints: a run never pauses inside a round, and `recover` redoes a cut-off step
+from its start.
+
+`run_agent` now builds the agent with `checkpointer=False`. LangGraph then uses none, even with
+one in the config. The agent's namespace still comes from the run's config, so cost by step and
+the live log still charge its calls to `fix_round` or `fix_layout`.
+
+Verified by `test_pause.py`'s budget test, a saved run whose round runs a scripted agent:
+- it asserts the checkpoint file holds only the root namespace;
+- the assertion fails without the fix;
+- its existing check that the agent's call is charged to `fix_round` still passes.
+
+A real run's file should now be a few MB; to be checked on the next one.
+
+**The handover's wording.** A pause now reads "why; decided: what", one line per pause, where it
+used to read "Paused at your request. continue." A round's summary no longer ends in "..".
+
+---
+
+## 2026-12-15 — A supervisor UI, iteration 1: watch a run, and control it
+
+**The owner's decisions** (15 Dec, from a brainstorm in another session; sketch in
+`notes/UI_catchup.html`):
+- **Who it's for:** the owner first, but consultant-ready: plain words on every screen, with file
+  names, diffs and logs one click away.
+- **Stack:** FastAPI, with a React front end (Vite, TypeScript).
+- **One process per run.** The UI starts `python -m t2pbi migrate|resume` and only reads run
+  folders, so closing it leaves a run going, and the graph stays the only runner.
+- **Two stop buttons:** "Pause at the next stop point" (through the `pause` node, losing nothing)
+  and "Stop now" (the process ends; crash recovery redoes the step on resume).
+- **First iteration: the monitor and the controls.** Steering (telling the agent what to work on)
+  is **parked** for its own session.
+- **The report:** the page view (Tableau beside Power BI, per round), and a button that opens a
+  copy of the latest round in Desktop, never the folder the run works in.
+- **Starting a run:** a short form now; the full setup wizard later (BACKLOG).
+
+**Is a run alive? A heartbeat, not a process id.** `control.Heartbeat` writes
+`.t2pbi/process.json` every 2 s, and the run counts as running while its beat is under 10 s old.
+- **Why not the pid:** Windows reuses pids, so a live pid doesn't prove it is our run, and
+  checking it would need psutil.
+- **What it tells apart:**
+  - a beat that has stopped is a run that was killed;
+  - an exit code with no checkpoint is a run that couldn't start, for example a missing
+    validator.
+
+**"Stop now" asks the run to stop itself.** The UI writes `.t2pbi/stop.request`. The run's
+heartbeat thread sees it and calls `_thread.interrupt_main()`, so the CLI goes through its Ctrl+C
+path:
+- Desktop is closed in `_run`'s `finally`, and the run exits with 130;
+- `recover` redoes the step on resume.
+
+The UI doesn't send a signal: a child started with `CREATE_NEW_PROCESS_GROUP` ignores Ctrl+C, and
+`CTRL_BREAK_EVENT` would skip that cleanup. `interrupt_main` only takes effect when the main
+thread runs Python again, so a call stuck in C (a socket read) delays it. That's why the UI waits
+30 s and then forces the stop:
+- it runs `taskkill /T /F` on the run's process;
+- it closes only the Desktop showing this run's project (`bridge.close_showing`, the check
+  `recover` makes).
+
+**"Pause" is one more reason at the existing gates.** No new route was added.
+`nodes._pause_due` = a run that can pause, AND either its budget is spent or a pause was asked
+(`.t2pbi/pause.request`). The `pause` node gives `"asked"` as the reason. It clears the request
+only after `interrupt()` returns: the node runs again on resume and must give the same answer.
+`migrate()` clears requests left from an earlier run in the same folder, and the CLI clears a
+request the run ended without using.
+
+**What the UI reads, the run writes:**
+- **`events.jsonl`:** the `RunRecorder` appends each step, model call, tool call and LLM failure
+  as it happens, with a session number; `resume` adds a session.
+- **One capture per round:** each round's page capture is kept as
+  `.refine/shots/round-<n>/<page>.png`, so the page view can move between rounds. Runs from before
+  this fall back to the latest capture.
+- **Display logic in Python:** the views are built in `ui/runs.py`, where pytest covers them,
+  and every node needs a plain name in `ui/words.py`.
+
+**Safety:**
+- the server listens on 127.0.0.1 and checks the Host header (DNS rebinding);
+- a POST needs the `X-T2PBI` header and our own Origin, so a web page can't start processes;
+- run ids are folder paths that must resolve inside the runs root.
+
+**Verified:**
+- offline tests for the control files, the gates, the recorder, the reader and the server
+  (`Popen` and Desktop faked);
+- the screens in headless Edge at 1280 and 720 px, over the Book1 run of 14 Dec and over offline
+  run folders (paused, cut off, couldn't start, finished).
+
+Not yet verified: a real run started, paused, stopped and resumed from the UI.
+
+**A trap for screenshots of the UI:**
+- `msedge --headless --screenshot` shoots at the load event, before the page's data arrives;
+- `--virtual-time-budget` never ends, because the live stream keeps the page busy;
+- what works: shoot through the DevTools protocol (`--remote-debugging-port`, wait,
+  `Page.captureScreenshot`).
+
+---
+
 ## 2026-12-14 — Verified on Book1 with GPT-sol: the layout stage, a crash, a budget pause
 
 The owner asked for a real test on Book1 within $3 before the branch goes up for review. The run

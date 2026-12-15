@@ -22,7 +22,7 @@ def test_a_refined_run_leaves_a_brief_a_developer_can_pick_up(book1_sheets_twb, 
     translator left BLANK()), what is still open and why, and what the round did."""
 
     _no_validators(monkeypatch)
-    chat = scripted_agent_chat(scripts=[["NO CHANGE: needs a person\nSKIPPED 1: Tableau computes it per mark"]])
+    chat = scripted_agent_chat(scripts=[["NO CHANGE: needs a person.\nSKIPPED 1: Tableau computes it per mark"]])
     context = MigrationContext(chat_model=chat, refine=True, max_rounds=1, round_size=1, max_translation_attempts=1)
 
     result = migrate(book1_sheets_twb, tmp_path, context)
@@ -36,6 +36,7 @@ def test_a_refined_run_leaves_a_brief_a_developer_can_pick_up(book1_sheets_twb, 
     assert "**profit ratio** (measure, table Orders) — **untranslated**" in brief  # the translator never answered
     assert "set aside: skipped: Tableau computes it per mark" in brief  # why the accelerator didn't fix it
     assert "**Round 1**" in brief and "NO CHANGE: needs a person" not in brief  # its summary, not its raw report
+    assert "needs a person. Resolved" in brief  # one full stop, though the summary brought its own
 
     with (tmp_path / "problems.csv").open(encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))

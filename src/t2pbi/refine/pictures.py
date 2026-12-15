@@ -27,6 +27,13 @@ def shot_path(work: Path, page_id: str, candidate: bool = False) -> Path:
     return work / "shots" / f"{page_id}{'.candidate' if candidate else ''}.png"
 
 
+def round_shot_path(work: Path, round_no: int, page_id: str) -> Path:
+    """A copy of a page's capture as the assessment after round ``round_no`` saw it (0: the first
+    assessment), kept for the supervisor UI: ``shot_path`` holds only the latest."""
+
+    return work / "shots" / f"round-{round_no}" / f"{page_id}.png"
+
+
 def judgement_path(work: Path, round_no: int, page_id: str) -> Path:
     return work / "judge" / f"round-{round_no}" / f"{page_id}.json"
 

@@ -77,6 +77,7 @@ from pathlib import Path
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from t2pbi import control
 from t2pbi.desktop import bridge
 from t2pbi.graph import checkpoint, nodes
 from t2pbi.graph.state import MigrationContext, MigrationState, Recovery
@@ -264,6 +265,7 @@ def migrate(
 
     if context.pausable:
         checkpoint.clear(out_dir)  # a new run: an earlier one saved in this folder is forgotten
+        control.clear_requests(out_dir)  # and a stop or pause asked of it
     return _run(out_dir, context, MigrationState(input_path=str(input_path), out_dir=str(out_dir)))
 
 
@@ -276,18 +278,47 @@ class RunStatus(StrEnum):
     FINISHED = "finished"  # it went to its end
 
 
-def saved_status(out_dir: str | Path) -> RunStatus:
-    """What the run saved in ``out_dir`` is waiting for."""
+@dataclass
+class SavedRun:
+    """A run as it is saved in its folder: what it is waiting for, its state after its last
+    finished step (plain values, as the checkpointer keeps them), the steps due next, what a pause
+    asked the user (each interrupt's value), and the id of that checkpoint (it changes after every
+    step: a reader can cache by it)."""
+
+    status: RunStatus
+    values: dict = field(default_factory=dict)
+    next: tuple[str, ...] = ()
+    interrupts: list[dict] = field(default_factory=list)
+    checkpoint_id: str | None = None
+
+
+def saved_run(out_dir: str | Path) -> SavedRun:
+    """The run saved in ``out_dir`` (:class:`SavedRun`). Reading doesn't disturb a run that is
+    going: the checkpoints are SQLite in WAL mode."""
 
     if not (checkpoint.run_dir(out_dir) / checkpoint.CHECKPOINTS).is_file():
-        return RunStatus.NONE
+        return SavedRun(RunStatus.NONE)
     with checkpoint.saver(out_dir) as saver:
         saved = build_graph(saver).get_state({"configurable": {"thread_id": checkpoint.THREAD_ID}})
     if not saved.values:
-        return RunStatus.NONE
+        return SavedRun(RunStatus.NONE)
     if saved.interrupts:
-        return RunStatus.PAUSED
-    return RunStatus.INTERRUPTED if saved.next else RunStatus.FINISHED
+        status = RunStatus.PAUSED
+    else:
+        status = RunStatus.INTERRUPTED if saved.next else RunStatus.FINISHED
+    return SavedRun(
+        status=status,
+        values=dict(saved.values),
+        next=tuple(saved.next),
+        interrupts=[dict(i.value) if isinstance(i.value, dict) else {"value": i.value} for i in saved.interrupts],
+        checkpoint_id=(saved.config or {}).get("configurable", {}).get("checkpoint_id"),
+    )
+
+
+def saved_status(out_dir: str | Path) -> RunStatus:
+    """What the run saved in ``out_dir`` is waiting for."""
+
+    return saved_run(out_dir).status
 
 
 def resume(out_dir: str | Path, context: MigrationContext, action: dict) -> MigrationResult:

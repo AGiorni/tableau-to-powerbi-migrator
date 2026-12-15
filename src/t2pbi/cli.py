@@ -4,6 +4,10 @@ A run is saved as it goes in its output folder (``<out>/.t2pbi``), so it can pau
 when it has spent its budget (``--budget``), or when the LLM stops answering, it pauses with what
 it has cost so far and exits 3; ``t2pbi resume <out> --add-budget N`` carries it on, ``--finish``
 ends it (the owner's decisions, 2026-12-14).
+
+A run can be watched and controlled from outside its process (``t2pbi ui``, the supervisor UI):
+it keeps a heartbeat and a live event log in ``<out>/.t2pbi``, and stops or pauses when asked
+there (``t2pbi.control``).
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ import json
 import sys
 from pathlib import Path
 
+from t2pbi import control
 from t2pbi.config import load_budget, load_env_file, load_prices
 from t2pbi.desktop import missing_desktop
 from t2pbi.graph import MigrationContext, MigrationResult, migrate, resume
@@ -23,11 +28,14 @@ from t2pbi.mapping.report import IssueSeverity
 from t2pbi.observe import LiveLog
 from t2pbi.observe.budget import BudgetMeter
 from t2pbi.observe.phoenix import enable_phoenix
+from t2pbi.observe.recorder import RunRecorder
 from t2pbi.validate import missing_validators
 
 # What a run needs to be resumed: its own settings, written when it starts.
 RUN_SETTINGS = "run.json"
 SPENDING = "spend.json"
+# The run's live event log (t2pbi.observe.recorder), which the supervisor UI reads.
+EVENTS = "events.jsonl"
 # The CLI's exit code for a run that paused (0 clean, 1 errors left, 2 couldn't do its work).
 PAUSED = 3
 # ... and for a run stopped with Ctrl+C (the shell's own code for it).
@@ -76,6 +84,12 @@ def main(argv: list[str] | None = None) -> int:
         "if empty). Spent, the run pauses before its next round or translate pass (a round in "
         "progress finishes) and says what it cost. Needs the model's prices (T2PBI_PRICE_*).",
     )
+    migrate_cmd.add_argument(
+        "--rounds",
+        type=int,
+        metavar="N",
+        help=f"With --refine: at most this many rounds of fixes (default: {MigrationContext.max_rounds}).",
+    )
     _quiet(migrate_cmd)
 
     resume_cmd = sub.add_parser("resume", help="Carry on a run that paused, or end it.")
@@ -87,6 +101,12 @@ def main(argv: list[str] | None = None) -> int:
     what.add_argument("--finish", action="store_true",
                       help="End the run now: the project ends on its latest round that opens and validates.")
     _quiet(resume_cmd)
+
+    ui_cmd = sub.add_parser("ui", help="Open the supervisor UI: watch, start, pause, stop and resume runs.")
+    ui_cmd.set_defaults(handler=_run_ui)
+    ui_cmd.add_argument("--runs", default="out", help="The folder the runs live in (default: ./out).")
+    ui_cmd.add_argument("--port", type=int, default=8765, help="The local port (default: 8765).")
+    ui_cmd.add_argument("--no-browser", action="store_true", help="Don't open the browser.")
 
     args = parser.parse_args(argv)
     return args.handler(args)
@@ -104,17 +124,26 @@ def _run_migrate(args: argparse.Namespace) -> int:
     budget = args.budget if args.budget is not None else load_budget()
     settings = {"input": str(Path(args.input).resolve()), "out": str(Path(args.out).resolve()), "refine": args.refine,
                 "reference_images": args.reference_images, "use_packaged_data": args.use_packaged_data,
-                "budget": budget, "report": args.report}
-    context = _context(settings, args.quiet, fresh=True)
+                "budget": budget, "rounds": args.rounds, "report": args.report}
+    with control.Heartbeat(settings["out"], "migrate") as heartbeat:
+        heartbeat.exit_code = _migrate(settings, args.quiet, heartbeat)
+    return heartbeat.exit_code
+
+
+def _migrate(settings: dict, quiet: bool, heartbeat: control.Heartbeat) -> int:
+    folder = run_dir(settings["out"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / EVENTS).unlink(missing_ok=True)  # a new run in this folder starts its record afresh
+    recorder = RunRecorder(events=folder / EVENTS)
+    context = _context(settings, quiet, fresh=True, recorder=recorder)
     if isinstance(context, int):
         return context
-    folder = run_dir(args.out)
-    folder.mkdir(parents=True, exist_ok=True)
     (folder / RUN_SETTINGS).write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     try:
-        result = migrate(settings["input"], settings["out"], context)
+        with recorder:
+            result = migrate(settings["input"], settings["out"], context)
     except KeyboardInterrupt:
-        return _stopped(settings)
+        return _stopped(settings, heartbeat)
     return _finish(result, settings)
 
 
@@ -124,7 +153,14 @@ def _run_resume(args: argparse.Namespace) -> int:
         print(f"No run to resume in {args.out}: {path} doesn't exist.", file=sys.stderr)
         return 2
     settings = json.loads(path.read_text(encoding="utf-8"))
-    context = _context(settings, args.quiet, fresh=False)
+    with control.Heartbeat(settings["out"], "resume") as heartbeat:
+        heartbeat.exit_code = _resume(settings, args, heartbeat)
+    return heartbeat.exit_code
+
+
+def _resume(settings: dict, args: argparse.Namespace, heartbeat: control.Heartbeat) -> int:
+    recorder = RunRecorder(events=run_dir(settings["out"]) / EVENTS)
+    context = _context(settings, args.quiet, fresh=False, recorder=recorder)
     if isinstance(context, int):
         return context
     status = saved_status(settings["out"])
@@ -139,21 +175,34 @@ def _run_resume(args: argparse.Namespace) -> int:
         print("Recovering a run that was cut off mid-step: the step is done again from its start.", file=sys.stderr)
     action: dict = {"action": "finish"} if args.finish else {"action": "continue", "add_budget": args.add_budget}
     try:
-        result = resume(settings["out"], context, action)
+        with recorder:
+            result = resume(settings["out"], context, action)
     except KeyboardInterrupt:
-        return _stopped(settings)
+        return _stopped(settings, heartbeat)
     return _finish(result, settings)
 
 
-def _stopped(settings: dict) -> int:
-    """Ctrl+C: the run is saved up to its last finished step."""
+def _stopped(settings: dict, heartbeat: control.Heartbeat) -> int:
+    """Ctrl+C, or a stop asked from the UI (``t2pbi.control``): the run is saved up to its last
+    finished step."""
 
-    print(f"t2pbi stopped. Its work up to the last finished step is saved; carry it on with: "
-          f't2pbi resume "{settings["out"]}"', file=sys.stderr)
+    how = "at your request" if heartbeat.stopped_by_request else ""
+    print(f"t2pbi stopped{' ' + how if how else ''}. Its work up to the last finished step is saved; carry it on "
+          f'with: t2pbi resume "{settings["out"]}"', file=sys.stderr)
     return INTERRUPTED
 
 
-def _context(settings: dict, quiet: bool, *, fresh: bool) -> MigrationContext | int:
+def _run_ui(args: argparse.Namespace) -> int:
+    try:
+        from t2pbi.ui.server import serve
+    except ImportError as exc:
+        print(f"The UI needs its extra packages ({exc.name}): pip install -e \".[ui]\"", file=sys.stderr)
+        return 2
+    return serve(Path(args.runs), port=args.port, open_browser=not args.no_browser)
+
+
+def _context(settings: dict, quiet: bool, *, fresh: bool, recorder: RunRecorder | None = None
+             ) -> MigrationContext | int:
     """The run's context, from its settings; an exit code when it can't run."""
 
     # Every written project is validated (TMDL with TOM, PBIR with powerbi-report-author) and
@@ -201,12 +250,14 @@ def _context(settings: dict, quiet: bool, *, fresh: bool) -> MigrationContext | 
         )
         return 2
     enable_phoenix()  # traces to a local Phoenix, if T2PBI_PHOENIX=true
+    live = () if quiet else (LiveLog(max_round_steps=MigrationContext.max_round_steps),)
     return MigrationContext(
         chat_model=chat_model,
         refine=settings["refine"],
         reference_images=settings.get("reference_images"),
         use_packaged_data=settings.get("use_packaged_data", False),
-        callbacks=() if quiet else (LiveLog(max_round_steps=MigrationContext.max_round_steps),),
+        max_rounds=settings.get("rounds") or MigrationContext.max_rounds,
+        callbacks=(*live, *([recorder] if recorder is not None else [])),
         pausable=True,
         budget_meter=meter,
     )
@@ -215,6 +266,8 @@ def _context(settings: dict, quiet: bool, *, fresh: bool) -> MigrationContext | 
 def _finish(result: MigrationResult, settings: dict) -> int:
     """Say how the run ended (or paused), and the exit code."""
 
+    if result.paused is None:
+        control.clear_pause_request(settings["out"])  # asked too late: the run ended first
     if result.paused is not None:
         paused = result.paused
         out = settings["out"]

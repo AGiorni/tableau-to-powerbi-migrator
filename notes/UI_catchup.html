@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Migration supervisor UI</title>
+<meta name="claude:search" content="A catch-up sheet for designing a supervisor UI for a Tableau to Power BI migration tool. It shows a wireframe of the run screen, the decisions already taken, the proposals still open, and decision cards with options and a recommendation. Looks like a design review brief with mock-ups.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Text:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d1416);--ink:light-dark(#14161a,#e8eeee);--soft:light-dark(#5b6168,#9fb0b2);--rule:light-dark(#dfe3e6,#24323a);--teal:light-dark(#0b5d63,#5fc4c9);--tealbg:light-dark(#e6f1f1,#12292c);--panel:light-dark(#f6f8f8,#121c1f);--warn:light-dark(#a3430b,#f0a070);--warnbg:light-dark(#fbeee5,#2b1c12);--ok:light-dark(#2d6a3e,#8fd3a0)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;line-height:1.1;margin:0}
+h1{font-size:clamp(32px,4.4vw,48px)}
+h2{font-size:clamp(26px,3vw,34px);margin-bottom:8px}
+h3{font-size:20px;margin-bottom:6px}
+p{margin:0 0 12px;max-width:70ch}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.lede{font-size:18px;color:var(--soft);margin-top:12px;max-width:72ch}
+.lede b{color:var(--ink);font-weight:600}
+nav.scroll{display:flex;gap:18px;overflow-x:auto;padding:12px max(5vw,16px);border-block:1px solid var(--rule);font-size:15px;white-space:nowrap}
+nav a{color:var(--teal);text-decoration:none;flex:none}
+nav a:hover{text-decoration:underline}
+.hero{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:32px;margin-top:28px}
+@media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}}
+.note{font-size:13px;color:var(--soft);margin-top:8px}
+/* mock-up */
+.app{border:1px solid var(--rule);border-radius:10px;background:var(--panel);overflow:hidden;font-size:14px}
+.bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--rule);background:var(--bg)}
+.bar strong{font-size:15px}
+.pill{display:inline-block;padding:3px 10px;border-radius:99px;font-size:13px;font-weight:600}
+.pill.w{background:var(--warnbg);color:var(--warn)}
+.pill.t{background:var(--tealbg);color:var(--teal)}
+.btns{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.btn{border:1px solid var(--rule);border-radius:6px;padding:5px 10px;font-size:13px;background:var(--bg);color:var(--ink);white-space:nowrap}
+.btn.p{background:var(--teal);border-color:var(--teal);color:var(--bg)}
+.track{display:flex;gap:4px;padding:12px 14px;overflow-x:auto;border-bottom:1px solid var(--rule)}
+.st{flex:1 0 auto;padding:6px 8px;border-radius:5px;font-size:12px;text-align:center;background:var(--tealbg);color:var(--teal);white-space:nowrap}
+.st.now{background:var(--warnbg);color:var(--warn);font-weight:600}
+.st.todo{background:transparent;border:1px dashed var(--rule);color:var(--soft)}
+.cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:0}
+@media(max-width:640px){.cols{grid-template-columns:minmax(0,1fr)}}
+.cost{padding:14px;border-right:1px solid var(--rule)}
+.big{font-family:"Libre Caslon Text",Georgia,serif;font-size:30px;line-height:1}
+.big small{font-family:Inter,sans-serif;font-size:13px;color:var(--soft)}
+.meter{height:10px;border-radius:5px;background:var(--rule);margin:10px 0 14px;position:relative;overflow:hidden}
+.meter i{position:absolute;inset:0 auto 0 0;background:var(--teal)}
+.meter b{position:absolute;inset:0 0 0 auto;background:var(--warn)}
+.row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 3.6em;gap:8px;align-items:center;font-size:13px;margin:5px 0}
+.row span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.hb{height:8px;border-radius:4px;background:var(--teal)}
+.probs{padding:14px}
+.tabs{display:flex;gap:14px;font-size:13px;border-bottom:1px solid var(--rule);margin-bottom:8px;overflow-x:auto}
+.tabs span{padding-bottom:6px;white-space:nowrap;color:var(--soft)}
+.tabs span.on{color:var(--ink);border-bottom:2px solid var(--teal);font-weight:600}
+.pr{display:grid;grid-template-columns:2.4em minmax(0,1fr) auto;gap:8px;padding:7px 0;border-bottom:1px solid var(--rule);font-size:13px}
+.pr:last-child{border-bottom:0}
+.sev{font-weight:700;color:var(--warn)}
+.pr em{display:block;font-style:normal;color:var(--soft);font-size:12.5px}
+.tag{font-size:12px;color:var(--soft);white-space:nowrap}
+/* side column */
+.steps{border-top:2px solid var(--ink)}
+.step{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:10px;padding:12px 0;border-bottom:1px solid var(--rule)}
+.dot{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:700;border:2px solid var(--rule);color:var(--soft)}
+.dot.d{background:var(--teal);border-color:var(--teal);color:var(--bg)}
+.dot.h{border-color:var(--teal);color:var(--teal)}
+.step b{display:block;font-weight:600}
+.step span{font-size:14px;color:var(--soft)}
+/* lists */
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:28px}
+ul.clean{list-style:none;padding:0;margin:0}
+ul.clean li{padding:10px 0;border-bottom:1px solid var(--rule)}
+ul.clean li b{font-weight:600}
+.when{font-size:13px;color:var(--soft);white-space:nowrap}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;font-size:14px;color:var(--soft)}
+td.ok{color:var(--ok);font-weight:600}
+td.gap{color:var(--warn);font-weight:600}
+.scroll{overflow-x:auto}
+.alt{background:var(--panel)}
+/* small screens */
+.screens{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:22px;margin-top:18px}
+.scr h3{font-size:18px}
+.scr p{font-size:14.5px;color:var(--soft)}
+.shot{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px}
+.pic{aspect-ratio:4/3;border-radius:6px;border:1px solid var(--rule);background:var(--bg);display:grid;place-items:center;font-size:12px;color:var(--soft);text-align:center;padding:6px}
+.pic svg{width:80%;height:auto}
+.find{padding:0 12px 12px;font-size:13px}
+.find div{padding:5px 0;border-top:1px solid var(--rule)}
+.form{padding:12px;display:grid;gap:8px;font-size:13px}
+.fld{border:1px solid var(--rule);border-radius:6px;padding:7px 9px;background:var(--bg);color:var(--soft)}
+.fld b{color:var(--ink);font-weight:500}
+.miss{color:var(--warn)}
+/* decisions */
+.dec{border-top:2px solid var(--ink);padding-top:16px;margin-top:30px}
+.dec .q{display:flex;gap:14px;align-items:baseline;flex-wrap:wrap}
+.dec .q .id{font-family:"Libre Caslon Text",serif;font-size:28px;color:var(--teal)}
+.dec p.why{color:var(--soft);font-size:15px;margin-top:6px}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:12px}
+.opt{border:1px solid var(--rule);border-radius:8px;padding:12px 14px;font-size:14.5px}
+.opt b{display:block;font-weight:600;margin-bottom:4px;font-size:15px}
+.opt.rec{border:2px solid var(--teal);background:var(--tealbg)}
+.opt.rec b::after{content:" · recommended";color:var(--teal);font-weight:500;font-size:13px}
+.opt.won{border:2px solid var(--ok);background:var(--tealbg)}
+.opt.won b::after{content:" · decided";color:var(--ok);font-weight:600;font-size:13px}
+.dec.done .opt:not(.won){opacity:.55}
+.dec .done-l{color:var(--ok);font-weight:600;font-size:15px}
+.iter{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:20px}
+.iter div{border-top:4px solid var(--teal);padding-top:10px}
+.iter div.l{border-top-color:var(--rule)}
+.iter h3{font-size:19px}
+.iter ul{padding-left:18px;margin:6px 0 0;font-size:15px}
+footer{font-size:13px;color:var(--soft)}
+</style>
+</head>
+<body>
+
+<header class="band" style="padding-bottom:20px">
+<div class="wrap">
+<h1>Migration supervisor UI</h1>
+<p class="lede"><b>The engine is ready for a UI.</b> Since the brainstorm, a run saves itself after every step, pauses when its budget is spent or the LLM goes quiet, and recovers from a crash. The first of the five steps proposed in the brainstorm is done, and the fourth is half done. What's left is the screen itself, one piece of plumbing (a live event log), and the eight decisions at the bottom of this page, now answered.</p>
+
+<div class="hero">
+<div>
+<div class="app" aria-label="Mock-up of the run screen">
+  <div class="bar">
+    <strong>Book1 · 14 Dec 17:39</strong>
+    <span class="pill w">Paused: budget spent</span>
+    <div class="btns"><span class="btn p">Add budget</span><span class="btn">Finish now</span><span class="btn">Open latest round</span></div>
+  </div>
+  <div class="track">
+    <span class="st">Read workbook</span><span class="st">Model</span><span class="st">Calculations</span><span class="st">Visuals</span><span class="st">Validate</span><span class="st">Desktop</span><span class="st">Layout</span><span class="st">Round 1</span><span class="st">Round 2</span><span class="st now">Paused</span><span class="st todo">Round 3</span><span class="st todo">Handover</span>
+  </div>
+  <div class="cols">
+    <div class="cost">
+      <div class="big">$1.69 <small>of $1.00 budget · 99 calls</small></div>
+      <div class="meter"><i style="width:59%"></i><b style="width:41%"></b></div>
+      <div class="row"><span>Agent rounds</span><span><div class="hb" style="width:100%"></div></span><span>$1.08</span></div>
+      <div class="row"><span>Layout agent</span><span><div class="hb" style="width:36%"></div></span><span>$0.39</span></div>
+      <div class="row"><span>Page judge</span><span><div class="hb" style="width:20%"></div></span><span>$0.21</span></div>
+      <div class="row"><span>Translator</span><span><div class="hb" style="width:1%"></div></span><span>$0.004</span></div>
+      <p class="note" style="margin-top:12px">Orange: the overshoot. A round that has started always finishes, and round 2 alone cost $0.80.</p>
+    </div>
+    <div class="probs">
+      <div class="tabs"><span class="on">Problems 25</span><span>Pages 2</span><span>Rounds 2</span><span>Activity</span></div>
+      <div class="pr"><span class="sev">S1</span><span>Tooltip page: page missing<em>Open · never targeted, the rounds ran out</em></span><span class="tag">0 tries</span></div>
+      <div class="pr"><span class="sev">S2</span><span>Profit ratio by geography: fields<em>Set aside · round 2 TRIED: enabled state hover markers linked to the city chart</em></span><span class="tag">2 tries</span></div>
+      <div class="pr"><span class="sev">S2</span><span>Sales by Category: values<em>Set aside · round 1 SKIPPED: already sums Sales by order month</em></span><span class="tag">1 try</span></div>
+      <div class="pr"><span class="sev" style="color:var(--ok)">S2</span><span>Tooltip page: colour<em>Resolved in round 2 · orange-to-blue gradient, numeric legend</em></span><span class="tag">done</span></div>
+    </div>
+  </div>
+</div>
+<p class="note">Sketch of the run screen. The figures and problems are real, from the Book1 test run of 14 Dec.</p>
+</div>
+
+<div>
+<h3>The brainstorm's five steps</h3>
+<div class="steps">
+  <div class="step"><span class="dot d">1</span><div><b>Save and resume, CLI only</b><span>Done. Pause on budget or LLM silence, and crash recovery. Merged in PR #3.</span></div></div>
+  <div class="step"><span class="dot">2</span><div><b>A live event log</b><span>Not built. Cost is live (<code>spend.json</code>). Each call and tool event still only reaches the terminal.</span></div></div>
+  <div class="step"><span class="dot">3</span><div><b>A read-only monitor</b><span>Next. This page sketches it.</span></div></div>
+  <div class="step"><span class="dot h">4</span><div><b>Stop, pause and steer</b><span>Half done. The <code>pause</code> node exists and handles budget and LLM pauses. A pause you ask for and steering input aren't built.</span></div></div>
+  <div class="step"><span class="dot">5</span><div><b>The rest</b><span>Setup wizard, stuck alerts, parallel runs.</span></div></div>
+</div>
+</div>
+</div>
+</div>
+</header>
+
+<nav class="scroll"><a href="#decided">Already decided</a><a href="#needs">Your notes against what exists</a><a href="#proposed">Proposed, not decided</a><a href="#screens">Other screens</a><a href="#decisions">Decisions</a><a href="#first">A first iteration</a></nav>
+
+<section class="band" id="decided">
+<div class="wrap grid2">
+<div>
+<h2>Already decided</h2>
+<p>Your decisions so far. They constrain the UI.</p>
+<ul class="clean">
+  <li><b>One migration at a time first.</b> Parallel runs come later, to save time. <span class="when">your notes</span></li>
+  <li><b>The UI gets its own plan.</b> Its pauses go through the same pause point as the budget. <span class="when">14 Dec</span></li>
+  <li><b>The budget is money,</b> priced per token type (input, cached, output). <span class="when">14 Dec</span></li>
+  <li><b>A budget pause waits for the round to finish.</b> So it can overshoot by one round: Book1 paused at $1.69 of $1.00. <span class="when">14 Dec</span></li>
+  <li><b>An LLM that stops answering pauses the run,</b> and the run can be resumed. This replaced the stop of 8 Dec. <span class="when">14 Dec</span></li>
+  <li><b>A crash or Ctrl+C is recovered by <code>t2pbi resume</code>.</b> The cut-off step reruns, the files go back to the last finished step, and Desktop reopens. So a UI's "stop now" only has to end the process. <span class="when">14 Dec</span></li>
+</ul>
+</div>
+<div>
+<h2>Rules the UI must keep</h2>
+<p>From CLAUDE.md. They rule out some designs.</p>
+<ul class="clean">
+  <li><b>The graph is the only runner.</b> The UI starts runs and sends controls. It never orchestrates steps itself.</li>
+  <li><b>Human input goes in at a gate.</b> Every steering input enters the graph at a named route (the <code>pause</code> node), never by editing state from outside.</li>
+  <li><b>The LLM, both validators and Power BI Desktop are required.</b> The UI has no switch to skip them.</li>
+  <li><b>It runs on a Windows machine with Desktop signed in.</b> So the UI is a local app, not a hosted service.</li>
+  <li><b>A pause loses nothing.</b> Whatever the UI adds goes into the saved state, so a resumed run still has it.</li>
+</ul>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="needs">
+<div class="wrap">
+<h2>Your notes against what exists</h2>
+<p>The data for most of what you asked for is already written to the run folder. Most of the gap is the screen itself.</p>
+<div class="scroll">
+<table>
+<thead><tr><th>You asked for</th><th>Where the data is today</th><th>Status</th></tr></thead>
+<tbody>
+<tr><td>Where the pipeline is: step, round</td><td>Saved state after every step (<code>.t2pbi/checkpoints.sqlite</code>)</td><td class="ok">Readable</td></tr>
+<tr><td>Cost so far, per step</td><td><code>.t2pbi/spend.json</code>, rewritten after every model call</td><td class="ok">Live</td></tr>
+<tr><td>Time and effort per step</td><td><code>run_stats.json</code>, written at the end only</td><td class="gap">Needs the live event log</td></tr>
+<tr><td>Speed and progress</td><td>Calls per round against the round's budget, in the terminal's live log</td><td class="gap">Needs the live event log</td></tr>
+<tr><td>Problems: comments, tries, page, visual</td><td>The problem list in the saved state; <code>problems.json</code> at the end</td><td class="ok">Readable</td></tr>
+<tr><td>Where the agents struggle</td><td>Tries, "set aside", "came back in round N", TRIED/SKIPPED notes</td><td class="ok">Readable, needs rules</td></tr>
+<tr><td>The report as it stands</td><td>A git commit per round; page captures from each assessment</td><td class="ok">Readable</td></tr>
+<tr><td>Stop, close the app, resume later</td><td>Pause and crash recovery, <code>t2pbi resume</code></td><td class="ok">Built</td></tr>
+<tr><td>Stop on request, add input, resume</td><td>The <code>pause</code> node's interrupt takes continue, add budget, or finish</td><td class="gap">Stop request and input not built</td></tr>
+</tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="band" id="proposed">
+<div class="wrap grid2">
+<div>
+<h2>Proposed in the brainstorm, not decided</h2>
+<ul class="clean">
+  <li><b>A worker process per run.</b> The UI starts <code>t2pbi migrate</code> or <code>t2pbi resume</code> as a separate process and reads its run folder. Closing the UI doesn't stop the run, and parallel runs later are just more processes.</li>
+  <li><b>A live event log.</b> The run recorder appends each step, model call and tool call to a file as it happens. That gives the time, speed and activity views.</li>
+  <li><b>Steering at the pause point:</b> a note for the agent's next round; problem edits (park, unpark, change severity, add your own); "N more rounds" or "finish now"; your own edits in Desktop, committed as a "human" round; going back to round k.</li>
+  <li><b>Never open the working folder in Desktop.</b> The run's own Desktop has it open, and saving there would overwrite the agent's work. Open a copy of the latest round instead.</li>
+</ul>
+</div>
+<div>
+<h2>Extras suggested</h2>
+<ul class="clean">
+  <li><b>Stuck signals the app computes,</b> with a Windows notification: a problem tried twice, a problem set aside, a problem coming back, a round that resolved nothing, a round that used its whole call budget, LLM failures.</li>
+  <li><b>A per-round diff:</b> the files the round changed, beside the agent's own account of the round.</li>
+  <li><b>A page view:</b> the Tableau screenshot and the Power BI capture side by side, with the judge's findings.</li>
+  <li><b>A setup wizard as the entry screen</b> (in BACKLOG since 27 Nov). Pages without screenshots are never judged, and the run gives no warning.</li>
+  <li><b>A rough cost estimate before the run,</b> from the number of sheets, calculations and rounds.</li>
+</ul>
+</div>
+</div>
+</section>
+
+<section class="band alt" id="screens">
+<div class="wrap">
+<h2>Other screens</h2>
+<p>Besides the run screen at the top. Rough sketches to react to, not designs.</p>
+<div class="screens">
+  <div class="scr">
+    <div class="app">
+      <div class="bar"><strong>Runs</strong><div class="btns"><span class="btn p">New migration</span></div></div>
+      <div class="probs">
+        <div class="pr"><span class="sev" style="color:var(--teal)">Run</span><span>hr_attrition · round 3 of 5<em>Running · $2.10 of $5.00 · 41 min</em></span><span class="tag">now</span></div>
+        <div class="pr"><span class="sev">Pause</span><span>Book1<em>Paused: budget spent · $1.69 of $1.00</em></span><span class="tag">14 Dec</span></div>
+        <div class="pr"><span class="sev">Stop</span><span>web_traffic<em>Cut off in round 2 · resume to recover</em></span><span class="tag">9 Dec</span></div>
+        <div class="pr"><span class="sev" style="color:var(--ok)">Done</span><span>sales_forecast<em>Finished · 9 of 14 problems resolved</em></span><span class="tag">8 Dec</span></div>
+      </div>
+    </div>
+    <h3 style="margin-top:12px">Runs</h3>
+    <p>Every run under <code>out/</code>, read from each folder's saved state: running, paused, cut off or finished, with its cost. Clicking one opens the run screen. Sample rows.</p>
+  </div>
+  <div class="scr">
+    <div class="app">
+      <div class="bar"><strong>Executive Overview</strong><span class="pill t">Round 2</span></div>
+      <div class="shot">
+        <div class="pic"><svg viewBox="0 0 80 50" aria-hidden="true"><rect x="4" y="30" width="10" height="16" fill="currentColor" opacity=".5"/><rect x="20" y="18" width="10" height="28" fill="currentColor" opacity=".5"/><rect x="36" y="8" width="10" height="38" fill="currentColor" opacity=".5"/><rect x="52" y="22" width="10" height="24" fill="currentColor" opacity=".5"/></svg>Tableau screenshot</div>
+        <div class="pic"><svg viewBox="0 0 80 50" aria-hidden="true"><rect x="4" y="30" width="10" height="16" fill="currentColor" opacity=".5"/><rect x="20" y="22" width="10" height="24" fill="currentColor" opacity=".5"/><rect x="36" y="20" width="10" height="26" fill="currentColor" opacity=".5"/><rect x="52" y="22" width="10" height="24" fill="currentColor" opacity=".5"/></svg>Power BI capture</div>
+      </div>
+      <div class="find">
+        <div><b>S2 values:</b> Technology has one spike in early 2025, not Tableau's several peaks</div>
+        <div><b>S4 title:</b> "Sales by segment" lost its subtitle</div>
+      </div>
+    </div>
+    <h3 style="margin-top:12px">Page</h3>
+    <p>The two pictures side by side, with the judge's findings for that page. A slider moves between rounds. It loads in a second, against about a minute to open Desktop.</p>
+  </div>
+  <div class="scr">
+    <div class="app">
+      <div class="bar"><strong>Paused: budget spent</strong></div>
+      <div class="form">
+        <div class="fld">Spent <b>$1.69</b> of <b>$1.00</b> · agent rounds $1.08 · layout $0.39 · judge $0.21</div>
+        <div class="fld">Add budget <b>$2.00</b></div>
+        <div class="fld">Note for the next round <b>Leave the KPI tiles; fix the tooltip page first</b></div>
+        <div class="fld">Problems <b>park 2 · raise 1 to S1</b></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="btn p">Continue</span><span class="btn">Finish now</span></div>
+      </div>
+    </div>
+    <h3 style="margin-top:12px">Pause</h3>
+    <p>What the <code>pause</code> node asks today (add budget, or finish), plus the steering inputs to come. Every pause looks the same, whatever its reason: budget, LLM silence, or your own stop.</p>
+  </div>
+  <div class="scr">
+    <div class="app">
+      <div class="bar"><strong>New migration</strong></div>
+      <div class="form">
+        <div class="fld">Workbook <b>hr_attrition.twbx</b></div>
+        <div class="fld">Pages <b>3 dashboards, 2 visible sheets</b> · untick unused</div>
+        <div class="fld">Screenshots <b>4 of 5</b> · <span class="miss">missing: Attrition by Role</span></div>
+        <div class="fld">Budget <b>$5.00</b> · rounds <b>5</b> · estimate <b>about $3–6</b></div>
+        <div><span class="btn p">Start</span></div>
+      </div>
+    </div>
+    <h3 style="margin-top:12px">New migration</h3>
+    <p>The setup wizard from BACKLOG. Without screenshots a page is never judged, so this is where missing screenshots get caught. Sample values.</p>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="band" id="decisions">
+<div class="wrap">
+<h2>Decisions</h2>
+<p>All eight answered on 15 Dec. Steering is parked for a session of its own. One choice is left inside decision 2: which web front end.</p>
+
+<div class="dec done"><div class="q"><span class="id">1</span><h3>Who supervises a run?</h3><span class="done-l">Decided 15 Dec: you first, consultant-ready</span></div>
+<p class="why">This was asked in the brainstorm and never answered. It sets the wording, how much detail shows, and whether file diffs are on the screen.</p>
+<div class="opts">
+  <div class="opt won"><b>You first, consultant-ready</b>Plain words on every screen; file names, diffs and logs one click away.</div>
+  <div class="opt"><b>You, the developer</b>Show everything: node names, raw state, logs. Fastest to build, hardest to hand over.</div>
+  <div class="opt"><b>A migration consultant</b>No code or file names at all. More design work up front.</div>
+</div></div>
+
+<div class="dec done"><div class="q"><span class="id">2</span><h3>What to build it with</h3><span class="done-l">Decided 15 Dec: FastAPI and a web front end</span></div>
+<p class="why">Local only, Windows, with live updates, tables, images and buttons.</p>
+<div class="opts">
+  <div class="opt"><b>NiceGUI</b>All Python, already built on FastAPI, live push, data grid and images built in. Keep the code that reads runs separate from the screens, so the front end can be swapped later.</div>
+  <div class="opt won"><b>FastAPI and a web front end</b>A JSON API plus React or HTMX. Most polish and freedom, but two codebases and a JavaScript build. Still to choose: React or HTMX.</div>
+  <div class="opt"><b>Streamlit</b>Quick to start, but it reruns the whole script on every change. A poor fit for a live view with controls.</div>
+</div></div>
+
+<div class="dec done"><div class="q"><span class="id">3</span><h3>How the UI runs a migration</h3><span class="done-l">Decided 15 Dec: a separate process per run</span></div>
+<p class="why">Proposed in the brainstorm. Confirm it, because it fixes the architecture.</p>
+<div class="opts">
+  <div class="opt won"><b>A separate process per run</b>The UI starts the same <code>t2pbi migrate</code> and <code>t2pbi resume</code> commands and reads the run folder. Closing the UI leaves the run going.</div>
+  <div class="opt"><b>Inside the UI's process</b>Simpler to wire, but closing the UI stops the run, and a UI crash takes the run with it.</div>
+</div></div>
+
+<div class="dec done"><div class="q"><span class="id">4</span><h3>What "Stop" means</h3><span class="done-l">Decided 15 Dec: two buttons</span></div>
+<p class="why">A step can't be paused halfway through. An agent round ran 7 to 17 minutes as a single step in the HR attrition run.</p>
+<div class="opts">
+  <div class="opt won"><b>Two buttons</b>"Pause after this step" waits for the round, then pauses and keeps everything. "Stop now" ends the process; on resume the round runs again from its start, and what it spent is lost.</div>
+  <div class="opt"><b>Stop now only</b>Already works through crash recovery. Loses up to one round's spend.</div>
+  <div class="opt"><b>Pause after this step only</b>Loses nothing, but you may wait 17 minutes.</div>
+</div></div>
+
+<div class="dec done"><div class="q"><span class="id">5</span><h3>Which steering comes first</h3><span class="done-l" style="color:var(--warn)">Parked 15 Dec: steering gets a session of its own</span></div>
+<p class="why">This was also asked in the brainstorm and never answered. Each input enters at the <code>pause</code> node. The first three are cheap; the last two touch files and git.</p>
+<div class="opts">
+  <div class="opt"><b>A note for the next round</b>Goes into the agent's brief: "fix the tooltip page first", "leave the KPI tiles".</div>
+  <div class="opt"><b>Problem edits</b>Park or unpark a problem, change its severity, add one of your own.</div>
+  <div class="opt"><b>More rounds, or finish now</b>Beside "add budget", which already exists.</div>
+  <div class="opt"><b>Your own edits as a round (later)</b>You fix something in Desktop while the run is paused; it's committed as a "human" round and the next assessment measures it.</div>
+  <div class="opt"><b>Go back to round k (later)</b>Git plus a fork from that round's saved state, then retry with a hint.</div>
+</div></div>
+
+<div class="dec done"><div class="q"><span class="id">6</span><h3>What the first iteration covers</h3><span class="done-l">Decided 15 Dec: monitor and controls</span></div>
+<p class="why">The brainstorm said: watch before you control. Controls are now cheap, because pause and resume already exist.</p>
+<div class="opts">
+  <div class="opt"><b>Monitor only</b>Runs, run screen, page view. Read-only.</div>
+  <div class="opt won"><b>Monitor and controls</b>Also start a run, pause after this step, stop now, resume, add budget and finish.</div>
+  <div class="opt"><b>Monitor, controls and steering</b>Also the note and the problem edits. Larger, and it changes the graph.</div>
+</div></div>
+
+<div class="dec done"><div class="q"><span class="id">7</span><h3>Looking at the report while it runs</h3><span class="done-l">Decided 15 Dec: both</span></div>
+<p class="why">The run's own Desktop has the working folder open.</p>
+<div class="opts">
+  <div class="opt won"><b>Both</b>The page view for a quick look; a button that copies the latest round and opens the copy in Desktop.</div>
+  <div class="opt"><b>Pictures only</b>The captures from each assessment. Nothing to copy, but you can't click through the report.</div>
+</div></div>
+
+<div class="dec done"><div class="q"><span class="id">8</span><h3>How a run starts</h3><span class="done-l">Decided 15 Dec: a short form now, the wizard later</span></div>
+<p class="why">Today the CLI takes a workbook and a screenshots folder laid out per sheet.</p>
+<div class="opts">
+  <div class="opt won"><b>A short form now, the wizard later</b>Pick the workbook and the screenshots folder, see the pages with missing screenshots flagged, set budget and rounds. Uploads and unticking sheets come later.</div>
+  <div class="opt"><b>The full wizard now</b>Upload, pages, screenshots per sheet and unticking, all in iteration 1.</div>
+  <div class="opt"><b>No start screen yet</b>Start runs from the CLI; the UI only watches them.</div>
+</div></div>
+</div>
+</section>
+
+<section class="band alt" id="first">
+<div class="wrap">
+<h2>The first iteration, as decided</h2>
+<div class="iter">
+  <div><h3>Plumbing</h3><ul><li>The run recorder appends events to <code>.t2pbi/events.jsonl</code> as they happen</li><li>A small module that reads a run folder: status, state, spend, events, captures</li><li>A "pause after this step" request the graph checks at its existing gates</li></ul></div>
+  <div><h3>Screens</h3><ul><li>Runs</li><li>Run: stage track, cost against budget, problems, rounds, activity</li><li>Page: Tableau beside Power BI, per round</li><li>Pause: add budget, continue, finish</li><li>New migration: the short form</li></ul></div>
+  <div><h3>Controls</h3><ul><li>Start, pause after this step, stop now, resume</li><li>Open a copy of the latest round in Desktop</li><li>Stuck signals shown as badges; Windows notifications later</li></ul></div>
+  <div class="l"><h3>Later</h3><ul><li>Steering, after its own session: notes, problem edits, more rounds</li><li>The human round; going back to round k</li><li>The full setup wizard; parallel runs</li></ul></div>
+</div>
+</div>
+</section>
+
+<footer class="band" style="padding-top:20px"><div class="wrap">Sources: your notes in <code>notes/UI_design_notes.txt</code>, the "UI design brainstorm" session, BACKLOG and DEVLOG, and the Book1 run <code>out/Book1/2026-12-14_1739_41ec4b</code>. Written 15 Dec 2026; decisions recorded the same day.</div></footer>
+</body>
+</html>

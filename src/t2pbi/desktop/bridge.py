@@ -293,6 +293,43 @@ def close(pid: int) -> None:
     _LAUNCHED.discard(pid)
 
 
+def close_if_showing(pid: int, pbip: str | Path) -> bool:
+    """Close Desktop ``pid`` only if it has ``pbip`` open; whether it did. A process id alone is
+    never trusted: after a crash or a reboot it may be another program's (``nodes.recover``, the
+    supervisor UI's "Stop now")."""
+
+    try:
+        shown = (instance(pid) or {}).get("currentFilePath") or ""
+    except BridgeError:
+        shown = ""
+    if shown and same_file(shown, pbip):
+        close(pid)
+        return True
+    return False
+
+
+def instances() -> list[dict]:
+    """Every Desktop the bridge sees: each with its ``pid`` and ``currentFilePath``."""
+
+    return list(_run("status").get("instances", []))
+
+
+def close_showing(pbip: str | Path) -> list[int]:
+    """Close every Desktop that has ``pbip`` open (the supervisor UI's "Stop now": a run cut off
+    in the step that opened Desktop never saved its pid); the pids it closed."""
+
+    try:
+        found = instances()
+    except BridgeError:
+        return []
+    closed = []
+    for item in found:
+        if item.get("pid") and item.get("currentFilePath") and same_file(item["currentFilePath"], pbip):
+            close(int(item["pid"]))
+            closed.append(int(item["pid"]))
+    return closed
+
+
 def close_all() -> None:
     """Close every Desktop this process launched and hasn't closed yet (cleanup after failures)."""
 

@@ -133,6 +133,9 @@ class FakeDesktop:
             return {"pid": pid, "bridgeStatus": "connected", "currentFilePath": str(pbip) if pbip else ""}
         return None
 
+    def instances(self) -> list[dict]:
+        return [i for i in (self.instance(pid) for pid in self.opened) if i is not None]
+
     def screenshot_page(self, pid: int, page_id: str, out_path: Path, scale: float = 1.0) -> Path:
         from PIL import Image, ImageDraw
 
@@ -167,7 +170,7 @@ def fake_desktop(monkeypatch) -> FakeDesktop:
     from t2pbi.graph import nodes
 
     fake = FakeDesktop()
-    for name in ("open_report", "reload", "close", "screenshot_page", "instance"):
+    for name in ("open_report", "reload", "close", "screenshot_page", "instance", "instances"):
         monkeypatch.setattr(bridge, name, getattr(fake, name))
     monkeypatch.setattr(nodes, "load_data", fake.load_data)
     monkeypatch.setattr(nodes, "broken_measures", fake.broken_measures)

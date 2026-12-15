@@ -205,7 +205,8 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
    changed, and everything is measured again. Each problem on the
    list is checked: resolved, still open, or new (one the judge sees only now, or one the round
    broke). A problem tried twice without success, or skipped with a reason, is set aside. Then
-   the next round starts, until nothing is left to work on or five rounds have run.
+   the next round starts, until nothing is left to work on or five rounds have run (`--rounds N`
+   for another number).
 
 - **The output folder becomes a git repository.** The first pass is the baseline commit, and
   each round is one commit, the layout agent's changes included (round 0: its layout of the first
@@ -217,7 +218,8 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
   with 1 when errors remain in it at the end: after refinement, the errors still open in the
   round the project ends on. It exits with 2 when t2pbi couldn't do its work: a required tool or
   the LLM missing, or the LLM not answering the test call before the run. It exits with 3 when
-  the run paused (its budget spent, or the LLM lost during the run). That lets scripts and CI
+  the run paused (its budget spent, the LLM lost during the run, or a pause asked from the
+  supervisor UI). That lets scripts and CI
   tell.
 - **A budget, pausing and resuming.** `--budget 5` gives a run 5 (in `T2PBI_PRICE_CURRENCY`,
   USD by default) to spend on the LLM, priced per token type from `T2PBI_PRICE_*` in `.env`.
@@ -297,3 +299,24 @@ python scripts\phoenix_server.py     # leave it running; open http://localhost:6
 The launcher starts Phoenix with its usage telemetry off and listening on localhost only:
 traces hold the prompts, the report JSON and the screenshots, which is client data for a
 client workbook.
+
+### The supervisor UI
+
+A local web page to start migrations and watch them: where each run is, what it has cost against
+its budget, its problems and the rounds that worked on them, the pages beside Tableau's
+screenshots, and the signs that the agents are stuck. It can pause a run at its next stop point,
+stop it now, resume it (with more budget, or to finish), and open a copy of the latest round in
+Power BI Desktop. A finished run's page leads with what it hands over, each with its full path: the
+project (open it in Desktop from there), the handover brief (shown as a page), the problem ledger
+and the git history of its rounds.
+
+```powershell
+pip install -e ".[ui]"
+cd ui; npm ci; npm run build; cd ..   # the page itself, built once (needs Node.js)
+t2pbi ui --runs .\out                 # opens http://127.0.0.1:8765
+```
+
+Each run is its own `t2pbi migrate` / `t2pbi resume` process, so closing the page leaves a run
+going; the page only reads the run folders (`<out>/.t2pbi/`: the saved state, `events.jsonl`,
+`spend.json`, `process.json`). It listens on 127.0.0.1 only. Runs started by
+`scripts/run_example.py` are shown too, and resumed from the script.

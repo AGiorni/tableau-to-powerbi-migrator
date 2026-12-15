@@ -17,15 +17,25 @@ thread (the judge calls two at a time). It records:
 :meth:`RunRecorder.summary` adds it all up: time per phase and per kind of work, calls and tokens,
 tool calls by name, the cost estimate when prices are set (t2pbi.config.Prices), and the LLM's
 health.
+
+Given a file (``events``), it also writes each record there as it happens, one JSON line each:
+the run's live record, which the supervisor UI reads while the run goes (``t2pbi.ui.runs``). A
+resumed run appends to the same file under the next session number, so its time and failures add
+up across sessions. Kinds: ``session`` (``state`` start or end), ``step`` (``state`` start, end,
+paused or error), ``call``, ``tool`` and ``failure``; every line has its wall-clock time (``at``)
+and its session.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Self
 from uuid import UUID
 
@@ -93,13 +103,16 @@ class RunRecorder(BaseCallbackHandler):
 
     raise_error = False  # recording must never stop a migration
 
-    def __init__(self, clock=time.monotonic) -> None:
+    def __init__(self, clock=time.monotonic, events: str | Path | None = None) -> None:
         self._clock = clock
         self._start = clock()
         self._lock = threading.Lock()
+        self._events = Path(events) if events is not None else None
+        self.session = _last_session(self._events) + 1 if self._events is not None else 0
         self._open_steps: dict[UUID, StepRecord] = {}
         self._open_calls: dict[UUID, CallRecord] = {}
         self._open_tools: dict[UUID, ToolRecord] = {}
+        self._tool_args: dict[UUID, str] = {}
         self._last_cause = threading.local()
         self.steps: list[StepRecord] = []
         self.calls: list[CallRecord] = []
@@ -121,6 +134,7 @@ class RunRecorder(BaseCallbackHandler):
         self._log_handler, self._log_level = _Retries(level=logging.DEBUG), logger.level
         logger.addHandler(self._log_handler)
         logger.setLevel(logging.DEBUG)
+        self._emit({"kind": "session", "state": "start"})
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -129,6 +143,7 @@ class RunRecorder(BaseCallbackHandler):
             logger.removeHandler(self._log_handler)
             logger.setLevel(self._log_level or logging.NOTSET)
             self._log_handler = None
+        self._emit({"kind": "session", "state": "end", "seconds": round(self._now(), 1)})
 
     def _client_log(self, record: logging.LogRecord) -> None:
         try:
@@ -148,21 +163,29 @@ class RunRecorder(BaseCallbackHandler):
         metadata = metadata or {}
         if metadata.get("checkpoint_ns") or name != metadata.get("langgraph_node") or not name or name.startswith("__"):
             return  # a router, a chain inside a step, or LangGraph's own (__start__: its route to ingest or recover)
+        step = StepRecord(name, _phase(name, inputs), self._now())
         with self._lock:
-            self._open_steps[run_id] = StepRecord(name, _phase(name, inputs), self._now())
+            self._open_steps[run_id] = step
+        self._emit({"kind": "step", "state": "start", "step": step.name, "phase": step.phase})
 
     def on_chain_end(self, outputs, *, run_id, **kwargs) -> None:
-        self._close_step(run_id)
+        self._close_step(run_id, "end", None)
 
     def on_chain_error(self, error, *, run_id, **kwargs) -> None:
-        self._close_step(run_id)
+        if type(error).__name__ == "GraphInterrupt":  # the pause node waiting for the user
+            self._close_step(run_id, "paused", None)
+        else:
+            self._close_step(run_id, "error", f"{type(error).__name__}: {error}"[:300])
 
-    def _close_step(self, run_id: UUID) -> None:
+    def _close_step(self, run_id: UUID, state: str, error: str | None) -> None:
         with self._lock:
             step = self._open_steps.pop(run_id, None)
             if step is not None:
                 step.seconds = self._now() - step.started
                 self.steps.append(step)
+        if step is not None:
+            self._emit({"kind": "step", "state": state, "step": step.name, "phase": step.phase,
+                        "seconds": round(step.seconds, 2), **({"error": error} if error else {})})
 
     # ---------------------------------------------------------------- model calls
 
@@ -187,6 +210,7 @@ class RunRecorder(BaseCallbackHandler):
                 return
             call.seconds, call.usage = self._now() - call.started, usage
             self.calls.append(call)
+        self._emit_call(call)
         for name in invalid:
             self._fail("invalid tool call", call.step, call.phase, f"a call of {name} whose arguments weren't valid JSON")
 
@@ -197,15 +221,21 @@ class RunRecorder(BaseCallbackHandler):
                 return
             call.seconds, call.error = self._now() - call.started, provider_error_message(error)
             self.calls.append(call)
+        self._emit_call(call)
         self._fail("failed call", call.step, call.phase, call.error)
+
+    def _emit_call(self, call: CallRecord) -> None:
+        self._emit({"kind": "call", "step": call.step, "phase": call.phase, "seconds": round(call.seconds, 2),
+                    "usage": asdict(call.usage), **({"error": call.error} if call.error else {})})
 
     # ---------------------------------------------------------------- tool calls and events
 
-    def on_tool_start(self, serialized, input_str, *, run_id, metadata=None, **kwargs) -> None:
+    def on_tool_start(self, serialized, input_str, *, run_id, metadata=None, inputs=None, **kwargs) -> None:
         step, phase = self._step_of(metadata)
         with self._lock:
             tool = ToolRecord(step, phase, (serialized or {}).get("name") or "tool", seconds=self._now())
             self._open_tools[run_id] = tool
+            self._tool_args[run_id] = _short(inputs if inputs else input_str)
 
     def on_tool_end(self, output, *, run_id, **kwargs) -> None:
         self._close_tool(run_id, None)
@@ -216,9 +246,13 @@ class RunRecorder(BaseCallbackHandler):
     def _close_tool(self, run_id: UUID, error: str | None) -> None:
         with self._lock:
             tool = self._open_tools.pop(run_id, None)
+            args = self._tool_args.pop(run_id, "")
             if tool is not None:
                 tool.seconds, tool.error = self._now() - tool.seconds, error
                 self.tools.append(tool)
+        if tool is not None:
+            self._emit({"kind": "tool", "step": tool.step, "phase": tool.phase, "tool": tool.name, "args": args,
+                        "seconds": round(tool.seconds, 2), **({"error": error} if error else {})})
 
     def on_custom_event(self, name, data, *, run_id, metadata=None, **kwargs) -> None:
         from t2pbi.llm.events import UNUSABLE
@@ -235,6 +269,23 @@ class RunRecorder(BaseCallbackHandler):
     def _fail(self, kind: str, step: str, phase: str, what: str) -> None:
         with self._lock:
             self.failures.append(Failure(kind, step, phase, what, self._now()))
+        self._emit({"kind": "failure", "failure": kind, "step": step, "phase": phase, "what": what})
+
+    def _emit(self, record: dict) -> None:
+        """Append one record to the live event log, if there is one. Never raises: recording must
+        never stop a migration."""
+
+        if self._events is None:
+            return
+        line = json.dumps({"at": datetime.now(UTC).isoformat(timespec="milliseconds"), "session": self.session,
+                           **record}, ensure_ascii=False)
+        try:
+            with self._lock:
+                self._events.parent.mkdir(parents=True, exist_ok=True)
+                with self._events.open("a", encoding="utf-8") as stream:
+                    stream.write(line + "\n")
+        except OSError:
+            pass
 
     def _step_of(self, metadata: dict | None) -> tuple[str, str]:
         """The graph step a call belongs to (the first part of its checkpoint namespace), and that
@@ -322,6 +373,30 @@ def cost(usage: Usage, prices: Prices | None) -> float | None:
     cached_price = prices.cached_input if prices.cached_input is not None else prices.input
     fresh = usage.input - usage.cached
     return round((fresh * prices.input + usage.cached * cached_price + usage.output * prices.output) / 1_000_000, 4)
+
+
+def _last_session(events: Path) -> int:
+    """The highest session number already in an event log (0 when there is none)."""
+
+    last = 0
+    try:
+        with events.open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    last = max(last, int(json.loads(line).get("session") or 0))
+                except (ValueError, AttributeError):
+                    continue
+    except OSError:
+        pass
+    return last
+
+
+def _short(value: Any, limit: int = 160) -> str:
+    """A tool call's arguments, short enough for a line in the activity feed."""
+
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
 def _phase(name: str, inputs: Any) -> str:

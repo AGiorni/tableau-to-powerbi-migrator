@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
 from langgraph.runtime import Runtime
 
+from t2pbi import control
 from t2pbi.desktop import bridge
 from t2pbi.desktop.look import PageLooker, page_fingerprint
 from t2pbi.desktop.refusal import DesktopRefusal, describe_refusal
@@ -312,7 +314,8 @@ def stop_without_llm(state: MigrationState, runtime: Runtime[MigrationContext]) 
 
 def pause(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     """Pause the run: its budget is spent, or the LLM stopped answering (the owner's decisions,
-    2026-12-14). Everything done so far is saved (the checkpointer saved the state after the last
+    2026-12-14), or the user asked for a pause (``t2pbi.control``, from the supervisor UI:
+    2026-12-15). Everything done so far is saved (the checkpointer saved the state after the last
     step; the project's files are as that step left them), Desktop is closed, and the run waits
     for the user, with what it has cost so far.
 
@@ -328,7 +331,8 @@ def pause(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     - after the layout stage (the LLM lost): reopen Desktop and go on, or end.
 
     Runs again from the start when resumed (LangGraph's rule): what comes before ``interrupt``
-    must give the same answer twice.
+    must give the same answer twice. So a pause request is cleared only once the user has
+    answered.
     """
 
     from langgraph.types import interrupt
@@ -339,6 +343,8 @@ def pause(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
         reason, detail = "llm_lost", f"The LLM stopped answering: {context.llm_breaker.reason}."
     elif meter is not None and meter.exceeded:
         reason, detail = "budget", f"The run has spent its budget ({meter.spent:.2f} of {meter.budget:.2f} {meter.currency})."
+    elif control.pause_requested(state.out_dir):
+        reason, detail = "asked", "Paused at your request."
     else:  # resumed in a new process after the LLM stopped answering: its breaker is a new one
         reason, detail = "llm_lost", "The LLM stopped answering."
     resume_to, finish_to = _pause_points(state)
@@ -353,6 +359,7 @@ def pause(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     })
 
     answer = answer if isinstance(answer, dict) else {}
+    control.clear_pause_request(state.out_dir)  # answered: a request made before it is spent
     report = MigrationReport()
     update: dict = {"desktop_pid": None}
     if answer.get("action") == "finish":
@@ -414,13 +421,7 @@ def recover(state: MigrationState) -> dict:
     report = MigrationReport()
     closed = False
     if state.desktop_pid is not None and state.pbip_path is not None:
-        try:
-            shown = (bridge.instance(state.desktop_pid) or {}).get("currentFilePath") or ""
-        except bridge.BridgeError:
-            shown = ""
-        if shown and bridge.same_file(shown, state.pbip_path):
-            bridge.close(state.desktop_pid)
-            closed = True
+        closed = bridge.close_if_showing(state.desktop_pid, state.pbip_path)
     restored = None
     if state.pbip_path is not None and state.files_at is not None:
         workspace = Workspace(state.pbip_path)
@@ -920,6 +921,17 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
             "load_times": load_times, "data_counts": data_counts, "issues": report.issues}
 
 
+def _keep_round_shot(capture: Path, keep: Path) -> None:
+    """Keep a copy of a round's capture for the supervisor UI. Losing it loses a picture, never the
+    round."""
+
+    try:
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(capture, keep)
+    except OSError:
+        pass
+
+
 def _capture_pages(
     state: MigrationState, runtime: Runtime[MigrationContext], project: Project, sheets: list,
     report: MigrationReport,
@@ -974,6 +986,7 @@ def _capture_pages(
                 )
             shot = pictures.PageShot(page_id=page.name, path=str(capture.path), loading=capture.loading,
                                      own_desktop=capture.own_desktop)
+            _keep_round_shot(Path(capture.path), pictures.round_shot_path(work, state.round, page.name))
             why = pictures.judgeable(capture)
             if why is not None:
                 report.add(IssueSeverity.INFO, "refine", page.display_name,
@@ -1384,7 +1397,7 @@ def write_handover(state: MigrationState) -> dict:
         desktop_status=state.desktop_status, problems=state.problems, rounds=state.rounds, ledger=rows,
         intents=state.intents, judge_scores=state.judge_scores, screenshots=set(state.references),
         final_round=state.final_round, issues=state.issues,
-        pauses=[f"{p.detail} {p.decision or 'undecided'}" for p in state.pauses],
+        pauses=[f"{p.detail.rstrip('. ')}; decided: {p.decision or 'nothing'}" for p in state.pauses],
     ))
     (project_dir / "handover.md").write_text(brief, encoding="utf-8")
     report = MigrationReport()
@@ -1480,7 +1493,7 @@ def route_after_expression_validation(state: MigrationState, runtime: Runtime[Mi
 
     if runtime.context.llm_breaker.reason is not None:
         return _lost(runtime)
-    if state.pending_expressions and _over_budget(runtime):
+    if state.pending_expressions and _pause_due(state, runtime):
         return "pause"
     return "repair" if state.pending_expressions else "done"
 
@@ -1528,7 +1541,7 @@ def route_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
 
     if not (runtime.context.refine and state.desktop_status in ("open", "refused")):
         return "done"
-    return "pause" if _over_budget(runtime) else "refine"
+    return "pause" if _pause_due(state, runtime) else "refine"
 
 
 def route_rounds(state: MigrationState, runtime: Runtime[MigrationContext]) -> RoundRoute:
@@ -1543,7 +1556,7 @@ def route_rounds(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
         return _lost(runtime)
     if state.desktop_status == "unavailable" or not rank(state.problems) or state.round >= context.max_rounds:
         return "done"
-    return "pause" if _over_budget(runtime) else "round"
+    return "pause" if _pause_due(state, runtime) else "round"
 
 
 def route_after_sync(state: MigrationState) -> SyncRoute:
@@ -1599,9 +1612,12 @@ def _lost(runtime: Runtime[MigrationContext]) -> Literal["llm_lost", "pause"]:
     return "pause" if runtime.context.pausable else "llm_lost"
 
 
-def _over_budget(runtime: Runtime[MigrationContext]) -> bool:
-    """The run has spent its budget and can pause (checked only between steps: a round in
-    progress finishes)."""
+def _pause_due(state: MigrationState, runtime: Runtime[MigrationContext]) -> bool:
+    """The run can pause, and should: it has spent its budget, or the user asked for a pause
+    (``t2pbi.control``). Checked only between steps, at the pause points: a round in progress
+    finishes."""
 
+    if not runtime.context.pausable:
+        return False
     meter = runtime.context.budget_meter
-    return runtime.context.pausable and meter is not None and meter.exceeded
+    return (meter is not None and meter.exceeded) or control.pause_requested(state.out_dir)

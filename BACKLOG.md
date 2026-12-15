@@ -187,15 +187,42 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        Crash recovery built too (DEVLOG "Crash recovery"); to verify the same way: Ctrl+C during a
        round, then `--resume <run>` from a new terminal, and once after a reboot.
        Later:
-       - the supervisor UI, in its own plan: a live view, stop, steer, resume;
+       - ~~the supervisor UI, in its own plan~~: iteration 1 built 2026-12-15 (the item below);
        - a round cut short by the budget, ending at the agent's next model call rather than at
          the round's end;
-       - a stop the user asks for: since 2026-12-14 a stopped process (Ctrl+C, a UI's stop button)
-         is recovered by `t2pbi resume` (DEVLOG "Crash recovery"); a stop at the next step,
-         without losing the step in progress, would go through the pause point;
+       - ~~a stop the user asks for~~: done 2026-12-15. The UI's "Pause at the next stop point"
+         goes through the pause point (`pause.request`, reason `asked`), and its "Stop now" ends
+         the process the way Ctrl+C does (DEVLOG "A supervisor UI");
        - edits made while paused, committed as a "human" round.
        - `test_live_translation_smoke` calls Azure in every full test run when `.env` configures
          it; make it opt-in.
+     - [ ] **The supervisor UI** *(2026-12-15, DEVLOG "A supervisor UI")*. Iteration 1 is
+       built and tested offline: `t2pbi ui`, the monitor (runs, a run, a page per round) and the
+       controls (start, pause at the next stop point, stop now, resume with more budget or to
+       finish, open a copy in Desktop). A finished run leads with its hand-off (2026-12-15,
+       DEVLOG "What a finished run hands over"): the project, the handover (shown as a page in a
+       Handover tab), the ledger and the history, each with its full path and a button to open it.
+       Left:
+       - Verify on a real run. 2026-12-15: the owner ran Book1 from the form ($2.93 of a $3
+         budget, 5 rounds); it paused once at their request and was resumed to the end. Still
+         to check: stop during a round, then resume; close and reopen the UI while a run is
+         going; open a copy; the hand-off's buttons (open the project, show in folder, open the
+         ledger).
+       - **Steering, parked** for a session of its own (the owner, 2026-12-15). Every input
+         enters at the pause node, and what it adds goes into the saved state:
+         - a note for the agent's next round ("fix the tooltip page first");
+         - problem edits: park or unpark one, change its severity, add one of your own;
+         - "N more rounds", or finish now;
+         - your own edits in Desktop, committed as a "human" round (above);
+         - going back to round k.
+       - The full setup wizard (the item "A setup wizard for a new migration" below); the form
+         only lists the pages and flags missing screenshots.
+       - Parallel runs: each is already its own process; what's missing is the UI showing several
+         live at once, and Desktop instances that don't clash.
+       - Stuck signals as Windows notifications; today they are badges on the run's page.
+       - A workspace in a deep folder fails at `git add` with "Filename too long" (Windows'
+         260-character limit, met by the offline tests in a long temp folder). Setting
+         `core.longpaths` in the workspace repository would avoid it.
      - [ ] **The layout stage's follow-ups** *(2026-12-09, DEVLOG "A layout stage")*:
        - A model change alone doesn't send a page back to the layout stage (only its own files
          do): a measure that starts returning data can make a visual's labels too long. Narrow it
@@ -219,8 +246,8 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
      Left from the review:
      - [x] A checkpointer, so a long run can resume (state is serializable; Desktop's pid isn't
        resumable, so a resumed run reopens it). *(Done 2026-12-14: `graph/checkpoint.py`, the
-       `pause` node, `t2pbi resume`; DEVLOG "A spending budget per run". A pause comes only from
-       the budget or a lost LLM so far; a stop the user asks for is in the item above.)*
+       `pause` node, `t2pbi resume`; DEVLOG "A spending budget per run". A pause comes from the
+       budget, a lost LLM, or since 2026-12-15 the user asking for one in the supervisor UI.)*
      - [ ] The derived checks lag the mapper, and they now rank problems: a check wrong about the
        migration sends the agent after a non-problem (see "The scorer lags the mapper").
      - [ ] Report the agent's kept fixes by kind across runs, so repeated ones become first-pass
@@ -322,7 +349,9 @@ doesn't diff every file.
   paths before changing the rubric. *Since 2026-12-09 the refinement judge is given the sheet's
   shelves with their date levels and the visual's fields, and a date-level finding the exact
   `fields[...]` check already measures is dropped (DEVLOG). The corpus scorer's judge is unchanged.*
-- [ ] **A setup wizard for a new migration (front end, later).** *(raised 2026-11-27)* When the
+- [ ] **A setup wizard for a new migration (front end, later).** *(raised 2026-11-27; since
+  2026-12-15 the supervisor UI's "New migration" form lists the pages and flags the ones with no
+  screenshot, but doesn't take uploads or let you untick a sheet)* When the
   user starts a migration: upload the workbook, see the list of its sheets and dashboards (read
   from the Tableau IR), and upload screenshots per sheet — several allowed — with the missing
   ones shown before the run starts. It writes the layout the graph already reads
