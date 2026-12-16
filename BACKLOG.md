@@ -662,6 +662,36 @@ looks different.
 
 ## Parked
 
+- **The pipeline can't see the data Power BI loads.** *(raised and parked 2026-12-16)*
+  - **Found by:** Book1 opened in Desktop shows "Orders: 10,194 rows loaded. 200 errors."
+  - **Cause:** the source's Postal Code has 200 Canadian codes stored as text (`M7A`). The model
+    types the column `int64`, as Tableau's own metadata does (`integer`, I8). The rows load, and
+    those cells load blank (checked with DAX on the open model).
+  - **Book1 is fine:** Tableau also makes text in a numeric Excel column Null, and no sheet uses
+    Postal Code (only the drill path). Not confirmed: the 11 ZIP codes stored as text (`05401`),
+    which Power BI reads as 5401, may be Null in Tableau.
+  - **Why nothing caught it:**
+    - The `desktop` node's XMLA refresh only fails on a source error; cell conversion errors load
+      blank, and the run reports "data loaded".
+    - No check compares data: the checks are structural, and the judge compares screenshots by
+      eye.
+    - The same class of bug hit sales_summary before (`t`/`f` booleans blank on every row), and
+      was found by hand.
+    - `Table.TransformColumnTypes` gets no culture, so text is parsed with the machine's locale.
+  - **Proposed, in order:**
+    1. A data parity check after the refresh. DAX per table: rows, and per column blanks,
+       distinct count, sum or min/max. Compared with Tableau's side: the packaged extract
+       (`tableauhyperapi`), or else the source read with Tableau's typing rules. Compare each
+       source table, not joined rows. A difference becomes a "data" problem with both numbers.
+    2. Count conversion errors before writing the M, by testing source values against the M
+       types (works offline).
+    3. Deterministic M fixes:
+       - When Tableau is Null too, `Table.ReplaceErrorValues` to null, noted in the handover.
+       - When Tableau keeps the value, fix the type.
+       - A fixed culture in the type step (en-US for the CSVs we export).
+  - **Decision needed when picked up:** for a value Tableau drops, stay faithful (blank, the
+    recommendation) or keep it (text, which differs from Tableau).
+
 - **Turning recurring agent fixes into reusable rules** — at run time (approved fixes retrieved as
   examples, or declarative rules the deterministic pass reads) or as code through CI/CD.
   Discussed 2026-11-25 and deferred as too complex for now. If it is picked up, the first piece
