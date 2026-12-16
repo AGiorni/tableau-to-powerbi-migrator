@@ -1,7 +1,9 @@
 # Lint and test with all external tools installed (manual runs only for now, see below):
 # Microsoft's pinned Power BI tools (tools/package.json) and the TMDL validator (.NET).
 # T2PBI_REQUIRE_TOOLS makes any test that needs a missing tool fail instead of skip.
-# Not covered here: anything needing Power BI Desktop (screenshots, DAX on data, the agent).
+# Everything is installed by scripts/setup.ps1, as on a new machine, so each run also proves the
+# setup script on a clean Windows. Not covered here: anything needing Power BI Desktop
+# (screenshots, DAX on data, the agent).
 
 name: CI
 
@@ -42,9 +44,6 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      - name: Install t2pbi
-        run: python -m pip install -e ".[dev,ui]"
-
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
@@ -53,28 +52,31 @@ jobs:
             tools/package-lock.json
             ui/package-lock.json
 
-      - name: Install Microsoft's pinned Power BI tools
-        working-directory: tools
-        run: npm ci
-
-      - name: Build the supervisor UI's front end
-        working-directory: ui
-        run: |
-          npm ci
-          npm run build
-
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
 
-      - name: Build the TMDL validator
-        run: dotnet publish tools/tmdl-validate -c Release -o tools/tmdl-validate/bin/publish
+      # The Python packages (.venv), Power BI tools, TMDL validator and the UI's page.
+      - name: Set up t2pbi (scripts/setup.ps1)
+        run: ./scripts/setup.ps1 -NonInteractive
+
+      # What a run would still lack here (Desktop, the EULA, an LLM): for the record, not a gate.
+      - name: t2pbi check (job summary)
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '### t2pbi check'
+            echo '```'
+            .venv/Scripts/t2pbi check --offline || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Lint
-        run: python -m ruff check src tests scripts
+        run: .venv/Scripts/python -m ruff check src tests scripts
 
       - name: Test
-        run: python -m pytest -q
+        run: .venv/Scripts/python -m pytest -q
 
       - name: Fidelity score (job summary)
         if: always()
@@ -83,6 +85,6 @@ jobs:
           {
             echo '### Structural fidelity'
             echo '```'
-            python scripts/fidelity.py || true
+            .venv/Scripts/python scripts/fidelity.py || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

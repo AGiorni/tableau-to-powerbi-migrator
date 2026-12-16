@@ -1,13 +1,17 @@
 # Sample workbooks
 
 The Tableau workbooks t2pbi is developed and tested against. One folder per workbook, laid out
-the way a migration job's inputs are: the workbook, and optionally the user's screenshots of it.
-Development adds a hand-written oracle.
+the way a migration job's inputs are: the workbook, and optionally its data and the user's
+screenshots of it. Development adds a hand-written oracle.
+
+**Book1 is the one to run** (README, "Try it on Book1"): the only sample with its data in the
+repo, and with screenshots.
 
 ```
 samples/
   <name>/
     <name>.twb            the workbook (.twb or .twbx)
+    data/                 optional: its data files, found here if not at their saved path
     screenshots/          optional: how Tableau shows each sheet
       <sheet name>/       one folder per worksheet or dashboard, named after it
         view.png          one or more images; more for close-ups or a hovered tooltip
@@ -17,9 +21,9 @@ samples/
 
 | Sample | What it's for | Screenshots | Oracle |
 |---|---|---|---|
-| [Book1](Book1/) | The real test case: Superstore data, six sheets (a KPI text table, two area charts, a map, a viz-in-tooltip sheet, a dashboard). Fidelity, numbers, pictures, refinement. | yes | yes |
+| [Book1](Book1/) | The real test case: Superstore data (in `data/`), six sheets (a KPI text table, two area charts, a map, a viz-in-tooltip sheet, a dashboard). Fidelity, numbers, pictures, refinement. | yes | yes |
 | [Book1_hidden](Book1_hidden/) | Book1 with its dashboard's sheets hidden: which sheets become pages. | uses Book1's | — |
-| [superstore](superstore/) | Model mapping from a CSV source; its only worksheet has empty shelves. | — | — |
+| [superstore](superstore/) | Model mapping from a CSV source (`/data/orders.csv`, not in the repo: a warning says so); its only worksheet has empty shelves. | — | — |
 | [sales_sql](sales_sql/) | Model mapping from a SQL Server source (synthetic: `sql.contoso.com`), no worksheets. | — | — |
 
 Who reads what:

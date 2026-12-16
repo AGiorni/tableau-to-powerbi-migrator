@@ -115,6 +115,10 @@ def main(argv: list[str] | None = None) -> int:
     ui_cmd.add_argument("--port", type=int, default=8765, help="The local port (default: 8765).")
     ui_cmd.add_argument("--no-browser", action="store_true", help="Don't open the browser.")
 
+    check_cmd = sub.add_parser("check", help="Say what this machine has and lacks to run t2pbi, and how to get it.")
+    check_cmd.set_defaults(handler=_run_check)
+    check_cmd.add_argument("--offline", action="store_true", help="Don't make the LLM's test call.")
+
     args = parser.parse_args(argv)
     return args.handler(args)
 
@@ -248,6 +252,16 @@ def _run_ui(args: argparse.Namespace) -> int:
         print(f"The UI needs its extra packages ({exc.name}): pip install -e \".[ui]\"", file=sys.stderr)
         return 2
     return serve(Path(args.runs), port=args.port, open_browser=not args.no_browser)
+
+
+def _run_check(args: argparse.Namespace) -> int:
+    """Every piece at once (``t2pbi.check``): exit 0 when runs have all they need, else 1."""
+
+    from t2pbi.check import ready, render, run_checks
+
+    checks = run_checks(offline=args.offline)
+    print(render(checks))
+    return 0 if ready(checks) else 1
 
 
 def _context(settings: dict, quiet: bool, *, fresh: bool, recorder: RunRecorder | None = None

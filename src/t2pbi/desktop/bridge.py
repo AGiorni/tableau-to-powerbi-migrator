@@ -96,6 +96,17 @@ def desktop_exe() -> Path | None:
     return exe if exe and exe.is_file() else None
 
 
+def desktop_installed() -> Path | None:
+    """Where Power BI Desktop is installed, either kind: :func:`desktop_exe`, or the classic (MSI)
+    install the bridge CLI finds by itself. None when it isn't."""
+
+    found = desktop_exe()
+    if found is not None or sys.platform != "win32":
+        return found
+    classic = Path(os.getenv("ProgramFiles", r"C:\Program Files")) / "Microsoft Power BI Desktop" / "bin" / "PBIDesktop.exe"
+    return classic if classic.is_file() else None
+
+
 def _run(*args: str, timeout: float = 120.0) -> dict:
     exe = find_node_tool(_CLI)
     if exe is None:

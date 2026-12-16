@@ -203,6 +203,9 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        finish, open a copy in Desktop). A finished run leads with its hand-off (2026-12-15,
        DEVLOG "What a finished run hands over"): the project, the handover (shown as a page in a
        Handover tab), the ledger and the history, each with its full path and a button to open it.
+       Since 2026-12-16 (DEVLOG "The UI's banners"), a banner appears only while its problems are
+       open, one per kind, and a click lists those problems. A severity legend explains S0–S4, and
+       every S badge explains itself on hover.
        Left:
        - Verify on a real run. 2026-12-15: the owner ran Book1 from the form ($2.93 of a $3
          budget, 5 rounds); it paused once at their request and was resumed to the end. Still
@@ -217,9 +220,11 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
            hand-off panel's "More rounds" box; DEVLOG "More rounds for a finished run"). The
            open problems go first, then the ones set aside. Edits made after the run ended are
            committed before its rounds. The user can pick the problems they work on (`--problem
-           KEY`, the box's checklist): those only, until none is open (2026-12-15). Still to verify
-           on a real run: the owner starts one from Book1's box. A paused run still can't be given
-           rounds past its limit;
+           KEY`, the box's checklist): those only, until none is open (2026-12-15).
+           *(verified 2026-12-16)* On Book1's run of 2026-12-15 the owner started 2 more rounds
+           from the box, on 1 picked problem: the run's `process.json` holds the launcher's
+           `--problem=KEY` arguments, and rounds 11 and 12 took on that problem alone. A paused run
+           still can't be given rounds past its limit;
          - finish now;
          - your own edits in Desktop, committed as a "human" round (above);
          - going back to round k.
@@ -251,6 +256,41 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
          the old rubric judge.
        - Measure what a judgement costs and takes on the corpus's large dashboards (9–29 visuals),
          against the model's 120 s time limit per attempt.
+     - [ ] **The judge can't settle what it can't see** *(2026-12-16, DEVLOG "What the judge can't
+       see"; verified on Book1's run `2026-12-15_1121`)*. It compares still pictures and the page's
+       files, so whatever shows only on a hover, a click or a selection is beyond it, and its
+       answers clutter the agent's list:
+       - **Fixes it can't confirm end up set aside as real problems.** Book1's map colour and
+         fields (S2) were fixed.
+         - The map's fill and the legend card share their scale measures. Checked with DAX: no
+           filter, Region = West, Category = Technology.
+         - The map's tooltip is the "Tooltip: Profit Ratio by City" page (`visualTooltip`).
+         - The judge kept answering "does not establish that it updates", at 8 looks.
+       - **A real problem it misses.** Clicking a state on Book1's map filters the legend card,
+         which isn't in the map's `visualInteractions`. The card then reads "-0.1512 to 0.0000"
+         for Texas while the map keeps its full scale. Checked with DAX under the state's filter,
+         not by clicking. A NoFilter interaction from the map to the card would fix it.
+       - **"Still" is the default, and silence resolves.**
+         - 138 of 157 earlier findings were answered "still" (88%).
+         - A finding it doesn't mention is carried over. A finding it doesn't repeat is resolved,
+           then "comes back": 8 did.
+         - The KPI title came back in rounds 7 and 10. Its claim is about a title that follows the
+           selection, which no still picture settles.
+       - **The rounds paid for it.** 15 of 48 targets were resolved in the round that took them
+         on; rounds 1, 2 and 5 resolved none of their 5. The agents were 86% of the $5.71 spent,
+         the judge 14%.
+       - **Proposed, not decided:**
+         1. "Can't tell" as a verdict, not a problem: a "check in Desktop" list, with what to
+            click and what to expect.
+         2. Code checks for behaviour: a tooltip page bound, a legend and its colours sharing
+            measures, interactions, a measure evaluated under a filter (DAX).
+         3. Split the judge. Discovery proposes, limited to what a round changed. A verifier
+            decides, per element, on crops of both sides, with a "done when" per finding and the
+            evidence cited either way.
+         4. Use the user's per-sheet Tableau screenshots as the Tableau side of each element.
+            Today they are dropped for sheets without a page of their own (`nodes._screenshots`).
+       - **Under way:** the owner's redesign of refinement visual by visual: compare one visual,
+         fix it, check it, then the next. It lives on branch `feature/visual-cycle` (2026-12-16).
      Left from the review:
      - [x] A checkpointer, so a long run can resume (state is serializable; Desktop's pid isn't
        resumable, so a resumed run reopens it). *(Done 2026-12-14: `graph/checkpoint.py`, the
@@ -383,11 +423,12 @@ doesn't diff every file.
   untick visible worksheets nobody uses: the workbook can't say whether a visible sheet is a view
   people open or one the author forgot to hide. Hidden sheets need no screenshots, since they have
   no page.
-- [ ] **Book1's data lives outside the repo.** *(verified 2026-11-27)* `Book1.twb` reads
-  `sample_-_superstore.xls` from an absolute path in one developer's Downloads folder, and the
-  migrated model's `File.Contents` points at the same path, so rendering Book1 (`--render`,
-  `--refine`) works only on that machine. Option: commit the public Superstore file under `samples/Book1/data/`
-  and point the workbook there — check Tableau's terms for redistributing it first.
+- [x] **Book1's data lives outside the repo.** *(verified 2026-11-27; resolved 2026-12-16, DEVLOG
+  "Clone, set up, run Book1")* The file is in `samples/Book1/data/`, and the workbooks read it by
+  a relative path. The migration finds data files as Tableau does for a moved workbook
+  (`ingest/data_files.py`): at the saved path, beside the workbook, or in a `data` folder beside
+  it. Tableau publishes no terms for the Superstore file, and its website terms forbid
+  distributing its materials without permission; the owner decided to commit it (2026-12-16).
 - [ ] **A blank panel in Book1's "Sales by segment" small multiples.** *(seen 2026-11-26, not yet
   investigated)* The Desktop screenshot shows a fourth, unlabelled panel below the three segments
   — probably rows with an empty Segment. Tableau shows three.
@@ -440,6 +481,10 @@ doesn't diff every file.
   belong to dashboard interactivity (bookmarks, buttons), not to data visuals.
 
 ## Known gaps in Tableau migration
+
+- [ ] **An out-of-date skip message.** *(verified 2026-12-16)* The "no mappable fields" warning
+  (`mapping/visual_mapper.py`, `map_visuals`) still gives "a map or Measure Names sheet" as
+  examples, but both are mapped now. Change the examples to what is really skipped.
 
 - [ ] **Sheet swaps: the toggle isn't migrated.** *(seen 2026-12-09, DEVLOG "A layout stage")*
   hr_attrition shows its attrition trend monthly, and buttons swap in the weekly, quarterly and
@@ -624,6 +669,11 @@ looks different.
     the spacer from Text-mark tables;
   - member aliases: visuals would bind `<name> (alias)` columns (Tableau's member aliases, 13/14
     workbooks), -85 checks and 3 Book1 oracle checks. That code waits in `stash@{0}`.
+- [ ] **Other LLM providers?** *(2026-12-16)* t2pbi talks only to Azure OpenAI
+  (`llm/client.py`, `config.AzureOpenAIConfig`), so someone with an OpenAI, Anthropic or local
+  model can't run it. LangChain makes the client swappable. But the prompts, the Responses API
+  setting and the prices were tuned on Azure's GPT models, and refinement needs a model that takes
+  tool calls and images. Raised while making the repo runnable by others.
 - [ ] **Reject a qualified reference to a column that doesn't exist.** *(2026-12-02)*
   `validate/dax.py` only warns on unknown references, because a Tableau formula can name source
   columns that aren't workbook fields. With packaged data, a qualified `'T'[x]` on a table we

@@ -37,7 +37,7 @@ from t2pbi.fidelity.derived import derive_expectations
 from t2pbi.fidelity.project import Page, Project
 from t2pbi.fidelity.references import match_screenshots
 from t2pbi.graph.state import MigrationContext, MigrationState, Pause
-from t2pbi.ingest import extracts, load_workbook
+from t2pbi.ingest import data_files, extracts, load_workbook
 from t2pbi.ir.powerbi_ir import PBIMeasure
 from t2pbi.ir.tableau_ir import strip_brackets
 from t2pbi.llm.events import report_progress, report_unusable
@@ -108,7 +108,8 @@ from t2pbi.validate.report_refs import check_report_references
 
 
 def ingest(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
-    """Read the .twb/.twbx and parse it into the Tableau IR.
+    """Read the .twb/.twbx and parse it into the Tableau IR, with its data files found on this
+    machine (``ingest/data_files.py``: beside the workbook, as Tableau looks for them).
 
     The graph's entry, so it also enforces what every run needs: a chat model. t2pbi has no
     no-LLM mode; tests and offline scoring pass ``t2pbi.llm.NoAnswerChat``. Refinement also needs
@@ -125,13 +126,17 @@ def ingest(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
         raise ValueError("Refinement needs the validators and Power BI Desktop: their evidence decides what is kept.")
     workbook = parse_workbook(load_workbook(state.input_path))
     report = MigrationReport()
-    if not runtime.context.use_packaged_data and extracts.packaged_extracts(workbook, state.input_path):
+    packaged = extracts.packaged_extracts(workbook, state.input_path)
+    if packaged and not runtime.context.use_packaged_data:
         report.add(
             IssueSeverity.INFO, "ingest", "extract",
             "The package also carries its data as a Tableau extract. The model keeps the workbook's "
             "own connections (the live source); for a preview with the packaged data instead, run "
             "with --use-packaged-data.",
         )
+    # A source whose packaged extract will be unpacked needn't be found: its data comes from there.
+    unpacking = packaged if runtime.context.use_packaged_data else {}
+    workbook = data_files.locate(workbook, state.input_path, report, skip=unpacking)
     return {"workbook": workbook, "issues": report.issues}
 
 

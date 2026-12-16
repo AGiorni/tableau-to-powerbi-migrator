@@ -9,7 +9,144 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
-## 2026-12-16 — The UI's banners: open problems only, one per kind, and a click lists them
+## 2026-12-16 — Clone, set up, run Book1
+
+**The aim (the owner's).** A colleague clones the repo, enters their own Azure OpenAI deployment
+and runs t2pbi on their machine. Three things stood in the way:
+- **Book1's data wasn't in the repo.** Its workbook named the Excel file by a path in the
+  owner's Downloads folder, so the migrated model loaded nothing anywhere else.
+- **Setup was a dozen manual steps:** Python, Node, .NET, two `npm ci`, a UI build, a
+  `dotnet publish`, `.env` and the EULA.
+- **The CLI's checks stop at the first missing group** (validators, then Desktop's tools, then
+  the LLM). A newcomer fixes one, tries again, and meets the next.
+
+**The decisions:**
+- **Book1 is the only example shipped** (the owner's decision). The Tableau Public workbooks of
+  `samples/local/` belong to their authors, and this repo is public. Book1 carries its
+  screenshots, and now its data, `samples/Book1/data/sample_-_superstore.xls`. Tableau publishes
+  no terms for that file, and its website terms forbid distributing its materials without
+  permission. The owner decided to commit it anyway.
+- **A setup script, not Docker.** Every run opens its project in Power BI Desktop, which needs a
+  signed-in Windows session with a real window. A Linux container can't run it, and a Windows
+  container has no desktop for it. `scripts/setup.ps1`:
+  - checks the prerequisites and offers winget for what's missing, asking first, with no
+    `--accept-*` flag, so winget shows each package's agreements;
+  - installs or builds each piece, skipping what's up to date;
+  - fills the empty lines of `.env`, the key typed hidden;
+  - ends with `t2pbi check`.
+
+  It runs in Windows PowerShell 5.1, the one every Windows has. The EULA line is written only if
+  the person types `yes`, so the operator accepts it, not code.
+- **`t2pbi check` lists every missing piece at once,** each with how to get it (`check.py`). It
+  reuses `missing_validators()` and `missing_desktop()`, so it can't disagree with what a run
+  refuses. It adds the prerequisites themselves: Python, git, Node, the .NET 8 runtime, Desktop
+  installed, the UI, the LLM's test call. It prints whether a setting is there, never its value.
+- **Data files are found as Tableau finds them** (`ingest/data_files.py`, in the `ingest` node).
+  The order:
+  1. the saved path (relative to the workbook if relative);
+  2. the same name beside the workbook;
+  3. in a `data` folder beside it.
+
+  A file found gets its full path, since Power Query's `File.Contents` needs one. A file found
+  nowhere keeps its saved path with a warning: the project still opens, without its rows. The
+  workbooks now say `data/sample_-_superstore.xls`, which also takes the owner's user name out
+  of them.
+- **CI runs `setup.ps1 -NonInteractive`** instead of its own install steps, so each CI run proves
+  the script on a clean Windows.
+
+**Found on the way:**
+- **From PowerShell, call `npm.cmd`, never `npm`.**
+  - The trap: in PowerShell, `npm` resolves to `npm.ps1`, the wrapper Node installs. It re-reads
+    the text of the line that called it, cuts the length of the name it was called by off the
+    front, and runs what's left.
+  - What happened: setup's first run in a fresh clone called it as `& $exe @arguments` and lost
+    "& $". npm read `exe ci`, completed `exe` to `exec`, and fetched and ran a registry package
+    named `ci`.
+  - Why no harm came of it: that package (MIT, by a known author) happens to run `npm ci`. Then
+    `npm run build` became `npm exec run build`; npm fetched the `run` package's manifest, found
+    no program in it, and failed.
+  - The fix: `npm.cmd` passes its arguments as given. The stray package was removed from npm's
+    cache.
+- **The validator needs the .NET 8 runtime, not just an SDK from 8 on.** `tmdl-validate` targets
+  `net8.0` and is framework-dependent, and .NET doesn't roll forward to a new major version.
+  This machine builds it with the 9 SDK and runs it on a separately installed 8 runtime. So the
+  check asks for the 8 runtime, and setup accepts any SDK from 8 on.
+- **A stale `PBI_DESKTOP_PATH` is harmless.** The owner's named a Store folder that an update had
+  renamed. `bridge.desktop_exe()` ignores a path that names no file and looks the Store install
+  up, so the check passes it with a note rather than failing.
+
+**Verified:**
+- `snapshot_outputs.py` before and after: only the Excel path in Book1's and Book1_hidden's
+  Orders and Returns tables changed, and superstore gained the new warning for `/data/orders.csv`.
+  The snapshot now masks the repo's folder (`<repo>`), which differs between checkouts.
+- `fidelity.py --local`: 2895/3249 derived checks and 826 validator errors, as before.
+- `setup.ps1` in a fresh clone of the branch, in Windows PowerShell 5.1:
+  - From nothing, it built everything and took the endpoint and deployment from piped answers.
+    The hidden key prompt reads the console, not piped input, so the questions after it (key,
+    reasoning model, prices, EULA) weren't tested this way.
+  - Run again with `-NonInteractive`, it skipped every step (16 s), and `t2pbi check` named the
+    missing EULA.
+  - With the owner's settings copied in, `t2pbi check` passed, the LLM's test call included.
+- A first pass of Book1 from that clone, 4 model calls, $0.01. Both tables read
+  `<clone>\samples\Book1\data\sample_-_superstore.xls`, and Desktop opened the project and loaded
+  its data, with no error.
+
+## 2026-12-16 — The architecture diagram is for reading at a glance
+
+**The owner's decision.** The graph on `docs/architecture.html` had become too cluttered to follow.
+It is there to understand at a glance what goes on, not to copy the LangGraph graph exactly.
+
+**What changed:**
+- Four nodes are no longer drawn:
+  - `stop_without_llm`: that the whole run needs an LLM is enough to know;
+  - `extend_refine`: more rounds for a finished run;
+  - `prepare_workspace`: the git baseline and the screenshots matched to pages;
+  - `close_desktop`: reached only by `open_desktop`'s route that skips refinement.
+- Their routes go with them. One arrow, `open_desktop` → `fix_layout` (refine), is drawn across
+  `prepare_workspace`.
+- `pause` moved beside `open_desktop`; in its old place, `fix_layout`'s reopen route crossed it.
+
+**How.** The spec still lists every node and route, so the tests still hold it to the graph, and
+each node's card and the state tables are complete. A node is marked `"hidden"`; `shortcuts` draws
+a route across it, and a new test checks that it stands for real routes. A line under the drawing
+names what isn't drawn, each name opening its card.
+
+## 2026-12-16 — What the judge can't see, and a redesign visual by visual
+
+**What prompted it.** One of Book1's set-aside problems was an S2 on the map's colour:
+`Executive Overview::judge: sheet 'profit ratio by geography' colour`. The owner asked whether it
+was a problem at all, or a fix our checks can't confirm.
+
+**What was found** (Book1's run `2026-12-15_1121`, checked with DAX on the open model):
+- **The fix was right.** The map's fill and its legend card share their scale measures. Their
+  minimum and maximum match with no filter, with Region = West and with Category = Technology.
+  - The sibling "fields" problem was false too: the map's tooltip is the "Tooltip: Profit Ratio
+    by City" page (`visualTooltip`).
+  - Since round 5 the judge had answered "does not establish that it updates" at 8 looks.
+- **A real problem the judge can't see.** Clicking a state on the map filters the legend card,
+  so the card reads "-0.1512 to 0.0000" for Texas while the map keeps its full scale. Checked
+  under the state's filter, not by clicking.
+- **The judge's answers stick.**
+  - 138 of 157 earlier findings were answered "still" (88%).
+  - A finding it doesn't mention is carried over. A finding it doesn't repeat counts as resolved
+    and later "comes back" (8 did). The KPI title came back in rounds 7 and 10: the finding is
+    about a title that follows the selection, which no still picture settles.
+- **The rounds did little.** 15 of 48 targets were resolved in the round that took them on.
+  Rounds 1, 2 and 5 resolved none of their 5. The agents were 86% of the $5.71 spent, the judge
+  14%.
+  - The agent fixing problems has no tool to look at what it changed. Its round summaries say
+    "Desktop rendering was not verified".
+  - Each round spread its 5 targets over 4 or 5 visuals.
+
+**The owner's decision.** Refinement is to be redesigned visual by visual. For each visual:
+compare the Tableau sheet with the Power BI visual, fix it, check it independently, then go to
+the next. The work happens in parallel on `feature/visual-cycle`; this branch keeps the rounds.
+
+The details, and the proposals not yet decided ("can't tell" as a verdict, code checks for
+behaviour, a verifier apart from discovery), are in BACKLOG, "The judge can't settle what it
+can't see".
+
+## 2026-12-16 — The UI's banners: open problems only, one per kind, and a click lists them; a severity legend
 
 **What prompted it.** After 12 rounds, Book1's run page had 13 "Came back in round N" banners
 above the tabs.
@@ -30,6 +167,13 @@ above the tabs.
 
 The run-level banners (a round that resolved nothing, a used-up call budget, LLM trouble) are
 unchanged.
+
+**A severity legend** (the owner's request, the same day). A new user didn't know what S1–S4
+mean.
+- A legend sits under the problem filters and above a page's judge findings.
+- Every S badge explains itself on hover ("S4, looks different: …").
+- The words are in `ui/words.py` (`SEVERITIES`, `SEVERITY_NOTE`), taken from the scale the judge
+  is given. `test_ui_words` checks that they cover S0–S4, the range a problem's severity allows.
 
 **Verified:**
 - `test_ui_runs`: one banner per kind with its keys, and none once its problems are no longer

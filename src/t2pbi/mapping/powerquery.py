@@ -53,7 +53,7 @@ def build_m_source(
 
 
 def _csv(connection: TableauConnection, columns: list[PBIColumn]) -> str:
-    path = _file_path(connection)
+    path = connection.file_path
     steps = [
         (
             f'Source = Csv.Document(File.Contents("{_esc(path)}"), '
@@ -105,7 +105,7 @@ def csv_file_source(
 
 
 def _excel(connection: TableauConnection, relation: TableauRelation, columns: list[PBIColumn]) -> str:
-    path = _file_path(connection)
+    path = connection.file_path
     sheet = relation.name
     # Match by name across any kind (Sheet/Table/DefinedName); a hardcoded Kind="Sheet" fails
     # when the workbook exposes the data as an Excel table or named range.
@@ -159,16 +159,6 @@ def _db(
         "in\n"
         "    Navigation"
     )
-
-
-def _file_path(connection: TableauConnection) -> str:
-    filename = connection.filename or ""
-    directory = connection.directory
-    if directory and not filename.startswith(("/", "\\")) and ":" not in filename:
-        sep = "/" if "/" in directory else "\\"
-        trimmed = directory.rstrip("/\\")
-        return f"{trimmed}{sep}{filename}"
-    return filename
 
 
 def _schema_item(

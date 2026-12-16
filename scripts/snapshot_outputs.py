@@ -9,7 +9,9 @@ DAX answer per formula is broken (forcing the repair loop) and whose visual-rout
 valid; and with a fake LLM whose router answers are garbage (forcing the fallback). Every emitted
 file and every report issue is recorded. Random ids (page/visual folder names, GUIDs) are masked
 and issues are compared as a sorted multiset, so two runs of the same code produce identical
-snapshots. External validation is off: it measures the environment, not our output.
+snapshots. The repo's own folder is masked too (``<repo>``): a sample's data file is read by its
+full path, which differs between checkouts. External validation is off: it measures the
+environment, not our output.
 """
 
 from __future__ import annotations
@@ -27,7 +29,8 @@ from types import SimpleNamespace
 from t2pbi.graph import MigrationContext, migrate
 from t2pbi.llm import NoAnswerChat
 
-_SAMPLES = Path(__file__).resolve().parents[1] / "samples"
+_REPO = Path(__file__).resolve().parents[1]
+_SAMPLES = _REPO / "samples"
 _IDS = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{20}\b"
 )
@@ -55,17 +58,21 @@ class _FakeChat:
         return SimpleNamespace(content=dax[:-1] if attempt == 0 else dax)
 
 
+def _mask(text: str) -> str:
+    for root in (str(_REPO), _REPO.as_posix(), json.dumps(str(_REPO))[1:-1]):
+        text = text.replace(root, "<repo>")
+    return _IDS.sub("<id>", text)
+
+
 def _normalize(out_dir: Path, issues) -> dict:
     files = sorted(
-        _IDS.sub("<id>", p.relative_to(out_dir).as_posix())
-        + "\n"
-        + _IDS.sub("<id>", p.read_text(encoding="utf-8"))
+        _mask(p.relative_to(out_dir).as_posix()) + "\n" + _mask(p.read_text(encoding="utf-8"))
         for p in out_dir.rglob("*")
         if p.is_file()
     )
     return {
         "files": files,
-        "issues": sorted(json.dumps(i.model_dump(mode="json"), sort_keys=True) for i in issues),
+        "issues": sorted(_mask(json.dumps(i.model_dump(mode="json"), sort_keys=True)) for i in issues),
     }
 
 

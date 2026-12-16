@@ -14,7 +14,9 @@ The graph is the only way a migration runs, from the CLI and from tests alike.
 ```mermaid
 graph TD
     START([start]) --> ingest
-    ingest --> map_model
+    ingest -.->|source_connections| map_model
+    ingest -.->|packaged_data| unpack_extracts
+    unpack_extracts --> map_model
     map_model -.->|translate| translate_expressions
     map_model -.->|nothing_to_translate| map_visuals
     translate_expressions --> validate_expressions
@@ -57,7 +59,10 @@ graph TD
     reconcile -.->|pause| pause
     START -.->|more rounds| extend_refine
     extend_refine -.->|round| plan_round
+    extend_refine -.->|done| finalize_refine
     extend_refine -.->|pause| pause
+    START -.->|cut off mid-step| recover
+    recover -.->|again from its start| STEP([the step it was cut off in])
     pause -.->|resume or finish| translate_expressions & map_visuals & assemble & open_desktop & close_desktop & plan_round & sync_desktop & finalize_refine
 ```
 
@@ -99,32 +104,100 @@ Working end to end on the sample workbooks:
   their layout are described in [samples/README.md](samples/README.md). `--local` scores a
   corpus of your own workbooks (`samples/local/`, gitignored) on checks derived from each
   workbook, with no oracle needed.
+- **Refinement** (`--refine`): after the first pass, agents fix what it got wrong, in rounds,
+  checked in Power BI Desktop.
+  - A layout agent makes every visual readable.
+  - A visual judge compares each page with your Tableau screenshots.
+  - A developer agent fixes the most severe problems on the list, and each round is a git
+    commit.
+  - A run can have a budget. It pauses and resumes, recovers from a crash, and a finished run can
+    be given more rounds.
+- **The supervisor UI** (`t2pbi ui`): a local web page to start runs and watch them (what each
+  has cost, its problems and rounds, its pages beside Tableau's screenshots), then pause, stop or
+  resume them.
+
+What refinement can't see yet: behaviour (tooltips, how visuals filter each other, anything after
+a click), and whether the data Power BI loads matches Tableau's. Both are in the backlog, and a
+redesign of refinement, visual by visual, is under way on `feature/visual-cycle`.
 
 Open work is in [BACKLOG.md](BACKLOG.md); the reasoning behind past decisions is in
 [docs/DEVLOG.md](docs/DEVLOG.md). For a visual map of the pipeline, open
 [docs/architecture.html](docs/architecture.html) in a browser.
 
-## Quick start
+## Try it on Book1
+
+You need Windows and an Azure OpenAI deployment that takes tool calls and images (the
+refinement agents use both). The setup script installs the rest.
+
+```powershell
+git clone https://github.com/AGiorni/tableau-to-powerbi-migrator.git
+cd tableau-to-powerbi-migrator
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+```
+
+(`-ExecutionPolicy Bypass` runs this one script without changing the machine's policy.)
+
+The script:
+1. Checks Python 3.11+, Node.js, .NET 8, git and Power BI Desktop. It offers to install what's
+   missing with winget, asking first; then open a new terminal and run it again.
+2. Installs t2pbi into `.venv`, Microsoft's pinned Power BI tools, the TMDL validator and the
+   supervisor UI.
+3. Asks for your Azure OpenAI endpoint, deployment and key (hidden as you type; leave the key
+   empty to sign in with `az login`). It writes them to `.env`, which git ignores.
+4. Asks whether you accept the EULA of Microsoft's Power BI Authoring MCP server, which t2pbi
+   needs. It writes your acceptance only if you type `yes`.
+5. Ends with `t2pbi check`, which lists everything the machine still lacks, each with how to get
+   it.
+
+Run the script again at any time: it skips what's done. `.\.venv\Scripts\t2pbi check` alone
+says what's missing.
+
+Then, once, open Power BI Desktop, sign in and close it. Start the supervisor UI:
+
+```powershell
+.\.venv\Scripts\t2pbi ui
+```
+
+In the page, choose **New migration**:
+- **Tableau workbook:** `samples\Book1\Book1.twb`, a small Superstore dashboard (use Browse).
+  Its data is in the repo, in `samples\Book1\data\`.
+- **Screenshots folder:** `samples\Book1\screenshots`.
+- **Refine:** on.
+- **Budget:** 3. A budget needs the model's prices in `.env`; the script asks for them.
+
+Expect about an hour and about $3 for five rounds of fixes. That's from Book1's runs so far;
+another model may do better or worse. Power BI Desktop opens and closes by itself during the
+run: leave it be.
+
+## Install by hand
+
+Or set up each piece yourself. `scripts\setup.ps1` does the same, plus the `extract` extra and
+the supervisor UI's page:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-copy .env.example .env    # then fill in your settings (Azure OpenAI, Power BI Desktop path)
+pip install -e ".[dev,ui]"
+copy .env.example .env    # then fill in your settings (Azure OpenAI, the EULA)
 pytest
 ```
 
+The extras: `dev` (pytest, ruff), `ui` (the supervisor UI's server; its tests need it too),
+`extract` (`--use-packaged-data`), `trace` (Phoenix traces).
+
 Settings and secrets live in `.env` (gitignored); `.env.example` lists them all. Real
-environment variables take precedence over the file.
+environment variables take precedence over the file. With Azure OpenAI configured there, one
+test (`test_live_translation_smoke`) calls it on every full test run.
 
 Required: every written project is validated and then opened in Power BI Desktop, and
 `t2pbi migrate` won't start without the tools for both:
 - Microsoft's pinned Power BI tools (`npm ci` in `tools/`, needs Node.js): `powerbi-report-author`
   validates the report, the Desktop Bridge opens Desktop, and the Authoring MCP server loads the
   data and checks the measures.
-- The TMDL validator for the model (needs a .NET 8 or later SDK).
-- Power BI Desktop on Windows, signed in once. For the Microsoft Store version, set
-  `PBI_DESKTOP_PATH` in `.env` to its `PBIDesktop.exe`.
+- The TMDL validator for the model: built with a .NET 8 or later SDK, it runs on the .NET 8
+  runtime.
+- Power BI Desktop on Windows, signed in once. t2pbi finds both the classic and the Microsoft
+  Store install.
 - Your acceptance of the Authoring MCP server's EULA
   (https://go.microsoft.com/fwlink/?LinkId=2381247): set `PBI_MODELING_MCP_ACCEPT_EULA=true` in
   `.env`. t2pbi never accepts it for you.
@@ -132,7 +205,10 @@ Required: every written project is validated and then opened in Power BI Desktop
 ```powershell
 cd tools; npm ci; cd ..
 dotnet publish tools\tmdl-validate -c Release -o tools\tmdl-validate\bin\publish
+t2pbi check    # what's still missing, all at once
 ```
+
+## Running migrations
 
 Every run proves the project opens: Desktop opens it, loads its data and has its engine check
 every measure (about a minute on Book1). A project Desktop refuses is an error in the report,
@@ -148,7 +224,10 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --report .\out\report.json
 ```
 
 The model keeps each workbook's own connections, so the migrated report refreshes from the
-same live source. A packaged workbook (`.twbx`) may also carry its data as a Tableau extract;
+same live source. A data file (CSV, Excel) is read from the path the workbook saved; if it isn't
+there, from beside the workbook or from a `data` folder beside it, as Tableau looks for a moved
+workbook's files (Book1 reads `samples\Book1\data\` this way). A file found nowhere is a warning
+in the report: the project opens without that table's rows. A packaged workbook (`.twbx`) may also carry its data as a Tableau extract;
 for a preview or testing when that source can't be reached (e.g. a workbook downloaded from
 Tableau Public, whose connection names a file on its author's machine), `--use-packaged-data`
 unpacks each extract table to `<out>\data\*.csv` and loads those instead. That's a snapshot that
