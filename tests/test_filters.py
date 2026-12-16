@@ -1,5 +1,5 @@
 """Worksheet filters: parsed from the Filters shelf, typed by the model column, written as
-visual-level filters (Categorical In / Not In, TopN). Seen across the Tableau Public corpus:
+visual-level filters (Categorical In / Not In, TopN, Advanced for ranges). Seen across the Tableau Public corpus:
 australian_skills' "Top 20 Demand vs Shortage" (Top 20 by SUM), member lists everywhere."""
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ import pytest
 
 from t2pbi.emit.pbir_writer import build_visual_json
 from t2pbi.ingest import load_workbook
-from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIModel, PBITable
+from t2pbi.ir.powerbi_ir import PBIColumn, PBIDataType, PBIMeasure, PBIModel, PBITable
 from t2pbi.mapping.model_mapper import map_model
 from t2pbi.mapping.report import MigrationReport
 from t2pbi.mapping.visual_mapper import _filter_literal, map_visuals
@@ -274,3 +274,100 @@ def test_filter_literals_follow_the_column_type():
     assert _filter_literal("#2018-03-01 00:00:00#", PBIDataType.DATE_TIME) == "datetime'2018-03-01T00:00:00'"
     assert _filter_literal(None, PBIDataType.STRING) == "null"
     assert _filter_literal('"x"', PBIDataType.INT64) is None
+
+
+# --- Ranges of values (quantitative filters) -------------------------------------------------
+
+
+def _range(column: str, low: str | None = None, high: str | None = None, included: str = "in-range") -> str:
+    ends = "".join(f"<{tag}>{value}</{tag}>" for tag, value in (("min", low), ("max", high)) if value)
+    return f"<filter class='quantitative' column='[ds].[{column}]' included-values='{included}'>{ends}</filter>"
+
+
+def _range_model(ratio: str = "DIVIDE(SUM('Orders'[Profit]), SUM('Orders'[Sales]))") -> PBIModel:
+    model = _model()
+    model.tables[0].columns.append(PBIColumn(name="Called", data_type=PBIDataType.DATE_TIME, source_column="Called"))
+    model.tables[0].measures.append(PBIMeasure(name="Ratio", expression=ratio))
+    return model
+
+
+def _filters(tmp_path, xml: str, model: PBIModel | None = None):
+    report = MigrationReport()
+    visual = map_visuals(_workbook(tmp_path, xml), model or _range_model(), report)[0].visuals[0]
+    return visual, [i.message for i in report.issues if "Filters not migrated" in i.message]
+
+
+@pytest.mark.parametrize(("xml", "kind", "values"), [
+    # Book1: the ends are the exact values of two marks, rounded outwards so both stay.
+    (_range("usr:Ratio:qk", "-0.32850205586275333", "0.36983661545120106"), "between",
+     ["-0.3285020559D", "0.3698366155D"]),
+    (_range("usr:Ratio:qk", "71.099999999999994", "4039.7000000000003"), "between", ["71.1D", "4039.700001D"]),
+    (_range("sum:Sales:qk", "2", "8"), "between", ["2.0D", "8.0D"]),
+    (_range("usr:Ratio:qk", low="0"), "at_least", ["0.0D"]),
+    (_range("none:Sales:qk", high="1000000"), "at_most", ["1000000.0D"]),
+    (_range("none:Year:qk", "2018.5", "2020.5"), "between", ["2019L", "2020L"]),  # whole numbers only
+    (_range("none:Called:qk", "#2020-10-01#", "#2020-10-30#"), "between",
+     ["datetime'2020-10-01T00:00:00'", "datetime'2020-10-30T00:00:00'"]),
+    (_range("none:Called:qk", included="null"), "include", ["null"]),
+    (_range("none:Called:qk", included="non-null"), "exclude", ["null"]),
+])
+def test_a_range_of_values_is_a_filter(tmp_path, xml, kind, values):
+    visual, unmigrated = _filters(tmp_path, xml)
+    assert [(f.kind, f.values) for f in visual.filters] == [(kind, values)]
+    assert not unmigrated
+
+
+@pytest.mark.parametrize("xml", [_range("sum:Sales:qk", included="all"), _range("sum:Sales:qk")])
+def test_a_range_that_keeps_everything_is_no_filter(tmp_path, xml):
+    visual, unmigrated = _filters(tmp_path, xml)
+    assert not visual.filters and not unmigrated
+
+
+@pytest.mark.parametrize(("xml", "ratio", "why"), [
+    (_range("none:Region:qk", "1", "2"), "1", "on a string column"),
+    (_range("none:Sales:qk", "#2020-10-01#"), "1", "on a double column"),
+    (_range("usr:Ratio:qk", "0", "1", "in-range-or-null"), "1", "keeps nulls too"),
+    (_range("none:Ratio:qk", "0", "1"), "1", "its none values"),  # tested per row, but a measure here
+    # A measure left BLANK() is 0 to the filter: it would empty the visual, or do nothing.
+    (_range("usr:Ratio:qk", "2", "8"), "BLANK()", "isn't translated"),
+])
+def test_a_range_that_cannot_be_expressed_is_reported(tmp_path, xml, ratio, why):
+    visual, unmigrated = _filters(tmp_path, xml, _range_model(ratio))
+    assert not visual.filters
+    assert len(unmigrated) == 1 and why in unmigrated[0]
+
+
+def test_a_range_on_a_measure_is_written_on_the_measure(tmp_path):
+    visual, _ = _filters(tmp_path, _range("usr:Ratio:qk", "-0.5", "0.5"))
+    (flt,) = build_visual_json(visual)["filterConfig"]["filters"]
+
+    assert flt["type"] == "Advanced" and "Measure" in flt["field"]
+    both = flt["filter"]["Where"][0]["Condition"]["And"]
+    assert [both[side]["Comparison"]["ComparisonKind"] for side in ("Left", "Right")] == [2, 4]
+    assert both["Left"]["Comparison"]["Left"]["Measure"]["Property"] == "Ratio"
+
+
+def test_an_open_range_leaves_blanks_out(tmp_path):
+    # web_traffic keeps changes of 0 or more: a blank compares as 0 in Power BI, and Tableau drops it.
+    visual, _ = _filters(tmp_path, _range("usr:Ratio:qk", low="0"))
+    (flt,) = build_visual_json(visual)["filterConfig"]["filters"]
+
+    both = flt["filter"]["Where"][0]["Condition"]["And"]
+    assert both["Left"]["Comparison"]["ComparisonKind"] == 2
+    blank = both["Right"]["Not"]["Expression"]["Comparison"]
+    assert blank["ComparisonKind"] == 0 and blank["Right"] == {"Literal": {"Value": "null"}}
+
+
+def test_a_range_on_every_sheet_of_a_datasource_filters_each_sheet(tmp_path):
+    # Book1: the profit ratio slider applies to "all using this data source".
+    twb = tmp_path / "x.twb"
+    sheet = ("<worksheet name='{name}'><table><view><datasources><datasource name='ds' /></datasources></view>"
+             "<panes><pane><mark class='Bar' /></pane></panes>"
+             "<rows>[ds].[none:Region:nk]</rows><cols>[ds].[sum:Sales:qk]</cols></table></worksheet>")
+    twb.write_text(
+        "<?xml version='1.0' encoding='utf-8' ?>"
+        "<workbook xmlns:user='http://www.tableausoftware.com/xml/user'><worksheets>"
+        + sheet.format(name="A") + sheet.format(name="B") + "</worksheets><shared-views><shared-view name='ds'>"
+        + _range("usr:Ratio:qk", "-0.3", "0.4") + "</shared-view></shared-views></workbook>", encoding="utf-8")
+    for ws in parse_workbook(load_workbook(twb)).worksheets:
+        assert [(f.field.field, f.kind, f.low, f.high) for f in ws.filters] == [("Ratio", "interval", "-0.3", "0.4")]

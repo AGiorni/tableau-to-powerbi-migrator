@@ -9,6 +9,36 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-16 — Range filters: Tableau's quantitative filters, as visual-level filters
+
+**The bug.** The parser skipped every `<filter class='quantitative'>`, and the report didn't say so.
+In Book1, every sheet keeps only `profit ratio` between -0.3285 and 0.3698, so Power BI's sales charts
+showed points that Tableau hides. Refinement saw wrong values, and the agent tried to fix them with
+axis settings.
+
+**What Tableau does.** It tests a raw field (`none:`) on each row, and an aggregate (`usr:`, `sum:`)
+on each mark. Book1's source file proves the second: dropping each month, category and
+profitable/unprofitable point whose ratio is out of range removes 49 of 286 points and leaves sales of
+2,117,485, exactly the total on Tableau's sheet. Without the filter it is 2,326,534.
+
+**The decision.** The range becomes a visual-level filter: on the column for a raw field, on the
+measure for an aggregate. Power BI tests a measure filter on each point the visual draws, at the
+visual's own level of detail, so it matches a mark. In detail:
+- **Long fractions are rounded outwards, to 10 digits.** Tableau saves a slider's end as the exact
+  value of the mark there, and Power BI's sum of the same rows can differ in the last digit. Exact
+  bounds could drop that mark: on Book1's map, New Brunswick.
+- **A one-sided range also says "is not blank".** A blank compares as 0, so "at least 0" would keep it.
+- **An untranslated calculation gets no filter.** It is `BLANK()`, so a range on it could hide the
+  whole visual. The report says the filter was left out.
+
+**Verified** in Desktop, on copies of a Book1 run (first pass and round 5): Technology in November 2026
+drops from about 50K to about 36K, as in Tableau, the KPI totals don't change, New Brunswick stays on the map, and
+Moncton (-0.3285) stays first in the tooltip. One-sided ranges were tried on the same charts. In the
+samples' output only the filters of Book1 and Book1_hidden changed; the local corpus scores the same.
+What is still approximate or only reported is in BACKLOG.
+
+---
+
 ## 2026-12-16 — Dates from a legacy `.xls`: read the sheet twice
 
 **The bug.** On the owner's machine (en-AU), 6,064 of Book1's 10,194 order dates loaded blank and the

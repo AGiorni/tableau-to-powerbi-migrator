@@ -258,15 +258,19 @@ class TableauFilter(BaseModel):
     expression such as ``SUM([job_ads])``.
     ``range``: dates from ``low`` (included) to ``high`` (left out), ISO ``YYYY-MM-DD``.
     ``between``: the members from ``members[0]`` to ``members[1]`` in the field's order, both kept.
+    ``interval``: values from ``low`` to ``high``, both kept, as Tableau writes them (``-0.33``,
+    ``#2020-10-01#``); None leaves that side open. On a measure it keeps marks, not rows.
+    ``keeps_null``: an interval that keeps nulls too.
     """
 
     field: TableauFieldRef
-    kind: Literal["include", "exclude", "top", "bottom", "range", "between"]
+    kind: Literal["include", "exclude", "top", "bottom", "range", "between", "interval"]
     members: list[str | None] = Field(default_factory=list)
     count: int | None = None
     by: str | None = None
     low: str | None = None
     high: str | None = None
+    keeps_null: bool = False
 
 
 class TableauSet(BaseModel):

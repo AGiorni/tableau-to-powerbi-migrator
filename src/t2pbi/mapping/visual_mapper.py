@@ -18,7 +18,8 @@ counts of a logical table, bound to the ``COUNTROWS`` measure the model mapper a
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from t2pbi.ir.powerbi_ir import (
     FieldKind,
@@ -47,7 +48,7 @@ from t2pbi.ir.tableau_ir import (
 )
 from t2pbi.llm.events import report_unusable
 from t2pbi.mapping import data_colors, date_levels, kpi_labels, quick_calcs
-from t2pbi.mapping.model_mapper import row_count_measure_name
+from t2pbi.mapping.model_mapper import UNTRANSLATED_DAX, row_count_measure_name
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 from t2pbi.mapping.visual_catalog import VISUAL_CATALOG, enforce_wells
 from t2pbi.mapping.visual_decision import (
@@ -119,6 +120,8 @@ def map_visuals(
     date_fields = frozenset(strip_brackets(f.name) for ds in workbook.datasources
                             for f in [*ds.columns, *ds.calculated_fields]
                             if f.datatype in (TableauDataType.DATE, TableauDataType.DATETIME))
+    untranslated = {(t.name, f.name) for t in model.tables for f in [*t.measures, *t.columns]
+                    if (f.expression or "").strip() == UNTRANSLATED_DAX}
     tooltip_sheets = {name for ws in workbook.worksheets for name in ws.tooltip_sheets}
     dashboards_of: dict[str, list[str]] = {}
     for dash in workbook.dashboards:
@@ -189,7 +192,8 @@ def map_visuals(
         sort_field, descending = _sort_of(ws, wells, decision, column_table, measure_table, display_names)
         visual = _to_visual(decision, wells, ws.title or ws.name, sort_field, descending)
         visual.source_sheet = ws.name
-        visual.filters = _map_filters(ws, column_table, measure_table, display_names, column_types, report, formulas)
+        visual.filters = _map_filters(ws, column_table, measure_table, display_names, column_types, report, formulas,
+                                      untranslated)
         visual.data_colors, visual.color_measure = data_colors.visual_colours(
             ws, visual, lambda ref: _resolve_field(ref, column_table, measure_table, display_names),
             measure_table, column_types,
@@ -891,10 +895,12 @@ def _map_filters(
     column_types: dict[tuple[str, str], PBIDataType],
     report: MigrationReport,
     formulas: dict[str, str] | None = None,
+    untranslated: Collection[tuple[str, str]] = (),
 ) -> list[PBIFilter]:
     """The sheet's filters as visual-level filters: member lists typed as the model column is,
-    and Top/Bottom N ranked by the measure Tableau ranks by. One that can't be expressed is
-    reported, not guessed: the visual then shows more than the sheet did."""
+    Top/Bottom N ranked by the measure Tableau ranks by, and ranges of values. One that can't be
+    expressed is reported, not guessed: the visual then shows more than the sheet did.
+    ``untranslated``: (table, field) of the calculations left ``BLANK()``."""
 
     out: list[PBIFilter] = []
     skipped: list[str] = []
@@ -904,6 +910,13 @@ def _map_filters(
         ranked = _table_calc_top(ws, flt, formulas or {}, column_table, measure_table, display_names)
         if ranked is not None:
             out.append(ranked)
+            continue
+        if flt.kind == "interval" and field is not None:
+            interval = _interval(flt, field, column_types, untranslated)
+            if isinstance(interval, str):
+                skipped.append(f"{name} ({interval})")
+            else:
+                out.append(interval)
             continue
         if field is None or field.kind is not FieldKind.COLUMN:
             skipped.append(f"{name} (not a column of the model)")
@@ -944,6 +957,62 @@ def _map_filters(
         report.add(IssueSeverity.WARNING, "visual", ws.name,
                    "Filters not migrated, so the visual shows more than the sheet: " + "; ".join(skipped) + ".")
     return out
+
+
+def _interval(
+    flt: TableauFilter,
+    field: PBIFieldRef,
+    column_types: dict[tuple[str, str], PBIDataType],
+    untranslated: Collection[tuple[str, str]],
+) -> PBIFilter | str:
+    """A range of values as a filter on the column or the measure, or why it can't be one.
+
+    Tableau tests a raw field row by row, and an aggregate once per mark. Power BI does the same:
+    a filter on a column tests rows, one on a measure each point the visual draws."""
+
+    per_row = flt.field.aggregation in ("none", "attr")
+    if per_row != (field.kind is FieldKind.COLUMN):
+        return f"a range of its {flt.field.aggregation} values"
+    if (field.entity, field.property) in untranslated:
+        return "a range of a calculation that isn't translated"  # BLANK(): it could hide everything
+    if flt.keeps_null:
+        return "a range that keeps nulls too"
+    data_type = column_types.get((field.entity, field.property), PBIDataType.STRING) if per_row else None
+    low = _bound(flt.low, data_type, up=False) if flt.low else None
+    high = _bound(flt.high, data_type, up=True) if flt.high else None
+    if (flt.low and low is None) or (flt.high and high is None):
+        return f"a range of {flt.low} to {flt.high}" + (f" on a {data_type.value} column" if data_type else "")
+    if low and high:
+        return PBIFilter(field=field, kind="between", values=[low, high])
+    return PBIFilter(field=field, kind="at_least" if low else "at_most", values=[low or high or ""])
+
+
+_BOUND_DIGITS = 10
+
+
+def _bound(text: str, data_type: PBIDataType | None, up: bool) -> str | None:
+    """One end of a range as a PBIR literal; ``data_type`` is None for a measure.
+
+    Tableau saves a slider's end as the exact value of the mark at that end, and Power BI's sum of
+    the same rows can differ in the last digit: a long fraction is rounded outwards, so that mark
+    stays (Book1: New Brunswick, the lowest profit ratio on the map)."""
+
+    if _TABLEAU_DATE.match(text):
+        return _filter_literal(text, PBIDataType.DATE_TIME) if data_type in (None, PBIDataType.DATE_TIME) else None
+    try:
+        number = Decimal(repr(float(text)))
+    except ValueError:
+        return None
+    if not number.is_finite():
+        return None
+    if data_type is PBIDataType.INT64:  # whole numbers from 1.5 up are those from 2 up
+        return f"{number.to_integral_value(ROUND_FLOOR if up else ROUND_CEILING)}L"
+    if data_type not in (None, PBIDataType.DOUBLE, PBIDataType.DECIMAL):
+        return None
+    if len(number.as_tuple().digits) > _BOUND_DIGITS:
+        last_digit = Decimal(1).scaleb(number.adjusted() - _BOUND_DIGITS + 1)
+        number = number.quantize(last_digit, ROUND_CEILING if up else ROUND_FLOOR)
+    return f"{number:f}D"
 
 
 # A rank of the marks (RANK_UNIQUE(ZN([Spend]), 'desc')) or their position (INDEX()).

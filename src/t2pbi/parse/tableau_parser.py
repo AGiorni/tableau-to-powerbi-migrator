@@ -848,11 +848,10 @@ def _parse_axis_marks(ws_el: etree._Element) -> dict[str, str]:
 
 
 def _parse_filters(ws_el: etree._Element) -> list[TableauFilter]:
-    """The worksheet's categorical filters that change what it shows: member lists to keep or
-    leave out, and Top/Bottom N. A filter keeping every member, a dashboard action's filter (the
-    viewer's selection, not the author's) and forms not read yet (ranges, conditions, sets) are
-    left out; quantitative filters aren't read yet either, nor a relative-date filter without an
-    anchor (it moves with today's date)."""
+    """The worksheet's filters that change what it shows: member lists to keep or leave out,
+    Top/Bottom N, and ranges of values. A filter keeping every member, a dashboard action's filter
+    (the viewer's selection, not the author's) and forms not read yet (conditions, sets) are left
+    out, and so is a relative-date filter without an anchor (it moves with today's date)."""
 
     filters: list[TableauFilter] = []
     for flt in ws_el.findall("./table/view/filter"):
@@ -862,6 +861,11 @@ def _parse_filters(ws_el: etree._Element) -> list[TableauFilter]:
             dated = _relative_date_filter(ref, flt)
             if dated is not None:
                 filters.append(dated)
+            continue
+        if flt.get("class") == "quantitative" and ref is not None:
+            quantitative = _quantitative_filter(ref, flt)
+            if quantitative is not None:
+                filters.append(quantitative)
             continue
         if flt.get("class") != "categorical" or root is None or ref is None:
             continue
@@ -884,14 +888,16 @@ def _shared_view_filters(root: etree._Element) -> dict[str, list[TableauFilter]]
     shared: dict[str, list[TableauFilter]] = {}
     for view in root.iterfind("./shared-views/shared-view"):
         for flt in view.iterfind("./filter"):
-            group = flt.find("./groupfilter")
-            if flt.get("class") != "categorical" or group is None:
-                continue
             if any(g.get(f"{{{_USER_NS}}}ui-action-filter") for g in flt.iter("groupfilter")):
                 continue
+            group = flt.find("./groupfilter")
             target = flt.find("./target")
             ref = _parse_field_ref(target.get("field") if target is not None else flt.get("column"))
-            parsed = _categorical_filter(ref, group) if ref is not None else None
+            parsed = None
+            if ref is not None and flt.get("class") == "quantitative":
+                parsed = _quantitative_filter(ref, flt)
+            elif ref is not None and flt.get("class") == "categorical" and group is not None:
+                parsed = _categorical_filter(ref, group)
             if parsed is not None:
                 shared.setdefault(view.get("name") or "", []).append(parsed)
     return shared
@@ -921,6 +927,20 @@ def _categorical_filter(ref: TableauFieldRef, root: etree._Element) -> TableauFi
         return TableauFilter(field=ref, kind="top" if top == descending else "bottom",
                              count=int(root.get("count") or 0), by=order.get("expression"))
     return None
+
+
+def _quantitative_filter(ref: TableauFieldRef, flt: etree._Element) -> TableauFilter | None:
+    """A filter on a continuous field (``included-values``): a range from ``<min>`` to ``<max>``,
+    one of them missing when that side is open (Book1 keeps profit ratios between -0.3285 and
+    0.3698), or only nulls, or no nulls. ``all`` filters nothing."""
+
+    included = flt.get("included-values") or ""
+    if included in ("null", "non-null"):
+        return TableauFilter(field=ref, kind="include" if included == "null" else "exclude", members=[None])
+    low, high = flt.findtext("./min") or None, flt.findtext("./max") or None
+    if not included.startswith("in-range") or not (low or high):
+        return None
+    return TableauFilter(field=ref, kind="interval", low=low, high=high, keeps_null=included != "in-range")
 
 
 _PERIOD_MONTHS = {"year": 12, "quarter": 3, "month": 1}

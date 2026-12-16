@@ -710,6 +710,18 @@ looks different.
   correctness. A small set of known-answer calcs with expected DAX would turn this from a guess
   into a number.
 
+- [ ] **Range filters: what isn't the same as in Tableau yet (2026-12-16).** They are migrated
+  (DEVLOG 2026-12-16, "Range filters"), with these gaps:
+  - **A slicer can't widen them.** Like every sheet filter, a range is fixed on the visual. Where the
+    dashboard also shows it as a slicer (Book1's Order Date), the slicer only narrows it: rows dated
+    after the saved range stay hidden until the visual's filter is edited. Such a filter could go on
+    the slicer alone, as its starting selection.
+  - **No slicer for a measure.** Tableau's profit ratio slider has no Power BI equivalent: a slicer
+    needs a column. The report says so.
+  - **Blanks in a range that spans 0** stay in Power BI (a blank compares as 0); Tableau drops them.
+  - **Reported, not migrated:** a range that keeps nulls too, and "no nulls" on an aggregate.
+  - **Calculations the agent translates later** don't get their range filter back.
+
 - [ ] **An Excel table (a ListObject) in an `.xlsx` doesn't load (verified 2026-12-16).** Power
   Query hands it over with its headers in place, and our `Table.PromoteHeaders` step then makes the
   first row of data the headers: the typing step doesn't find the columns. Sheets and named ranges

@@ -86,7 +86,7 @@ def build_visual_json(visual: PBIVisual) -> dict:
 
 
 # QueryComparisonKind of each bound: 2 = GreaterThanOrEqual, 3 = LessThan, 4 = LessThanOrEqual.
-_BOUNDS = {"range": (2, 3), "between": (2, 4)}
+_BOUNDS = {"range": (2, 3), "between": (2, 4), "at_least": (2,), "at_most": (4,)}
 
 
 def filter_json(flt: PBIFilter, index: int = 0) -> dict:
@@ -110,8 +110,13 @@ def filter_json(flt: PBIFilter, index: int = 0) -> dict:
 
     column = ref(flt.field)
     if flt.kind in _BOUNDS:
-        low, high = ({"Comparison": {"ComparisonKind": kind, "Left": column, "Right": {"Literal": {"Value": v}}}}
-                     for kind, v in zip(_BOUNDS[flt.kind], flt.values, strict=True))
+        def compare(kind: int, value: str) -> dict:
+            return {"Comparison": {"ComparisonKind": kind, "Left": column, "Right": {"Literal": {"Value": value}}}}
+
+        conditions = [compare(kind, v) for kind, v in zip(_BOUNDS[flt.kind], flt.values, strict=True)]
+        if len(conditions) == 1:  # "... and is not blank": a blank compares as 0, so "at least 0" kept it
+            conditions.append({"Not": {"Expression": compare(0, "null")}})
+        low, high = conditions
         return {
             "name": new_object_name(),
             "field": field_expression(flt.field),
