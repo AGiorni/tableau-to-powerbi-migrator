@@ -710,6 +710,12 @@ looks different.
   correctness. A small set of known-answer calcs with expected DAX would turn this from a guess
   into a number.
 
+- [ ] **An Excel table (a ListObject) in an `.xlsx` doesn't load (verified 2026-12-16).** Power
+  Query hands it over with its headers in place, and our `Table.PromoteHeaders` step then makes the
+  first row of data the headers: the typing step doesn't find the columns. Sheets and named ranges
+  are fine. Fix to try in `powerquery._excel`: promote headers only when the item's `Kind` isn't
+  `Table`.
+
 ## Parked
 
 - **The pipeline can't see the data Power BI loads.** *(raised and parked 2026-12-16)*
@@ -717,9 +723,10 @@ looks different.
   - **Cause:** the source's Postal Code has 200 Canadian codes stored as text (`M7A`). The model
     types the column `int64`, as Tableau's own metadata does (`integer`, I8). The rows load, and
     those cells load blank (checked with DAX on the open model).
-  - **Book1 is fine:** Tableau also makes text in a numeric Excel column Null, and no sheet uses
-    Postal Code (only the drill path). Not confirmed: the 11 ZIP codes stored as text (`05401`),
-    which Power BI reads as 5401, may be Null in Tableau.
+  - **Book1's postal codes are fine** (its dates weren't: DEVLOG 2026-12-16, "Dates from a legacy `.xls`"): Tableau also
+    makes text in a numeric Excel column Null, and no sheet uses Postal Code (only the drill
+    path). Not confirmed: the 11 ZIP codes stored as text (`05401`), which Power BI reads as 5401,
+    may be Null in Tableau.
   - **Why nothing caught it:**
     - The `desktop` node's XMLA refresh only fails on a source error; cell conversion errors load
       blank, and the run reports "data loaded".
@@ -727,7 +734,10 @@ looks different.
       eye.
     - The same class of bug hit sales_summary before (`t`/`f` booleans blank on every row), and
       was found by hand.
-    - `Table.TransformColumnTypes` gets no culture, so text is parsed with the machine's locale.
+    - `Table.TransformColumnTypes` gets no culture, so text is parsed in the model's (`en-US`,
+      measured on an en-AU machine), whatever format the file uses.
+    - Refinement did see Book1's wrong dates (the judge, S2), but the agent can't edit a source
+      query, so it set them aside.
   - **Proposed, in order:**
     1. A data parity check after the refresh. DAX per table: rows, and per column blanks,
        distinct count, sum or min/max. Compared with Tableau's side: the packaged extract
@@ -738,7 +748,7 @@ looks different.
     3. Deterministic M fixes:
        - When Tableau is Null too, `Table.ReplaceErrorValues` to null, noted in the handover.
        - When Tableau keeps the value, fix the type.
-       - A fixed culture in the type step (en-US for the CSVs we export).
+       - For a CSV with day-first dates, the culture its dates are written in.
   - **Decision needed when picked up:** for a value Tableau drops, stay faithful (blank, the
     recommendation) or keep it (text, which differs from Tableau).
 

@@ -22,6 +22,9 @@ _M_TYPES: dict[PBIDataType, str] = {
     PBIDataType.DATE_TIME: "type datetime",
 }
 
+# Excel files Power Query reads through the Access engine (ACE) instead of its own reader.
+_LEGACY_EXCEL = (".xls", ".xlsb")
+
 
 def build_m_source(
     connection: TableauConnection | None,
@@ -106,15 +109,62 @@ def csv_file_source(
 
 def _excel(connection: TableauConnection, relation: TableauRelation, columns: list[PBIColumn]) -> str:
     path = connection.file_path
-    sheet = relation.name
-    # Match by name across any kind (Sheet/Table/DefinedName); a hardcoded Kind="Sheet" fails
-    # when the workbook exposes the data as an Excel table or named range.
+    has_values = any(c.data_type is not PBIDataType.STRING for c in columns)
+    if has_values and path.lower().endswith(_LEGACY_EXCEL):
+        return _legacy_excel(path, relation.name, columns)
     steps = [
-        f'Source = Excel.Workbook(File.Contents("{_esc(path)}"), null, true)',
-        f'Navigation = Table.SelectRows(Source, each [Name] = "{_esc(sheet)}"){{0}}[Data]',
+        f"Source = {_excel_workbook(path, headers=False)}",
+        f"Navigation = {_excel_item('Source', relation.name)}",
         "Headers = Table.PromoteHeaders(Navigation, [PromoteAllScalars=true])",
     ]
     return _finish(steps, "Headers", columns)
+
+
+def _legacy_excel(path: str, name: str, columns: list[PBIColumn]) -> str:
+    """An ``.xls`` sheet, read twice: neither read is right alone (DEVLOG 2026-12-16).
+
+    Power Query reads these files through the Access engine, which gives each column one type.
+    Read without headers, the header row makes every column text, dates in the *machine's* format:
+    the model parses them in its own culture (en-US), so a day-first machine got days and months
+    swapped, and blanks after the 12th. Read with headers, dates and numbers are real values, but
+    a column that starts with numbers loses its texts, and a header's ``.`` comes back as ``#``.
+    So names and text columns come from the first read, every other column from the second. (A
+    table of texts only needs the first one: ``_excel``'s usual query.)
+    """
+
+    texts = [c.source_column for c in columns if c.data_type is PBIDataType.STRING]
+    values = [c.source_column for c in columns if c.data_type is not PBIDataType.STRING]
+    steps = [
+        f"TextSource = {_excel_workbook(path, headers=False)}",
+        f"AsText = Table.PromoteHeaders({_excel_item('TextSource', name)}, [PromoteAllScalars=true])",
+        f"ValueSource = {_excel_workbook(path, headers=True)}",
+        f"AsValues = Table.FromColumns(Table.ToColumns({_excel_item('ValueSource', name)}), Table.ColumnNames(AsText))",
+    ]
+    if not texts:
+        return _finish(steps, "AsValues", columns)
+    steps += [
+        f"TextColumns = {_m_list(texts)}",
+        f"ValueColumns = {_m_list(values)}",
+        (
+            "Combined = Table.FromColumns(Table.ToColumns(Table.SelectColumns(AsText, TextColumns)) & "
+            "Table.ToColumns(Table.SelectColumns(AsValues, ValueColumns)), TextColumns & ValueColumns)"
+        ),
+    ]
+    return _finish(steps, "Combined", columns)
+
+
+def _excel_workbook(path: str, headers: bool) -> str:
+    return f'Excel.Workbook(File.Contents("{_esc(path)}"), {"true" if headers else "null"}, true)'
+
+
+def _excel_item(source: str, name: str) -> str:
+    # Match by name across any kind (Sheet/Table/DefinedName); a hardcoded Kind="Sheet" fails
+    # when the workbook exposes the data as an Excel table or named range.
+    return f'Table.SelectRows({source}, each [Name] = "{_esc(name)}"){{0}}[Data]'
+
+
+def _m_list(names: list[str]) -> str:
+    return "{" + ", ".join(f'"{_esc(n)}"' for n in names) + "}"
 
 
 def _finish(steps: list[str], last_step: str, columns: list[PBIColumn]) -> str:

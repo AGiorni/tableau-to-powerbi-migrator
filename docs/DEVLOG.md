@@ -9,6 +9,46 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-16 — Dates from a legacy `.xls`: read the sheet twice
+
+**The bug.** On the owner's machine (en-AU), 6,064 of Book1's 10,194 order dates loaded blank and the
+rest had day and month swapped, so both sales charts were wrong. Nothing reported it as an error.
+
+**The cause.** Power Query reads `.xls` (and `.xlsb`) through the Access engine, ACE, which gives
+each column one type. We read the sheet without declaring its headers, so the header row made every
+column text, and ACE writes dates in the machine's format: `13/09/2023`. The model then parses that
+text in its own culture, `en-US` (`model.tmdl`), not the machine's. On a month-first machine the two
+agree, which hides it.
+
+**What was measured** (Power BI Desktop, each read side by side):
+
+| Read | `.xls` | `.xlsx` |
+|---|---|---|
+| `null`, then `PromoteHeaders` (what we had) | Dates are text. Texts are complete. Names are right. | All right, except an Excel table (BACKLOG). |
+| Headers declared (`true`) | Dates and numbers are real values. A column that starts with numbers loses its texts (`05412` after `99`). A `.` in a header becomes `#`. | Dates are right. A header that is a date gets another name. |
+
+**The decision.** Neither read of an `.xls` is right alone, so `powerquery._legacy_excel` uses both:
+names and text columns from the first, every other column from the second. A table with text columns
+only keeps the usual query. `.xlsx` is unchanged: its dates were never wrong, and Microsoft advises
+against the header argument there.
+
+Rejected:
+- **Declaring the headers, alone.** It fixes Book1, but a ZIP code kept as text would load blank, and
+  a table with a column like `Cust. No` wouldn't load.
+- **A culture in the typing step.** The right one is the refreshing machine's, which M can't see:
+  `Culture.Current` gives the model's.
+
+**Verified.** In Desktop, with the generated query: Book1's dates run from 2023-01-03 to 2026-12-30
+with none blank, sales, profit and quantity totals are unchanged, and the Consumer segment's best
+months match the file's (59,728 in September 2023). One test sheet saved as `.xls`, `.xlsb` and
+`.xlsx` loads the same rows. In the samples' output, only Book1's `Orders` query changed.
+
+**A side effect:** Postal Code, a whole number in the model, now loads blank for the 11 ZIP codes the
+file stores as text (`05401`); they used to load as 5401. Not checked against Tableau; no sheet uses
+them.
+
+---
+
 ## 2026-12-16 — Clone, set up, run Book1
 
 **The aim (the owner's).** A colleague clones the repo, enters their own Azure OpenAI deployment
