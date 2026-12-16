@@ -75,6 +75,7 @@ def test_graph_shape():
         "write_handover",
         "pause",
         "recover",
+        "extend_refine",
         "__end__",
     }
     edges = {(e.source, e.target, e.data, e.conditional) for e in graph.edges}
@@ -137,6 +138,12 @@ def test_graph_shape():
     assert ("__start__", "ingest", None, True) in edges and ("__start__", "recover", None, True) in edges
     for target in ("fix_round", "assess", "sync_desktop", "open_desktop", "translate_expressions", "write_handover"):
         assert ("recover", target, None, True) in edges
+    # A finished run given more rounds (the owner's request, 2026-12-15) starts with
+    # extend_refine, which takes it back into its rounds; a pause first if its budget is spent.
+    assert ("__start__", "extend_refine", "extend", True) in edges and ("recover", "extend_refine", None, True) in edges
+    assert ("extend_refine", "plan_round", "round", True) in edges
+    assert ("extend_refine", "pause", None, True) in edges
+    assert ("extend_refine", "finalize_refine", "done", True) in edges
 
 
 def test_every_run_translates_with_the_llm(superstore_twb, tmp_path):
@@ -1154,6 +1161,9 @@ def test_the_layout_stage_runs_before_each_assessment_on_the_pages_changed(
     syncs = [i for i, step in enumerate(refine) if step == "sync_desktop"]
     assert [refine[i + 1] for i in syncs] == ["assess", "fix_layout"]  # round 1 left the page alone; round 2 didn't
     assert len(chat.layout_briefs) == 2 and f"Page '{PAGE}'" in chat.layout_briefs[0]
+    # Its second look is told what it left on the first, under the key it keeps.
+    assert "What you left on earlier looks" not in chat.layout_briefs[0]
+    assert f"- S3 layout-left: visual '{PAGE}' (open): clipped: its axis labels are cut" in chat.layout_briefs[1]
 
     workspace = Workspace(state.pbip_path)
     subjects = [subject for _sha, subject in workspace.log()]
@@ -1162,7 +1172,7 @@ def test_the_layout_stage_runs_before_each_assessment_on_the_pages_changed(
     round_0 = state.rounds[0]
     assert round_0.commit != state.refine_baseline and any(f.endswith("visual.json") for f in round_0.changed)
 
-    left = f"{PAGE}::layout-left: visual '{PAGE}' clipped"
+    left = f"{PAGE}::layout-left: visual '{PAGE}'"
     problem = next(p for p in state.problems if p.key == left)
     assert (problem.source, problem.soft, problem.severity, problem.status) == (ProblemSource.LAYOUT, True, 3, "resolved")
     assert left in state.rounds[0].open and left in state.rounds[1].open  # carried over by round 1
@@ -1210,7 +1220,7 @@ def test_the_layout_stages_leftovers_count_only_in_the_assessment_of_its_round(b
     state, context = _judging(book1_sheets_twb, tmp_path, PAGE)
     monkeypatch.setattr(nodes, "PageCapturer", FakeCapturer({PAGE: Capture(tmp_path / "x.png", settled=False, shots=5,
                                                                          change=0.1, reason="moving")}))
-    left = f"{PAGE}::layout-left: visual '{PAGE}' clipped"
+    left = f"{PAGE}::layout-left: visual '{PAGE}'"
     state = state.model_copy(update={"layout_findings": {left: (3, "cut")}, "layout_looked": [PAGE], "layout_round": 0})
 
     now = nodes.assess(state, SimpleNamespace(context=context))

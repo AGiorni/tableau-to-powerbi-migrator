@@ -29,10 +29,11 @@ from typing import Any
 
 from t2pbi.desktop.bridge import BridgeError
 from t2pbi.desktop.look import Look
+from t2pbi.fidelity.project import title_expression
 from t2pbi.observe.usage import Usage
 from t2pbi.refine.agent import AgentRun, guard, lookup, run_agent, saved_text, strict_tool
 from t2pbi.refine.layout import LayoutFailure, left_key
-from t2pbi.refine.report_files import ReportFileError, ReportFiles, title_text
+from t2pbi.refine.report_files import ReportFileError, ReportFiles
 
 # What the layout agent may leave for later, and how a problem it leaves is named.
 ASPECTS = ("too-small", "clipped", "overlap", "unreadable-text", "needs-other-type")
@@ -69,9 +70,15 @@ How to work:
 - After changing things, look again (each look reloads the page in Desktop and draws it: about 10
   seconds, a few per page) and call layout_report to see the checks.
 - What you can't fix with layout alone, record with leave: its visual, its aspect, a severity
-  (2: it shows something else than Tableau, 3: hard to read, 4: looks different) and why. Use
-  "needs-other-type" when only another visual type would fit (a one-row table as a card): another
-  agent changes types.
+  (2: it can't do its job in this type, 3: hard to read, 4: looks different) and why. One record
+  per visual. Use "needs-other-type" when only another visual type would fit (a one-row table as
+  a card): another agent changes types.
+- Record only layout: a visual that can't be read, doesn't fit, is covered, or needs another type
+  to fit. A difference in what a visual shows (its values, dates, fields, filters, what its
+  colours mean) isn't layout, whatever its size: don't record it.
+- What you left on earlier looks is listed: record again what is still so after your work (it
+  keeps its place on the problem list); what you don't record again counts as fixed. The page's
+  other problems are listed too: they are on the list already, so don't record them.
 
 Finish with ONE line: "CHANGED: <what you changed>" or "NO CHANGE: <why nothing was needed or
 possible>".
@@ -145,7 +152,7 @@ def layout_only(current: dict, new: dict) -> str | None:
                     return f'"visual.{part}"'
             if _text(before) != _text(after):
                 return "the textbox's text"
-            if title_text(before) != title_text(after):
+            if title_expression(before) != title_expression(after):  # its text, or the measure it comes from
                 return "the title's text"
             continue
         if current.get(key) != new.get(key):
@@ -238,12 +245,19 @@ def make_layout_tools(session: LayoutSession) -> list:
 
     def leave(visual: str, aspect: str, severity: int, why: str) -> str:
         """Record what you can't fix with layout alone, for the problem list: `aspect` is one of
-        too-small, clipped, overlap, unreadable-text, needs-other-type; `severity` 2, 3 or 4."""
+        too-small, clipped, overlap, unreadable-text, needs-other-type; `severity` 2, 3 or 4. One
+        record per visual: another on the same visual adds to it."""
         if aspect not in ASPECTS:
             raise ReportFileError(f"aspect must be one of {', '.join(ASPECTS)}")
         name, sheet = files.identify(page, visual)
-        key = left_key(page, sheet or name, aspect)
-        session.left[key] = (min(4, max(2, int(severity))), why.strip()[:300])
+        # Keyed by the visual alone: the aspect is the agent's word of the moment, and a problem
+        # must keep its key from round to round (Book1's leftovers changed theirs every look).
+        key = left_key(page, sheet or name)
+        rated, note = min(4, max(2, int(severity))), f"{aspect}: {why.strip()[:300]}"
+        if key in session.left:
+            earlier, said = session.left[key]
+            rated, note = min(earlier, rated), note if note in said else f"{said}; {note}"
+        session.left[key] = (rated, note)
         return f"Recorded: {key.split('::', 1)[1]}."
 
     tools = [layout_report, look, read_visual, set_position, write_visual, lookup_formatting, encode_literal, leave]
@@ -278,10 +292,13 @@ def build_layout_brief(
     references: list[Path],
     first_look: Look | None,
     look_labels: dict[str, str],
+    earlier: list[str] | None = None,
+    listed: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The first message of a page's layout conversation: the page and its purpose, the Tableau
     original, the visuals (one line each: where now, where in Tableau, data), the checks failing,
-    the Tableau screenshots and the first look."""
+    what it left on earlier looks and the page's other problems (one line each), the Tableau
+    screenshots and the first look."""
 
     width, height, display = size
     lines = [f"Page '{page}': {width:.0f} x {height:.0f}, shown {display or 'FitToPage'}." if width and height
@@ -294,6 +311,11 @@ def build_layout_brief(
                    "placed it; data: the groups it shows, about a table's rows):"), *visuals]
     lines += ["", "Layout checks failing now:"]
     lines += [f"- S{f.severity} {f.key.split('::', 1)[1]}: {f.detail}" for f in failing] or ["- none"]
+    if earlier:
+        lines += ["", ("What you left on earlier looks (record again with leave what is still so after your work; "
+                       "what you don't record again counts as fixed):"), *earlier]
+    if listed:
+        lines += ["", "The page's other problems, on the problem list already (don't record them):", *listed]
     content: list[dict[str, Any]] = [{"type": "text", "text": "\n".join(lines)}]
     for n, ref in enumerate(references[:2], 1):
         content += [{"type": "text", "text": f"'{page}' in Tableau (view {n}):"}, picture_block(ref, "high")]

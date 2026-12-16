@@ -10,8 +10,9 @@ after round without guessing: ``"<page>::<check>"``, ``"(model)::<check>"``,
 ``"(project)::opens in Desktop"``. The judge's findings are keyed by page, element and aspect
 (``"<page>::judge: sheet 'Sales' colour"``, ``"<page>::judge: page layout"``; refine.judge), the
 element an id from the Tableau workbook, which never changes. The layout stage's by page, visual
-(its sheet, else its name) and check or aspect (``"<page>::layout: visual 'Sales' too-small"``;
-``"<page>::layout-left: visual 'Sales' clipped"``, what the layout agent couldn't fix).
+(its sheet, else its name) and check (``"<page>::layout: visual 'Sales' too-small"``); what the
+layout agent couldn't fix by visual alone (``"<page>::layout-left: visual 'Sales'"``, the aspect in
+its note: the agent's word for it changed from look to look).
 
 **Severity** is on the scale the first-pass loop uses: S0 the project doesn't open or validate,
 S1 something is missing or empty, S2 it means something else, S3 it behaves or slices
@@ -49,7 +50,7 @@ REFRESH_CHECK = f"{ENGINE_CHECK}data refresh"
 UNTRANSLATED_CHECK = "untranslated: "
 JUDGE_CHECK = "judge:"
 # The layout stage's: code's layout checks (refine.layout), and what the layout agent couldn't fix
-# with layout alone (refine.layout_agent), "<page>::layout-left: visual '<x>' <aspect>".
+# with layout alone (refine.layout_agent), "<page>::layout-left: visual '<x>'".
 LAYOUT_CHECK = "layout: "
 LAYOUT_LEFT_CHECK = "layout-left: "
 
@@ -223,6 +224,17 @@ def rank(problems: Iterable[Problem]) -> list[Problem]:
 
     return sorted(
         (p for p in problems if p.status == "open" and p.actionable),
+        key=lambda p: (p.severity, -len(p.pages), p.key),
+    )
+
+
+def retryable(problems: Iterable[Problem]) -> list[Problem]:
+    """The problems set aside that the agent could still work on, in :func:`rank`'s order: what
+    the extra rounds of a run that had finished retry once no open one is left (the owner's
+    decision, 2026-12-15)."""
+
+    return sorted(
+        (p for p in problems if p.status == "parked" and p.actionable),
         key=lambda p: (p.severity, -len(p.pages), p.key),
     )
 

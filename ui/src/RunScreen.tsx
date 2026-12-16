@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  captureUrl, get, openItem, post, type Deliverable, type HandoverView, type Problem, type RunView, type Signal,
+  captureUrl, get, moreRounds, openItem, post, type Deliverable, type MoreRounds, type HandoverView, type Problem, type RunView, type Signal,
 } from "./api";
 import { clock, duration, money, since, tokens, when } from "./format";
 import { useRun, useTick } from "./hooks";
@@ -16,7 +16,7 @@ const TABS: readonly (readonly [string, string])[] = [
 
 export function RunScreen({ runKey, tab }: { runKey: string; tab?: string }) {
   const { view, error, live } = useRun(runKey);
-  const [focus, setFocus] = useState<string | null>(null);
+  const [focus, setFocus] = useState<Focus | null>(null);
 
   if (error && !view) return <section className="page"><p className="error">{error}</p></section>;
   if (!view) return <section className="page"><p className="muted">Loading…</p></section>;
@@ -27,7 +27,7 @@ export function RunScreen({ runKey, tab }: { runKey: string; tab?: string }) {
   const current = tabs.some(([k]) => k === tab) ? tab! : handover ? "handover" : "problems";
 
   const showProblem = (key: string) => {
-    setFocus(key);
+    setFocus({ key, at: Date.now() });
     go("run", runKey, "problems");
   };
 
@@ -228,6 +228,91 @@ function ResultPanel({ view }: { view: RunView }) {
       )}
       {message && <p className="error">{message}</p>}
       {opened && <p className="note">Opening <code>{opened}</code></p>}
+      {result.more && <MoreRoundsBox runKey={run.key} more={result.more} problems={view.problems} />}
+    </div>
+  );
+}
+
+// More rounds for a finished run: the open problems first, then the ones set aside (the owner's
+// rule, 2026-12-15); or only the problems the user picks (the owner's decision, the same day).
+// A run with a budget needs more of it; the default covers N rounds at what a round has cost so
+// far, rounded up to the half.
+function MoreRoundsBox({ runKey, more, problems }: { runKey: string; more: MoreRounds; problems: Problem[] }) {
+  const [act, message, busy] = useAction();
+  const [rounds, setRounds] = useState("2");
+  const [budget, setBudget] = useState<string | null>(null); // null: follow the rounds
+  const [choosing, setChoosing] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const byKey = useMemo(() => new Map(problems.map((p) => [p.key, p])), [problems]);
+  const candidates = more.candidates.map((key) => byKey.get(key)).filter((p): p is Problem => p !== undefined);
+  const chosen = candidates.filter((p) => picked.has(p.key)).map((p) => p.key);
+  const toggle = (key: string) =>
+    setPicked((before) => {
+      const after = new Set(before);
+      if (!after.delete(key)) after.add(key);
+      return after;
+    });
+  const n = Math.floor(Number(rounds));
+  const valid = n >= 1 && n <= 20;
+  const suggested = more.per_round ? Math.ceil(more.per_round * (valid ? n : 1) * 2) / 2 : 1;
+  const amount = budget ?? String(suggested);
+  const add = more.budgeted ? Number(amount) : null;
+  const ok = valid && (add === null || add > 0) && (!choosing || chosen.length > 0);
+  return (
+    <div className="more">
+      <h3>More rounds</h3>
+      <p>{choosing ? more.picked_plan : more.plan} {more.cost}</p>
+      <label className="switch">
+        <input type="checkbox" checked={choosing} onChange={(e) => setChoosing(e.target.checked)} /> Choose the problems
+      </label>
+      {choosing && (
+        <div className="problem-pick">
+          <div className="problem-pick-actions">
+            <button className="small" onClick={() => setPicked(new Set(candidates.filter((p) => p.status === "open").map((p) => p.key)))}>
+              Tick all open
+            </button>
+            <button className="small" onClick={() => setPicked(new Set())}>Clear</button>
+            <span className="muted small">{chosen.length} of {candidates.length} picked</span>
+          </div>
+          <ul className="pick-list">
+            {candidates.map((p) => (
+              <li key={p.key} className={p.status.replace(" ", "-")}>
+                <label>
+                  <input type="checkbox" checked={picked.has(p.key)} onChange={() => toggle(p.key)} />
+                  <span className={`sev ${p.severity}`}>{p.severity}</span>
+                  <span className="what">
+                    <strong>{[p.page, p.element].filter(Boolean).join(" · ") || p.key}</strong>
+                    <span>{p.description}</span>
+                  </span>
+                  <span className="tag">{p.status}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="pause-actions">
+        <label>
+          Rounds
+          <input type="number" min="1" max="20" step="1" value={rounds} onChange={(e) => setRounds(e.target.value)} />
+        </label>
+        {more.budgeted && (
+          <label>
+            Add budget ({more.currency})
+            <input type="number" min="0" step="0.5" value={amount} onChange={(e) => setBudget(e.target.value)} />
+          </label>
+        )}
+        <button className="primary" disabled={busy || !ok}
+                onClick={() => act(() => moreRounds(runKey, n, add, choosing ? chosen : []))}>
+          Run {valid ? n : "…"} more round{n === 1 ? "" : "s"}
+          {choosing && ` on ${chosen.length} problem${chosen.length === 1 ? "" : "s"}`}
+        </button>
+      </div>
+      <p className="muted small">
+        Close the project in Power BI Desktop first, saving what you want to keep: the rounds open their own Desktop and
+        change the project's files. Edits you made since the run ended are kept, as a commit of their own.
+      </p>
+      {message && <p className="error">{message}</p>}
     </div>
   );
 }
@@ -425,14 +510,25 @@ function HandoverTab({ runKey }: { runKey: string }) {
   );
 }
 
-function Problems({ problems, focus }: { problems: Problem[]; focus: string | null }) {
+// A problem picked from a signal: when, so picking the same one again shows it again.
+type Focus = { key: string; at: number };
+
+function Problems({ problems, focus }: { problems: Problem[]; focus: Focus | null }) {
   const [status, setStatus] = useState<string>("open");
   const [page, setPage] = useState<string>("");
-  const [open, setOpen] = useState<string | null>(focus);
+  const [open, setOpen] = useState<string | null>(null);
+  // A pick shows the problem in its own status's list, opened; the filters then work as ever.
+  useEffect(() => {
+    const picked = focus && problems.find((p) => p.key === focus.key);
+    if (!picked) return;
+    setStatus(picked.status);
+    setPage("");
+    setOpen(picked.key);
+    window.requestAnimationFrame(() =>
+      document.getElementById(`problem-${picked.key}`)?.scrollIntoView({ block: "center" }));
+  }, [focus]); // only a new pick moves the list, not the problems updating
   const pages = useMemo(() => [...new Set(problems.map((p) => p.page).filter(Boolean))].sort(), [problems]);
-  const shown = problems.filter(
-    (p) => (focus === p.key || status === "all" || p.status === status) && (!page || p.page === page),
-  );
+  const shown = problems.filter((p) => (status === "all" || p.status === status) && (!page || p.page === page));
   return (
     <div>
       <div className="filters">
@@ -449,7 +545,7 @@ function Problems({ problems, focus }: { problems: Problem[]; focus: string | nu
       {shown.length === 0 && <p className="muted">Nothing here.</p>}
       <ul className="problems">
         {shown.map((p) => (
-          <li key={p.key} className={`${p.status.replace(" ", "-")} ${focus === p.key ? "focus" : ""}`}>
+          <li key={p.key} id={`problem-${p.key}`} className={`${p.status.replace(" ", "-")} ${focus?.key === p.key ? "focus" : ""}`}>
             <button className="problem-row" onClick={() => setOpen(open === p.key ? null : p.key)} aria-expanded={open === p.key}>
               <span className={`sev ${p.severity}`}>{p.severity}</span>
               <span className="what">

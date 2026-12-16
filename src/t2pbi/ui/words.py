@@ -33,6 +33,7 @@ STEPS: dict[str, str] = {
     "write_handover": "Writing the handover",
     "pause": "Paused",
     "recover": "Recovering after a stop",
+    "extend_refine": "Adding rounds to a finished run",
 }
 
 # Who spent the money: a step's model calls, by what makes them.
@@ -110,3 +111,23 @@ DELIVERABLES: dict[str, tuple[str, str]] = {
     "data": ("Data snapshots", "The packaged data the project reads by its full path: leave this folder where it is."),
     "history": ("History", "A git repository: the first pass, then one commit per round."),
 }
+
+
+# More rounds on the problems the user picked (the owner's decision, 2026-12-15).
+MORE_ROUNDS_PICKED = ("Works only on the problems you pick (one set aside goes back in the queue), and ends early "
+                      "once each is resolved or set aside.")
+
+
+def more_rounds_plan(open_: int, set_aside: int) -> str:
+    """What more rounds of a finished run work on (the owner's rule, 2026-12-15): the open
+    problems first, then the ones set aside."""
+
+    def problems(n: int) -> str:
+        return f"{n} problem{'s' if n != 1 else ''}"
+
+    if open_ and set_aside:
+        return (f"Works on the {problems(open_)} still open first; when none is left, retries the {set_aside} "
+                "set aside.")
+    if open_:
+        return f"Works on the {problems(open_)} still open."
+    return f"No problem is open: retries the {problems(set_aside)} set aside."

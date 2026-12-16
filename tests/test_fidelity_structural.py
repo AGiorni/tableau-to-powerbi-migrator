@@ -152,6 +152,42 @@ def test_title_allows_a_dynamic_suffix_and_dashboards_find_visuals_either_way():
     assert outcome("Executive Overview - Profitability All", "contains[KPI]")
 
 
+def test_a_title_from_a_measure_is_judged_by_the_text_it_starts_with(tmp_path):
+    """Book1's round 8 made three titles follow the State/Province selection, as Tableau's do:
+    a title from a measure. The check read it as no title, round 10 put fixed text back to please
+    it, and the judge flagged that (DEVLOG 2026-12-15)."""
+
+    sheet = _parse_sheet({"name": "Sales by Category", "title": "Sales by Category"})
+    sheet.title_fields = ["State/Province"]
+    expected = WorkbookExpectations(workbook="x.twb", sheets=[sheet])
+
+    def result(dax):
+        root = tmp_path / str(len(list(tmp_path.iterdir())))
+        page_dir = root / "X.Report" / "definition" / "pages" / "p1"
+        (page_dir / "visuals" / "v1").mkdir(parents=True)
+        (page_dir / "page.json").write_text(json.dumps({"name": "p1", "displayName": "Sales by Category"}),
+                                            encoding="utf-8")
+        expr = {"Measure": {"Expression": {"SourceRef": {"Entity": "Orders"}}, "Property": "Category Title"}}
+        visual = {"name": "v1", "visual": {"visualType": "areaChart", "visualContainerObjects": {
+            "title": [{"properties": {"text": {"expr": expr}}}]}}}
+        (page_dir / "visuals" / "v1" / "visual.json").write_text(json.dumps(visual), encoding="utf-8")
+        tables = root / "X.SemanticModel" / "definition" / "tables"
+        tables.mkdir(parents=True)
+        (tables / "Orders.tmdl").write_text(f"table Orders\n\n\tmeasure 'Category Title' = {dax}\n", encoding="utf-8")
+        project = read_project(root)
+        return project.pages[0].visuals[0], next(r for r in score_structural(expected, project) if r.check == "title")
+
+    visual, check = result('"Sales by Category " & [Selected State]')
+    assert (visual.title, visual.title_measure, check.passed) == ("Sales by Category", "Category Title", True)
+    assert result('CONCATENATE("Sales by Category ", [Selected State])')[1].passed
+    _, wrong = result('"Sales " & [Selected State]')
+    assert not wrong.passed and wrong.detail == (
+        "got the measure 'Category Title' (starting 'Sales'), want 'Sales by Category', then the filter values of "
+        "State/Province")
+    visual, unread = result("SELECTEDVALUE('Orders'[Category], \"All\")")
+    assert visual.title is None and unread.passed  # its text is only known drawn: the judge's
+
+
 # --- Matching PBIR field expressions ---------------------------------------------------------
 
 

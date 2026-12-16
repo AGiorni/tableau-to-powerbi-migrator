@@ -193,7 +193,8 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        - ~~a stop the user asks for~~: done 2026-12-15. The UI's "Pause at the next stop point"
          goes through the pause point (`pause.request`, reason `asked`), and its "Stop now" ends
          the process the way Ctrl+C does (DEVLOG "A supervisor UI");
-       - edits made while paused, committed as a "human" round.
+       - edits made while paused, committed as a "human" round. (Edits made after a run
+         finished are, since 2026-12-15, when it is given more rounds.)
        - `test_live_translation_smoke` calls Azure in every full test run when `.env` configures
          it; make it opt-in.
      - [ ] **The supervisor UI** *(2026-12-15, DEVLOG "A supervisor UI")*. Iteration 1 is
@@ -212,7 +213,14 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
          enters at the pause node, and what it adds goes into the saved state:
          - a note for the agent's next round ("fix the tooltip page first");
          - problem edits: park or unpark one, change its severity, add one of your own;
-         - "N more rounds", or finish now;
+         - ~~"N more rounds"~~: done 2026-12-15 for a finished run (`resume --more-rounds N`, the
+           hand-off panel's "More rounds" box; DEVLOG "More rounds for a finished run"). The
+           open problems go first, then the ones set aside. Edits made after the run ended are
+           committed before its rounds. The user can pick the problems they work on (`--problem
+           KEY`, the box's checklist): those only, until none is open (2026-12-15). Still to verify
+           on a real run: the owner starts one from Book1's box. A paused run still can't be given
+           rounds past its limit;
+         - finish now;
          - your own edits in Desktop, committed as a "human" round (above);
          - going back to round k.
        - The full setup wizard (the item "A setup wizard for a new migration" below); the form
@@ -250,6 +258,20 @@ now, GitHub Actions for CI, and an agent that edits PBIR/TMDL files directly. In
        budget, a lost LLM, or since 2026-12-15 the user asking for one in the supervisor UI.)*
      - [ ] The derived checks lag the mapper, and they now rank problems: a check wrong about the
        migration sends the agent after a non-problem (see "The scorer lags the mapper").
+       *2026-12-15: one case fixed. The title check read a title bound to a measure as no title,
+       and Book1's round 10 undid round 8's faithful titles to please it (DEVLOG "One problem,
+       one row").*
+     - [ ] The first pass drops the fields Tableau inserts into a title (`Sales by Category
+       <State/Province>`: `title_fields`). It could emit them as a measure (the selection, or
+       "All"), as Book1's agent did in round 8. Then the title check could require the dynamic part;
+       today a fixed title passes, and only the judge flags it. *(2026-12-15)*
+     - [ ] Two more proposals from the Book1 diagnosis, not taken (the owner chose the title check
+       and the layout agent's keys, 2026-12-15):
+       - the round lines count a problem that came back as new ("7 new" was 2 new and 5 came
+         back): show them apart;
+       - a problem that comes back restarts at 0 attempts, even one set aside before it was
+         resolved, so one the judge keeps dropping and finding again is never set aside for good.
+         Keeping its attempts would change how the queue behaves: the owner's call.
      - [ ] Report the agent's kept fixes by kind across runs, so repeated ones become first-pass
        work (the corpus loop).
      - [ ] A round's model changes are only engine-checked at save (DEFINE). Running the

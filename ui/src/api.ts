@@ -26,6 +26,7 @@ export interface RunSummary {
   currency: string;
   problems: ProblemCounts;
   can_resume: boolean;
+  can_extend: boolean; // finished, and more rounds would have work (pipeline.check_more_rounds)
   resume_hint: string;
   pause_requested: boolean;
   updated: string | null;
@@ -76,7 +77,7 @@ export interface PauseView {
 }
 
 export interface Signal {
-  kind: "tried" | "set_aside" | "came_back" | "no_progress" | "call_budget" | "llm";
+  kind: "tried" | "came_back" | "no_progress" | "call_budget" | "llm";
   title: string;
   detail: string;
   key: string | null;
@@ -156,11 +157,25 @@ export interface Deliverable {
   path: string;
 }
 
+// What more rounds of a finished run would work on, and what a round has cost (runs.MoreRounds).
+export interface MoreRounds {
+  open: number;
+  set_aside: number;
+  plan: string;
+  candidates: string[]; // the problems that can be picked instead: open first, then set aside
+  picked_plan: string;
+  per_round: number | null;
+  cost: string;
+  budgeted: boolean;
+  currency: string;
+}
+
 export interface Result {
   headline: string;
   counts: string;
   start_here: string;
   deliverables: Deliverable[];
+  more: MoreRounds | null;
 }
 
 // The handover brief as a page: HTML the server rendered with raw HTML off (runs.render_markdown).
@@ -246,6 +261,10 @@ export function post<T>(path: string, body?: unknown): Promise<T> {
 export const runUrl = (key: string) => `/api/runs/${key}`;
 // Open what a run made, on this machine; the server works out the path.
 export const openItem = (key: string, what: Openable) => post<{ path: string }>(`/api/runs/${key}/open`, { what });
+// Give a finished run more rounds; the server starts `t2pbi resume <out> --more-rounds N`.
+// With problems picked, the rounds work on those only (`--problem KEY`, the owner's decision).
+export const moreRounds = (key: string, rounds: number, addBudget: number | null, problems: string[] = []) =>
+  post<{ ok: boolean }>(`/api/runs/${key}/more-rounds`, { rounds, add_budget: addBudget, problems });
 export const captureUrl = (key: string, pageId: string, round: number) =>
   `/api/runs/${key}/capture/${encodeURIComponent(pageId)}/${round}`;
 export const referenceUrl = (key: string, page: string, index: number) =>

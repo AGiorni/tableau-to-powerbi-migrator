@@ -17,13 +17,14 @@ import sys
 import threading
 import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 from t2pbi import control
 from t2pbi.desktop import bridge
-from t2pbi.graph.pipeline import saved_run
+from t2pbi.graph.pipeline import RunStatus, check_more_rounds, saved_run
+from t2pbi.graph.state import MigrationState
 from t2pbi.ui.runs import CONSOLE, HANDOVER, LEDGER, RUN_SETTINGS
 
 # How long "Stop now" waits for the run to stop itself before killing its process.
@@ -90,6 +91,34 @@ def resume(folder: Path, *, add_budget: float | None = None, finish: bool = Fals
         args.append("--finish")
     elif add_budget:
         args += ["--add-budget", f"{add_budget:g}"]
+    (spawn or _spawn)(folder, args, "resume")
+
+
+def more_rounds(folder: Path, rounds: int, *, add_budget: float | None = None, problems: Sequence[str] = (),
+                spawn: Callable[[Path, list[str], str], int] | None = None) -> None:
+    """Give a finished run more rounds (``t2pbi resume --more-rounds N``), with more budget, on the
+    ``problems`` picked (none: the usual order). The run checks all this again; checking here
+    first says why at once."""
+
+    if not (folder / control.RUN_DIR / RUN_SETTINGS).is_file():
+        raise LaunchError("Only a run started by t2pbi (it has its settings) can be given more rounds from here.")
+    if control.is_running(control.process_info(folder)):
+        raise LaunchError("The run is still going.")
+    saved = saved_run(folder)
+    if saved.status is not RunStatus.FINISHED:
+        raise LaunchError("Only a run that finished can be given more rounds; this one still has its own.")
+    state = MigrationState.model_validate(saved.values)
+    refused = check_more_rounds(state, problems)
+    if refused:
+        raise LaunchError(refused[0].upper() + refused[1:] + ".")
+    pbip = _pbip(folder)
+    if pbip is not None and bridge.showing(pbip):
+        raise LaunchError(f"Power BI Desktop has {pbip.name} open. Close it first (save what you want to keep): the "
+                          "rounds open their own Desktop and change the project's files.")
+    args = ["resume", str(folder), "--more-rounds", str(rounds)]
+    if add_budget:
+        args += ["--add-budget", f"{add_budget:g}"]
+    args += [f"--problem={key}" for key in dict.fromkeys(problems)]  # "=": a key is never read as an option
     (spawn or _spawn)(folder, args, "resume")
 
 

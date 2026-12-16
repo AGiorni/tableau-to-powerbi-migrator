@@ -107,8 +107,7 @@ def _sheet_checks(
         titles_there = [v.title for v in page.visuals] if page else []
         yield "visual", visual is not None, "" if visual else f"visual titles there: {titles_there}"
     if sheet.title is not None:
-        actual = visual.title if visual else None
-        yield "title", _title_matches(actual, sheet.title), f"got {actual!r}, want {sheet.title!r}…"
+        yield "title", *_title_check(visual, sheet)
     if sheet.visual_types:
         actual = visual.visual_type if visual else None
         yield "visual-type", actual in sheet.visual_types, f"got {actual}, want one of {sheet.visual_types}"
@@ -168,6 +167,21 @@ def _field_checks(label: str, specs: list[FieldSpec], bound: list[dict], project
         not unmatched,
         "" if not unmatched else f"unexpected: {[describe(f) for f in unmatched]}",
     )
+
+
+def _title_check(visual: Visual | None, sheet: SheetExpectation) -> tuple[bool, str]:
+    """The visual's title shows Tableau's static text. A title from a measure (one that follows
+    the selection) is judged by the text its DAX starts with; one whose text the files don't say
+    passes, and the judge sees it drawn."""
+
+    want = f"want {sheet.title!r}" + (f", then the filter values of {', '.join(sheet.title_fields)}"
+                                      if sheet.title_fields else "…")
+    if visual is not None and visual.title_measure is not None:
+        starts = f" (starting {visual.title!r})" if visual.title else ""
+        return (visual.title is None or _title_matches(visual.title, sheet.title),
+                f"got the measure {visual.title_measure!r}{starts}, {want}")
+    actual = visual.title if visual else None
+    return _title_matches(actual, sheet.title), f"got {actual!r}, {want}"
 
 
 def _title_matches(actual: str | None, expected: str | None) -> bool:

@@ -175,3 +175,60 @@ def test_a_stop_asked_from_outside_stops_the_run_as_ctrl_c_does(monkeypatch, cap
     assert "t2pbi stopped at your request." in err and f't2pbi resume "{out_dir.resolve()}"' in err
     record = json.loads((out_dir / ".t2pbi" / "process.json").read_text(encoding="utf-8"))
     assert record["exit_code"] == cli.INTERRUPTED and record["ended"]
+
+
+def test_more_rounds_raise_the_round_limit_from_where_the_run_ended(monkeypatch, capsys, book1_sheets_twb, tmp_path,
+                                                                    scripted_agent_chat, fake_desktop, unavailable_chat):
+    """``resume --more-rounds N`` on a finished run: its last round plus N, written to run.json
+    before it goes on. Refused while Desktop shows the project, and with --finish."""
+
+    import json
+
+    from t2pbi.graph import MigrationContext, migrate, nodes
+
+    monkeypatch.setattr(nodes, "run_pbir_validation", lambda _path: None)
+    monkeypatch.setattr(nodes.tmdl_cli, "run_tmdl_validation", lambda _path: None)
+    monkeypatch.setattr(nodes, "validator_failures", lambda _path: {})
+    monkeypatch.setattr(nodes, "report_errors", lambda _path: [])
+    out_dir = tmp_path / "out"
+    (out_dir / ".t2pbi").mkdir(parents=True)
+    settings = out_dir / ".t2pbi" / "run.json"
+    settings.write_text(json.dumps({"input": str(book1_sheets_twb), "out": str(out_dir), "refine": True, "rounds": 1,
+                                    "budget": None}), encoding="utf-8")
+    context = MigrationContext(chat_model=scripted_agent_chat(scripts=[["NO CHANGE: round 1"]]), refine=True,
+                               max_rounds=1, round_size=1, max_translation_attempts=1, pausable=True)
+    assert migrate(book1_sheets_twb, out_dir, context).paused is None
+
+    _tools_present(monkeypatch)
+    monkeypatch.setattr(cli, "build_chat_model", lambda: unavailable_chat(answers=1))
+    asked = {}
+
+    def stop_at_once(_out, context, action):
+        asked.update(action, limit=context.max_rounds)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "resume", stop_at_once)
+    pid = fake_desktop.open_report(next(out_dir.glob("*.pbip")))
+    assert cli.main(["resume", str(out_dir), "--more-rounds", "2", "--quiet"]) == 2
+    assert "Can't add rounds: Power BI Desktop has " in capsys.readouterr().err
+    fake_desktop.close(pid)
+    assert cli.main(["resume", str(out_dir), "--more-rounds", "2", "--finish"]) == 2
+    assert "--more-rounds and --finish ask for opposite things" in capsys.readouterr().err
+    assert json.loads(settings.read_text(encoding="utf-8"))["rounds"] == 1 and not asked
+
+    assert cli.main(["resume", str(out_dir), "--problem", "x::y", "--quiet"]) == 2
+    assert "--problem picks the problems for --more-rounds" in capsys.readouterr().err
+    assert cli.main(["resume", str(out_dir), "--more-rounds", "2", "--problem", "x::y", "--quiet"]) == 2
+    assert "Can't add rounds: no problem 'x::y' is on the run's list" in capsys.readouterr().err
+    assert json.loads(settings.read_text(encoding="utf-8"))["rounds"] == 1 and not asked
+
+    assert cli.main(["resume", str(out_dir), "--more-rounds", "2", "--quiet"]) == cli.INTERRUPTED
+    assert asked == {"action": "more_rounds", "rounds": 2, "add_budget": None, "problems": [], "limit": 3}
+    assert json.loads(settings.read_text(encoding="utf-8"))["rounds"] == 3
+
+    from t2pbi.graph.pipeline import saved_run
+    from t2pbi.refine.problems import rank
+
+    pick = rank(saved_run(out_dir).values["problems"])[0].key
+    assert cli.main(["resume", str(out_dir), "--more-rounds", "1", f"--problem={pick}", "--quiet"]) == cli.INTERRUPTED
+    assert asked["problems"] == [pick]

@@ -22,7 +22,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from t2pbi.ui import launch
@@ -55,6 +55,12 @@ class StartRequest(BaseModel):
 class ResumeRequest(BaseModel):
     add_budget: float | None = None
     finish: bool = False
+
+
+class MoreRoundsRequest(BaseModel):
+    rounds: int = Field(ge=1, le=20)
+    add_budget: float | None = Field(default=None, ge=0)
+    problems: list[str] = Field(default_factory=list, max_length=200)  # picked: the rounds work on these only
 
 
 class OpenRequest(BaseModel):
@@ -187,6 +193,15 @@ def create_app(root: Path, *, port: int = 8765, dist: Path | None = DIST, browse
     async def resume(key: str, body: ResumeRequest) -> dict:
         try:
             await run_in_threadpool(launch.resume, folder_of(key), add_budget=body.add_budget, finish=body.finish)
+        except launch.LaunchError as exc:
+            raise fail(exc) from exc
+        return {"ok": True}
+
+    @app.post("/api/runs/{key}/more-rounds")
+    async def more_rounds(key: str, body: MoreRoundsRequest) -> dict:
+        try:
+            await run_in_threadpool(launch.more_rounds, folder_of(key), body.rounds, add_budget=body.add_budget,
+                                    problems=body.problems)
         except launch.LaunchError as exc:
             raise fail(exc) from exc
         return {"ok": True}

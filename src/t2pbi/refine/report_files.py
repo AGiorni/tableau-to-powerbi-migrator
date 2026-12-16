@@ -25,7 +25,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from t2pbi.fidelity.project import read_project, sheet_annotation
+from t2pbi.fidelity.project import read_project, sheet_annotation, static_text, title_expression
 from t2pbi.fidelity.structural import describe
 
 _VISUAL_NAME = re.compile(r"^[0-9A-Za-z_-]{1,50}$")
@@ -51,13 +51,14 @@ class ReportFiles:
         """Every page with its visuals: names, types and titles."""
 
         found = []
+        measures = _Measures(self.root)
         for page_json in sorted(self.pages_dir.glob("*/page.json")):
             page = _load(page_json)
             visuals = []
             for path in sorted(page_json.parent.glob("visuals/*/visual.json")):
                 raw = _load(path)
                 body = raw.get("visual", {}) if isinstance(raw.get("visual"), dict) else {}
-                visuals.append({"name": raw.get("name"), "visualType": body.get("visualType"), "title": title_text(body)})
+                visuals.append({"name": raw.get("name"), "visualType": body.get("visualType"), **measures.title(body)})
             found.append({
                 "page": page.get("displayName"),
                 "name": page.get("name"),
@@ -73,18 +74,18 @@ class ReportFiles:
         hidden."""
 
         page_json, page_raw = self._page(page)
+        measures = _Measures(self.root)
         visuals = []
         for path in sorted(page_json.parent.glob("visuals/*/visual.json")):
             raw = _load(path)
             body = raw.get("visual", {}) if isinstance(raw.get("visual"), dict) else {}
             query = body.get("query", {})
-            title = title_text(body)
             position = raw.get("position") if isinstance(raw.get("position"), dict) else {}
             visuals.append({
                 "name": raw.get("name"),
                 "sheet": sheet_annotation(raw),
                 "visual_type": body.get("visualType"),
-                "title": title,
+                **measures.title(body),
                 "roles": {
                     role: [describe(p["field"]) for p in state.get("projections", []) if "field" in p]
                     for role, state in query.get("queryState", {}).items()
@@ -188,13 +189,30 @@ class ReportFiles:
 
 
 def title_text(body: dict) -> str | None:
-    """A visual's title text, from its title literal (``'Sales by Category'``)."""
+    """A visual's title text, from its title literal (``'Sales by Category'``); None for a title
+    from a measure (:func:`fidelity.project.title_expression`)."""
 
-    try:
-        value = body["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]["Value"]
-    except (KeyError, IndexError, TypeError):
-        return None
-    return value[1:-1].replace("''", "'") if len(value) >= 2 and value[0] == value[-1] == "'" else value
+    return title_expression(body)[0]
+
+
+class _Measures:
+    """The model's measures, read once and only when a title comes from one."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._measures: dict[str, tuple[str, str]] | None = None
+
+    def title(self, body: dict) -> dict[str, Any]:
+        """A visual's title for a listing: its text, and for a title from a measure (one that
+        follows the selection) the measure and its DAX, with the text that DAX starts with."""
+
+        text, measure = title_expression(body)
+        if measure is None:
+            return {"title": text}
+        if self._measures is None:
+            self._measures = read_project(self.root).measures
+        dax = self._measures.get(measure, ("", ""))[1]
+        return {"title": static_text(dax), "title_from": f"measure '{measure}' = {dax or '(not in the model)'}"}
 
 
 def _object(content: Any) -> dict:

@@ -84,9 +84,11 @@ def element(problem: Problem) -> str:
         return "" if named == "page" else named
     if check.startswith("visual '") and "': " in check:
         return check.split("': ", 1)[0] + "'"
-    for prefix in (LAYOUT_CHECK, LAYOUT_LEFT_CHECK):  # "layout: visual 'x' too-small"
-        if check.startswith(f"{prefix}visual '"):
-            return "visual '" + check.removeprefix(f"{prefix}visual '").rsplit("' ", 1)[0] + "'"
+    if check.startswith(f"{LAYOUT_LEFT_CHECK}visual '"):  # "layout-left: visual 'x'" (an aspect followed until 15 Dec)
+        rest = check.removeprefix(f"{LAYOUT_LEFT_CHECK}visual '")
+        return "visual '" + (rest[:-1] if rest.endswith("'") else rest.rsplit("' ", 1)[0]) + "'"
+    if check.startswith(f"{LAYOUT_CHECK}visual '"):  # "layout: visual 'x' too-small", "... overlap 'y'"
+        return "visual '" + check.removeprefix(f"{LAYOUT_CHECK}visual '").rsplit("' ", 1)[0] + "'"
     if check.startswith("data: visual '"):
         return "visual '" + check.removeprefix("data: visual '").split("'", 1)[0] + "'"
     if problem.level == "model":

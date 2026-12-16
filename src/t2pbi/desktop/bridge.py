@@ -314,19 +314,24 @@ def instances() -> list[dict]:
     return list(_run("status").get("instances", []))
 
 
-def close_showing(pbip: str | Path) -> list[int]:
-    """Close every Desktop that has ``pbip`` open (the supervisor UI's "Stop now": a run cut off
-    in the step that opened Desktop never saved its pid); the pids it closed."""
+def showing(pbip: str | Path) -> list[int]:
+    """The pids of every Desktop that has ``pbip`` open (none if the bridge can't tell)."""
 
     try:
         found = instances()
     except BridgeError:
         return []
-    closed = []
-    for item in found:
-        if item.get("pid") and item.get("currentFilePath") and same_file(item["currentFilePath"], pbip):
-            close(int(item["pid"]))
-            closed.append(int(item["pid"]))
+    return [int(item["pid"]) for item in found
+            if item.get("pid") and item.get("currentFilePath") and same_file(item["currentFilePath"], pbip)]
+
+
+def close_showing(pbip: str | Path) -> list[int]:
+    """Close every Desktop that has ``pbip`` open (the supervisor UI's "Stop now": a run cut off
+    in the step that opened Desktop never saved its pid); the pids it closed."""
+
+    closed = showing(pbip)
+    for pid in closed:
+        close(pid)
     return closed
 
 

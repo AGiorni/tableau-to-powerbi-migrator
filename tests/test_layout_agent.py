@@ -60,6 +60,12 @@ def test_only_layout_may_change():
     renamed = copy.deepcopy(TABLE)
     renamed["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]["Value"] = "'Other'"
     assert layout_only(TABLE, renamed) == "the title's text"
+    bound = copy.deepcopy(TABLE)  # nor the measure a title comes from (it read as no title)
+    bound["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"] = {
+        "Measure": {"Expression": {"SourceRef": {"Entity": "Orders"}}, "Property": "Title"}}
+    rebound = copy.deepcopy(bound)
+    rebound["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Measure"]["Property"] = "Other"
+    assert layout_only(bound, rebound) == "the title's text"
 
 
 def _png(path: Path) -> Path:
@@ -93,15 +99,23 @@ def test_a_page_run_moves_sees_and_leaves(tmp_path, scripted_agent_chat):
         ("leave", {"visual": "Job Satisfaction", "aspect": "needs-other-type", "severity": 1,
                    "why": "one row of counts: a card would show it"}),
         ("leave", {"visual": "t1", "aspect": "sparkle", "severity": 3, "why": "x"}),
+        ("leave", {"visual": "t1", "aspect": "clipped", "severity": 3, "why": "its header is cut"}),
         "CHANGED: made the survey table tall enough for its row",
     ]])
     brief = build_layout_brief("viz", size=(1450, 950, "FitToPage"), purpose=None, tableau={}, visuals=["- t1"],
-                               failing=checks(), references=[], first_look=None, look_labels={})
+                               failing=checks(), references=[], first_look=None, look_labels={},
+                               earlier=["- S3 layout-left: visual 'Job Satisfaction' (open): clipped: cut"],
+                               listed=["- S2 judge: sheet 'Job Satisfaction' values (set aside): the counts differ"])
 
     run = run_layout_agent(chat, session, brief, max_steps=12)
 
     assert run.error is None and run.summary == "made the survey table tall enough for its row"
     assert "S2 layout: visual 'Job Satisfaction' too-small" in chat.layout_briefs[0]
+    assert ("What you left on earlier looks (record again with leave what is still so after your work; what you "
+            "don't record again counts as fixed):\n- S3 layout-left: visual 'Job Satisfaction' (open): clipped: cut"
+            ) in chat.layout_briefs[0]
+    assert ("The page's other problems, on the problem list already (don't record them):\n"
+            "- S2 judge: sheet 'Job Satisfaction' values (set aside)") in chat.layout_briefs[0]
     results = chat.tool_results
     assert "visual 'Job Satisfaction' too-small" in results[0]  # layout_report
     assert results[1].startswith("Saved visual 't1'") and "Validation: no errors" in results[1]
@@ -110,8 +124,10 @@ def test_a_page_run_moves_sees_and_leaves(tmp_path, scripted_agent_chat):
     assert results[3].startswith("Refused: \"visual.visualType\" isn't layout")
     assert results[4].startswith("Refused: this page's 2 looks are used")
     assert results[6].startswith("Refused: aspect must be one of")
-    assert run.left == {"viz::layout-left: visual 'Job Satisfaction' needs-other-type":
-                        (2, "one row of counts: a card would show it")}  # S1 is code's
+    # One record per visual, whatever its word for it: the more severe, both notes (S1 is code's).
+    assert run.left == {"viz::layout-left: visual 'Job Satisfaction'":
+                        (2, "needs-other-type: one row of counts: a card would show it; clipped: its header is cut")}
+    assert results[7] == "Recorded: layout-left: visual 'Job Satisfaction'."
     assert (run.looks, run.saves) == (2, 1)
 
     # The look's pictures reached the model once, right after the look's answer.

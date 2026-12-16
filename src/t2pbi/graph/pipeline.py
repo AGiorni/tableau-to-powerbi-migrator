@@ -3,6 +3,12 @@
 [route] marks a conditional edge and the label its router returns::
 
     START
+      [recover] -> recover -> the step it was cut off in (or the one that prepares it)
+      [extend]  -> extend_refine                (a finished run given more rounds)
+                     [round] -> plan_round
+                     [pause] -> pause
+                     [done]  -> finalize_refine
+      [ingest]
       -> ingest
            [packaged_data]      -> unpack_extracts -> map_model
            [source_connections] -> map_model
@@ -63,6 +69,11 @@ latest sound round. An unusable *answer* still only degrades the step that asked
 Every run that opened Desktop ends with ``write_handover``: the handover brief and the problem
 ledger beside the project (refine.handover, refine.ledger).
 
+A finished run can be given more rounds (``t2pbi resume --more-rounds N``; the owner's request,
+2026-12-15): :func:`resume` starts it again at ``START`` with an ``Extension``, ``extend_refine``
+takes it back into refinement where it ended, and its rounds work on the open problems first,
+then retry the ones set aside.
+
 New stages are new nodes; new decisions are new conditional edges. Keep loops and gates in the
 graph, not inside nodes, so they stay visible (``build_graph().get_graph().draw_mermaid()``) and
 checkpointable.
@@ -70,6 +81,7 @@ checkpointable.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -80,7 +92,7 @@ from langgraph.graph.state import CompiledStateGraph
 from t2pbi import control
 from t2pbi.desktop import bridge
 from t2pbi.graph import checkpoint, nodes
-from t2pbi.graph.state import MigrationContext, MigrationState, Recovery
+from t2pbi.graph.state import Extension, MigrationContext, MigrationState, Recovery
 from t2pbi.ir.powerbi_ir import PBIModel
 from t2pbi.mapping.report import IssueSeverity, MigrationReport
 
@@ -119,7 +131,7 @@ RECOVERABLE = (
     "ingest", "unpack_extracts", "map_model", "translate_expressions", "validate_expressions", "map_visuals",
     "stop_without_llm", "assemble", "validate_tmdl", "validate_pbir", "open_desktop", "close_desktop",
     "prepare_workspace", "fix_layout", "assess", "judge_pages", "reconcile", "plan_round", "fix_round",
-    "sync_desktop", "finalize_refine", "write_handover", "pause",
+    "sync_desktop", "finalize_refine", "write_handover", "pause", "extend_refine",
 )
 
 
@@ -153,8 +165,12 @@ def build_graph(checkpointer: object | None = None) -> MigrationGraph:
     graph.add_node("write_handover", nodes.write_handover)
     graph.add_node("pause", nodes.pause)
     graph.add_node("recover", nodes.recover)
+    graph.add_node("extend_refine", nodes.extend_refine)
 
-    graph.add_conditional_edges(START, nodes.route_start, {"ingest": "ingest", "recover": "recover"})
+    graph.add_conditional_edges(START, nodes.route_start,
+                                {"ingest": "ingest", "recover": "recover", "extend": "extend_refine"})
+    graph.add_conditional_edges("extend_refine", nodes.route_after_extend,
+                                {"round": "plan_round", "pause": "pause", "done": "finalize_refine"})
     graph.add_conditional_edges("recover", nodes.route_after_recover, {
         name: name for name in RECOVERABLE
     })
@@ -322,15 +338,19 @@ def saved_status(out_dir: str | Path) -> RunStatus:
 
 
 def resume(out_dir: str | Path, context: MigrationContext, action: dict) -> MigrationResult:
-    """Carry on a run saved in ``out_dir``: ``{"action": "continue", "add_budget": 3.0}`` or
-    ``{"action": "finish"}``. ``context`` is the run's own (the CLI rebuilds it from the run's
+    """Carry on a run saved in ``out_dir``: ``{"action": "continue", "add_budget": 3.0}``,
+    ``{"action": "finish"}``, or, for a run that finished, ``{"action": "more_rounds", "rounds": 2,
+    "add_budget": 1.5, "problems": [<key>, ...]}`` (the problems picked: the rounds work on these
+    only; none, the usual order). ``context`` is the run's own (the CLI rebuilds it from the run's
     settings): a context isn't saved with the state.
 
     A run that paused gets the answer to its pause (``nodes.pause``). A run that was cut off
     mid-step (a crash, a reboot, Ctrl+C) is recovered (``nodes.recover``, reached from ``START``
     with the saved state): the step it was in is done again on a clean footing; ``add_budget``
     raises its budget first, and ``finish`` is refused (it pauses again at its next gate if over
-    budget). A finished run is returned as it ended."""
+    budget). A finished run is returned as it ended, unless it is given more rounds
+    (:func:`check_more_rounds`): its round limit must already be raised in ``context``, and it
+    starts again at ``START`` with an ``Extension`` (``nodes.extend_refine``)."""
 
     from langgraph.types import Command
 
@@ -344,7 +364,19 @@ def resume(out_dir: str | Path, context: MigrationContext, action: dict) -> Migr
     with checkpoint.saver(out_dir) as saver:
         saved = build_graph(saver).get_state(run_config(context))
     if status is RunStatus.FINISHED:
-        return _result(saved.values, None)
+        if action.get("action") != "more_rounds":
+            return _result(saved.values, None)
+        state = MigrationState.model_validate(saved.values)
+        picked = list(dict.fromkeys(action.get("problems") or []))
+        refused = check_more_rounds(state, picked)
+        if refused:
+            raise ValueError(refused)
+        if action.get("add_budget") and context.budget_meter is not None:
+            context.budget_meter.add(float(action["add_budget"]))
+        return _run(out_dir, context, {"extend": Extension(rounds=int(action["rounds"]), after_round=state.round,
+                                                           problems=picked)})
+    if action.get("action") == "more_rounds":
+        raise ValueError("more rounds are for a run that finished: this one still has its rounds; resume it")
     if action.get("action") == "finish":
         raise ValueError("the run was cut off mid-step, not paused: resume it first (it pauses again at its next "
                          "gate if it is over budget)")
@@ -357,6 +389,32 @@ def resume(out_dir: str | Path, context: MigrationContext, action: dict) -> Migr
     else:
         recovery = Recovery(interrupted=interrupted)
     return _run(out_dir, context, {"recover": recovery})
+
+
+def check_more_rounds(state: MigrationState, problems: Iterable[str] = ()) -> str | None:
+    """Why the finished run in ``state`` can't be given more rounds; None if it can: it refined,
+    its project is there, and the next round has something to work on (an open problem, or one
+    set aside that the agent could still work on). ``problems``: the ones the user picked for
+    the rounds, each on the run's list, not resolved, and with a cause the agent can change."""
+
+    from t2pbi.refine.problems import rank, retryable
+
+    if state.refine_baseline is None:
+        return "the run didn't refine its project, so there are no rounds to add to"
+    if state.pbip_path is None or not Path(state.pbip_path).is_file():
+        return "the run's project isn't there any more"
+    if not rank(state.problems) and not retryable(state.problems):
+        return "no problem is left that the agent could work on"
+    listed = {p.key: p for p in state.problems}
+    for key in problems:
+        problem = listed.get(key)
+        if problem is None:
+            return f"no problem {key!r} is on the run's list"
+        if problem.status == "resolved":
+            return f"the problem {key!r} is resolved"
+        if not problem.actionable:
+            return f"the agent can't change the cause of the problem {key!r}"
+    return None
 
 
 def _run(out_dir: str | Path, context: MigrationContext, start: object) -> MigrationResult:

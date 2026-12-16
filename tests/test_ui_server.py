@@ -200,6 +200,46 @@ def test_a_run_that_can_go_on_never_opens_its_working_folder(client, root, monke
     assert opened == []
 
 
+def test_more_rounds_for_a_finished_run_not_while_desktop_shows_it(client, refined, spawned, fake_desktop):
+    key = run_key("Book1/done")
+    assert client.get(f"/api/runs/{key}").json()["summary"]["can_extend"]
+    asked = f"/api/runs/{key}/more-rounds"
+
+    assert client.post(asked, json={"rounds": 2}).status_code == 403  # not from the UI
+    assert client.post(asked, headers=OURS, json={"rounds": 0}).status_code == 422
+    assert client.post(asked, headers=OURS, json={"rounds": 21}).status_code == 422
+    pid = fake_desktop.open_report(next(refined.glob("*.pbip")))  # the user's own, perhaps with unsaved changes
+    refused = client.post(asked, headers=OURS, json={"rounds": 2})
+    assert refused.status_code == 409 and "Close it first" in refused.json()["detail"]
+    fake_desktop.close(pid)
+
+    assert client.post(asked, headers=OURS, json={"rounds": 2, "problems": ["x"] * 201}).status_code == 422
+    unknown = client.post(asked, headers=OURS, json={"rounds": 2, "problems": ["Nowhere::judge: page layout"]})
+    assert unknown.status_code == 409 and unknown.json()["detail"] == (
+        "No problem 'Nowhere::judge: page layout' is on the run's list.")
+
+    assert client.post(asked, headers=OURS, json={"rounds": 2, "add_budget": 1.5}).status_code == 200
+    pick = client.get(f"/api/runs/{key}").json()["result"]["more"]["candidates"][0]
+    assert client.post(asked, headers=OURS, json={"rounds": 1, "problems": [pick, pick]}).status_code == 200
+    assert spawned == [(refined, ["resume", str(refined), "--more-rounds", "2", "--add-budget", "1.5"], "resume"),
+                       (refined, ["resume", str(refined), "--more-rounds", "1", f"--problem={pick}"], "resume")]
+
+
+def test_more_rounds_only_for_a_run_that_finished(client, root, spawned):
+    out = root / "w" / "going"
+    (out / control.RUN_DIR).mkdir(parents=True)
+    (out / control.RUN_DIR / "run.json").write_text("{}", encoding="utf-8")
+    key = run_key("w/going")
+    _beat(out)
+
+    going = client.post(f"/api/runs/{key}/more-rounds", headers=OURS, json={"rounds": 2})
+    assert going.status_code == 409 and going.json()["detail"] == "The run is still going."
+    _beat(out, ended="now", exit_code=130)
+    cut_off = client.post(f"/api/runs/{key}/more-rounds", headers=OURS, json={"rounds": 2})
+    assert cut_off.status_code == 409 and "Only a run that finished" in cut_off.json()["detail"]
+    assert spawned == []
+
+
 def test_the_stream_sends_the_run(client, refined):
     key = run_key("Book1/done")
     with client.stream("GET", f"/api/runs/{key}/stream") as stream:

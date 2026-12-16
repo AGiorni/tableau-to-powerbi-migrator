@@ -9,6 +9,154 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-15 — One problem, one row: titles from a measure, and the layout agent's leftovers
+
+**What prompted it.** Book1's first extension (rounds 6–10) took its problem list from 29 rows
+to 37, and 15 problems came back. A problem that comes back isn't counted again: it reopens its
+row, keyed `<page>::<check>`. Of the 8 new rows:
+- 3 came from a wrong check;
+- 2 were the judge's set-aside problems filed again by the layout agent;
+- 3 were genuinely new.
+
+Of the 15 that came back:
+- 6 were titles;
+- 5 were the layout agent renaming its own leftovers;
+- 4 were the judge mentioning again what it had stopped mentioning.
+
+**The title check read a title bound to a measure as no title.**
+- Round 7's judge found that the three titles showed a fixed "All" where Tableau's follow the
+  State/Province selection.
+- Round 8 made them measures, `"Sales by Category " & [Selected State or Province Caption]`: the
+  faithful translation.
+- `fidelity/project._title` reads only a literal title, so the check said "got None, want 'Sales by
+  Category'". Round 10 obeyed it and put fixed text back, without "All". The judge flagged that,
+  and the run ended on worse titles than round 8 had.
+- `report_files.title_text`, which the agents and the judge get the files through, had the same
+  blind spot.
+
+Now:
+- `title_expression` reads a literal or a measure;
+- `read_project` gives a measure-bound title the text its DAX starts with (also as `CONCATENATE`'s
+  first argument);
+- the check compares that text, a suffix allowed as before;
+- a measure whose text the files can't tell (`SELECTEDVALUE(...)`) passes, and the judge sees it
+  drawn;
+- the agents' and the judge's view of the files shows the measure and its DAX, so "a selection-driven
+  title" is now documented for the judge;
+- the check's detail names Tableau's inserted fields: `want 'Sales by Category', then the filter
+  values of State/Province`.
+
+A fixed title still passes: requiring the dynamic part waits until the first pass can emit it
+(BACKLOG).
+
+**The layout agent's leftovers had no stable identity.**
+- **The aspect it picks was part of the key** (`layout-left: visual '<x>' <aspect>`). Sales by
+  Category went unreadable-text → needs-other-type → unreadable-text → needs-other-type: each
+  switch counted as one problem resolved and another one new.
+- **Unlike the judge, it wasn't shown its earlier leftovers,** nor the page's other problems. It
+  filed the judge's set-aside date-range and profit-ratio problems again under its own keys, and
+  filed "the plotted values differ" as unreadable-text. Its prompt invited that: severity 2 was "it
+  shows something else than Tableau".
+
+Now:
+- leftovers are keyed by visual alone, `layout-left: visual '<x>'`, the aspect in the note; a second
+  `leave` on the same visual merges into the first;
+- its brief lists what it left on earlier looks (record again what is still so; what isn't
+  recorded again counts as fixed) and the page's other problems that aren't resolved (don't file
+  them);
+- the prompt says a difference in what a visual shows isn't layout.
+
+A saved run keeps its old keys: resumed or extended, it sees them resolved and the new ones appear,
+once. The ledger reads both forms.
+
+**Verified:**
+- **Book1's real files** (`out/Book1/2026-12-15_1121`, rounds 8 and 10 checked out of its git):
+  round 8's three title checks failed before the fix and pass after it, reading `Sales by Category`
+  from the measure `Sales by Category Title`. Round 10's fixed titles pass both before and after.
+- **Tests:**
+  - round 8 replayed on Book1's project (`test_refine_agent`);
+  - the measure forms, and a failure's detail (`test_fidelity_structural`);
+  - one record per visual, and the brief's two lists (`test_layout_agent`, `test_layout`);
+  - the second layout look told its first leftover under the same key (`test_graph`);
+  - the ledger reading both key forms;
+  - the layout agent refused a change to the measure a title comes from.
+
+  The snapshot compare and the local corpus show no change: the first pass writes literal titles.
+- **Not yet verified on a real run:** whether the agent now re-uses its leftovers and leaves the
+  judge's alone is for the next real run to show.
+
+## 2026-12-15 — More rounds for a finished run; no more "set aside" banners
+
+**The owner asked for rounds past the limit** once a run has finished (Book1 ended at 5 of 5,
+with 5 problems open and 7 set aside). `t2pbi resume <out> --more-rounds N` gives a finished run N
+more, with `--add-budget` if it has a budget; the UI asks for them from a "More rounds" box in the
+hand-off panel. This was one of the parked steering items, built on its own.
+- **The rounds count from where the run ended:** the new limit is its last round plus N, written
+  to `run.json` before the run goes on, so the UI's stage track shows the new rounds at once.
+- **Open first, then set aside** (the owner's rule, 15 Dec). The extra rounds work on the open
+  problems the agent can change. Once none is left, `plan_round` takes its targets from the ones set
+  aside (`problems.retryable`): each goes back in the queue with 0 attempts, and its note says it
+  was retried. Reconcile's usual rules then apply: not resolved in 2 rounds, or skipped again, and
+  it is set aside again. A run never extended plans exactly as before; `route_rounds` only
+  counts the set-aside ones in a run that has been extended.
+- **A new node, `extend_refine`, reached from START as `recover` is.** `pipeline.resume`
+  starts the finished thread again with `{"extend": ...}`, the way `recover` re-enters a saved run.
+  The node:
+  - commits edits made in the project since the run ended as "Changes after round k, not the
+    agent's", so they are kept, show in git, and are measured with the rest;
+  - clears `llm_stopped`, for a fresh attempt;
+  - records the extension, which the handover's summary names.
+
+  Its route goes to `plan_round`, or to `pause` when the budget is spent and none was added.
+- **Refused while Power BI Desktop has the project open** (CLI and UI, via a new
+  `bridge.showing`). That Desktop is most likely the user's own, from "Open in Power BI Desktop",
+  perhaps with unsaved changes; the rounds open their own and rewrite the files under it.
+  Also refused: a run that didn't refine, whose project is gone, or with nothing left to work on
+  (`pipeline.check_more_rounds`), and any run that hasn't finished (a paused one still has rounds;
+  resume carries it on).
+- **`recover` doesn't put the files back when `extend_refine` was cut off.** `files_at` is still the
+  end of the run, from before the user's edits, so restoring it would undo them; the node only
+  adds a commit, so it is safe to run again.
+- **Known edge:** if `finalize_refine` went back to an earlier round (the last one broke the
+  project), the first extra round plans from the last round's list; the assessment after it
+  re-measures the whole list.
+- **The box's figures:** what the rounds would work on (open, then set aside), and what a round
+  has cost so far (the agent's, the layout agent's and the judge's spend, over the rounds that
+  ran; it includes the first look's, so it errs high). The budget field defaults to that times N,
+  rounded up to the half.
+
+**Picking the problems** (the owner's request, later the same day). The user can choose what the
+extra rounds work on: `--problem KEY`, once per problem, or the box's "Choose the problems"
+checklist (the open problems in the rounds' order, then the set-aside ones; nothing ticked).
+The owner's decisions:
+- **Only the picked ones.** `plan_round` targets the picks still open. `extend_refine` reopens a
+  picked set-aside one with 0 attempts ("picked for more rounds (was set aside: …)"). `_work_left`
+  ends the rounds once no pick is open, even with rounds left and other problems open. Problems
+  found along the way go on the list, untouched.
+- **Optional.** Without picks, the order is as above.
+
+The picks are saved in the `Extension` (the latest one's count), so a pause or a recovery keeps
+them. A key that isn't on the list, is resolved, or whose cause the agent can't change is refused
+by `check_more_rounds`, with the key named. The UI passes each key as `--problem=KEY`, so a key is
+never read as an option.
+
+Verified offline (`test_extend`): one pick on Book1, 3 rounds asked. It was targeted in rounds 2
+and 3, set aside after its second try, and the run ended there, with its third round unused.
+
+**The "set aside" banners are gone.** They repeated the problem list's "Set aside" filter, and a
+problem picked from one stayed listed whatever status filter was chosen next. Picking a problem
+from the signals that remain ("came back", "no progress") now switches the list to its status and
+scrolls to it.
+
+**Verified offline:**
+- `tests/test_extend.py`: extension, edits kept, a pause for budget, recovery, open-then-set-aside,
+  and the refusals;
+- `test_cli`: the round limit, the Desktop refusal, `--finish`;
+- `test_ui_runs` / `test_ui_server`: the box's figures and the endpoint's refusals;
+- the snapshot compare against main.
+
+A real extension is the owner's to start: it costs money.
+
 ## 2026-12-15 — What a finished run hands over, and the agents' 1 GB of checkpoints
 
 **The UI didn't say where the work was.** The owner's first run from the UI (Book1, $2.93 of a

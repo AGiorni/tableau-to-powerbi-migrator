@@ -15,6 +15,8 @@ _MEASURE_LINE = re.compile(r"^\tmeasure (?:'((?:[^']|'')+)'|(\S+)) =(.*)$")
 # A column line, or a calculated column's (``column 'Age group' = SWITCH(...)``).
 _COLUMN_LINE = re.compile(r"^\tcolumn (?:'((?:[^']|'')+)'|([^\s=]+))\s*(?:=.*)?$")
 _TABLE_LINE = re.compile(r"^table (?:'((?:[^']|'')+)'|(\S+))\s*$")
+# The string a DAX expression starts with, also as CONCATENATE's first argument.
+_LEADING_TEXT = re.compile(r'^\s*(?:CONCATENATE\s*\(\s*)?"((?:[^"]|"")*)"', re.IGNORECASE)
 
 
 @dataclass
@@ -38,6 +40,10 @@ class Visual:
     hidden: bool = False
     # Its place in the page's stacking order: a higher z is drawn over a lower one.
     z: int = 0
+    # The measure its title comes from, when it has one (a title that follows the selection); its
+    # ``title`` is then the text the measure starts with (read_project), None when it starts
+    # with something else.
+    title_measure: str | None = None
 
 
 @dataclass
@@ -72,11 +78,12 @@ def read_project(project_dir: str | Path) -> Project:
     report = next(root.glob("*.Report"), None)
     model = next(root.glob("*.SemanticModel"), None)
     tables = model / "definition" / "tables" if model else None
-    return Project(
-        pages=_read_pages(report / "definition" / "pages") if report else [],
-        measures=_read_measures(tables) if tables else {},
-        columns=_read_columns(tables) if tables else {},
-    )
+    pages = _read_pages(report / "definition" / "pages") if report else []
+    measures = _read_measures(tables) if tables else {}
+    for visual in (v for page in pages for v in page.visuals if v.title_measure):
+        dax = measures.get(visual.title_measure, ("", ""))[1]
+        visual.title = static_text(dax)
+    return Project(pages=pages, measures=measures, columns=_read_columns(tables) if tables else {})
 
 
 def _table_name(tmdl: Path, lines: list[str]) -> str:
@@ -141,10 +148,12 @@ def _read_visual(path: Path) -> Visual:
         for s in query.get("sortDefinition", {}).get("sort", [])
         if "field" in s
     ]
+    title, title_measure = title_expression(body)
     return Visual(
         name=raw.get("name", path.parent.name),
         visual_type=body.get("visualType", ""),
-        title=_title(body),
+        title=title,
+        title_measure=title_measure,
         roles=roles,
         sort=sort,
         tooltip_page=_tooltip_page(body),
@@ -203,16 +212,34 @@ def _tooltip_page(body: dict) -> str | None:
     return value[1:-1] if len(value) >= 2 and value[0] == value[-1] == "'" else value
 
 
-def _title(body: dict) -> str | None:
-    """The visual's title text, from its title literal (``'Sales by Category'``)."""
+def title_expression(body: dict) -> tuple[str | None, str | None]:
+    """A visual's title: its text when it is a literal (``'Sales by Category'``), or the measure it
+    comes from (a title that follows the selection: ``"Sales by Category " & [Selected State]``).
+    (None, None) when it has neither."""
 
     try:
-        value = body["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]["Literal"]["Value"]
+        expr = body["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"]
     except (KeyError, IndexError, TypeError):
-        return None
-    if len(value) >= 2 and value[0] == value[-1] == "'":
-        return value[1:-1].replace("''", "'")
-    return value
+        return None, None
+    literal = expr.get("Literal") if isinstance(expr, dict) else None
+    if isinstance(literal, dict) and isinstance(literal.get("Value"), str):
+        value = literal["Value"]
+        if len(value) >= 2 and value[0] == value[-1] == "'":
+            return value[1:-1].replace("''", "'"), None
+        return value, None
+    measure = expr.get("Measure") if isinstance(expr, dict) else None
+    if isinstance(measure, dict) and isinstance(measure.get("Property"), str):
+        return None, measure["Property"]
+    return None, None
+
+
+def static_text(dax: str) -> str | None:
+    """The text a DAX expression starts with (``"Sales by Category " & [Selected State]`` ->
+    ``Sales by Category``); None when it starts with something else, whose text only the drawn
+    page shows."""
+
+    match = _LEADING_TEXT.match(dax)
+    return (match.group(1).replace('""', '"').strip() or None) if match else None
 
 
 def _read_measures(tables_dir: Path) -> dict[str, tuple[str, str]]:

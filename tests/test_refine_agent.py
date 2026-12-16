@@ -322,3 +322,35 @@ def test_several_saves_in_one_message_all_land(files, scripted_agent_chat):
     assert run.error is None and run.tool_calls == len(saves)
     titles = {v["title"] for v in files.overview(DASHBOARD)["visuals"]}
     assert {f"T{i}" for i in range(len(saves))} <= titles
+
+
+def test_a_title_from_a_measure_is_shown_with_its_dax_and_passes_its_check(files, workbook):
+    """Round 8 of Book1's extra rounds, replayed: the Sales by Category title made to follow the
+    State/Province selection, as Tableau's does. The agents and the judge see the measure and its
+    DAX; the title check reads the text it starts with (it read no title, DEVLOG 2026-12-15)."""
+
+    from t2pbi.fidelity import read_project, score_structural
+    from t2pbi.fidelity.derived import derive_expectations
+    from t2pbi.refine.judge import describe_visual
+    from t2pbi.refine.review import failures
+
+    path = files._visual(DASHBOARD, "Sales by Category")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["visual"]["visualContainerObjects"]["title"][0]["properties"]["text"]["expr"] = {
+        "Measure": {"Expression": {"SourceRef": {"Entity": "Orders"}}, "Property": "Sales by Category Title"}}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    tmdl = next(files.root.glob("*.SemanticModel/definition/tables/Orders.tmdl"))
+    tmdl.write_text(tmdl.read_text(encoding="utf-8").replace(
+        "\tpartition ", "\tmeasure 'Sales by Category Title' = \"Sales by Category \" & "
+        "SELECTEDVALUE('Orders'[State/Province], \"All\")\n\n\tpartition ", 1), encoding="utf-8")
+
+    shown = next(v for v in files.overview(DASHBOARD)["visuals"] if v["sheet"] == "Sales by Category")
+    assert shown["title"] == "Sales by Category"
+    assert shown["title_from"] == ("measure 'Sales by Category Title' = \"Sales by Category \" & "
+                                   "SELECTEDVALUE('Orders'[State/Province], \"All\")")
+    project = read_project(files.root)
+    visual = next(v for v in project.page(DASHBOARD).visuals if v.sheet == "Sales by Category")
+    assert describe_visual(visual).endswith("'Sales by Category …' from the measure 'Sales by Category Title')")
+    results = score_structural(derive_expectations(workbook, BOOK1.name), project)
+    title = next(r for r in results if r.sheet == "Sales by Category" and r.check == "title")
+    assert title.passed and f"{DASHBOARD}::visual 'Sales by Category': title" not in failures(results)

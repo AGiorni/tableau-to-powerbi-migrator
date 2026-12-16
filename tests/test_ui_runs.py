@@ -17,8 +17,8 @@ from t2pbi.graph.state import MigrationState
 from t2pbi.observe.budget import BudgetMeter
 from t2pbi.observe.recorder import RunRecorder
 from t2pbi.refine import pictures
-from t2pbi.refine.problems import RoundOutcome
-from t2pbi.ui import runs
+from t2pbi.refine.problems import RoundOutcome, rank, retryable
+from t2pbi.ui import runs, words
 from t2pbi.ui.runs import RunReader
 
 PRICES = Prices(input=10.0, cached_input=1.0, output=10.0)
@@ -107,6 +107,32 @@ def test_a_finished_run_says_what_it_made_and_where(finished):
     assert "<h1>Handover: " in page.html and "<h2>1. Summary</h2>" in page.html
 
 
+def test_a_finished_run_with_work_left_offers_more_rounds(finished):
+    """What more rounds would work on (the open problems first, then the ones set aside) and what
+    a round has cost so far, for the box that asks for them."""
+
+    reader = RunReader(finished.parents[1])
+    view = reader.view(finished)
+    _, state = reader.saved(finished)
+
+    assert view.summary.can_extend
+    more = view.result.more
+    assert (more.open, more.set_aside) == (len(rank(state.problems)), len(retryable(state.problems)))
+    assert more.open + more.set_aside > 0 and more.plan.startswith(("Works on the", "No problem is open"))
+    # What can be picked instead: the open ones in the rounds' order, then the ones set aside.
+    assert more.candidates == [p.key for p in [*rank(state.problems), *retryable(state.problems)]]
+    assert more.picked_plan == words.MORE_ROUNDS_PICKED
+    assert (more.per_round, more.cost) == (1.0, "A round has cost about 1.00 USD so far.")  # 2.00 over 2 rounds
+    assert not more.budgeted  # no budget: nothing to add before the rounds
+
+
+def test_more_rounds_say_what_they_work_on_first():
+    assert words.more_rounds_plan(5, 7) == ("Works on the 5 problems still open first; when none is left, retries the 7 "
+                                            "set aside.")
+    assert words.more_rounds_plan(1, 0) == "Works on the 1 problem still open."
+    assert words.more_rounds_plan(0, 3) == "No problem is open: retries the 3 problems set aside."
+
+
 def test_the_handover_page_shows_markup_in_the_brief_as_text():
     """The brief holds what the LLM wrote and names from someone else's workbook: no HTML of theirs
     reaches the page, and no script link."""
@@ -141,6 +167,7 @@ def test_a_run_paused_at_the_users_request(book1_sheets_twb, tmp_path, monkeypat
     states = {s.label: s.state for s in view.stages}
     assert states["Round 1"] == "done" and states["Round 2"] == "paused" and states["Round 3"] == "todo"
     assert view.result is None and reader.handover(out) is None  # nothing handed over yet
+    assert not view.summary.can_extend  # it still has its own rounds
     first = json.loads((out / control.RUN_DIR / "events.jsonl").read_text(encoding="utf-8").splitlines()[0])
     _beat(out, started="2099-01-01T00:00:00+00:00", ended="now", exit_code=3)  # a later session's process.json
     assert reader.summary(out).started == first["at"]  # when the run first started, not its latest session
@@ -246,14 +273,12 @@ def test_signals_say_where_the_agents_struggle():
 
     assert [(s.kind, s.title) for s in signals] == [
         ("tried", "Tried 2 times, still open"),
-        ("set_aside", "Set aside"),
-        ("came_back", "Came back in round 2"),
+        ("came_back", "Came back in round 2"),  # no signal for being set aside: the list's filter has them
         ("no_progress", "Round 1 resolved nothing"),
         ("call_budget", "Round 1 used its whole call budget"),
         ("llm", "LLM trouble"),
     ]
     assert signals[0].detail == "Overview · sheet 'Sales': wrong totals"
-    assert signals[1].detail == "Overview: the agent can't change its cause"  # the badge says "set aside"
     assert signals[-1].detail == "2 retried attempts, 1 failed call"
 
 

@@ -90,9 +90,11 @@ process and only reads run folders, so closing it leaves a run going.
 - A run can have a spending budget (`--budget`, priced per token type: `t2pbi.observe.budget`;
   the user's decision, 2026-12-14). Spent, it pauses between steps, never inside a round: before
   its next round or translate pass, with its cost by step; `t2pbi resume <out> --add-budget N`
-  or `--finish`. A pause must lose nothing: new state goes in `MigrationState` (saved), never in
-  a node's memory, and a node that runs again on resume gives the same answer before its
-  `interrupt`.
+  or `--finish`. A finished run can be given more rounds (`--more-rounds N`; the open problems
+  first, then the ones set aside, or only those picked with `--problem KEY`: the user's
+  decisions, 2026-12-15). A pause must lose nothing:
+  new state goes in `MigrationState` (saved), never in a node's memory, and a node that runs again
+  on resume gives the same answer before its `interrupt`.
 - A run cut off mid-step (a crash, Ctrl+C) is recovered by `t2pbi resume` (`recover` node): the
   cut-off step runs again from its start, with the project's files put back to `files_at`. So a
   node that changes the project's files returns `files_at` (a commit, or `Workspace.snapshot()`),

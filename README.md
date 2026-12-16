@@ -55,6 +55,9 @@ graph TD
     open_desktop -.->|pause| pause
     fix_layout -.->|pause| pause
     reconcile -.->|pause| pause
+    START -.->|more rounds| extend_refine
+    extend_refine -.->|round| plan_round
+    extend_refine -.->|pause| pause
     pause -.->|resume or finish| translate_expressions & map_visuals & assemble & open_desktop & close_desktop & plan_round & sync_desktop & finalize_refine
 ```
 
@@ -235,6 +238,14 @@ t2pbi migrate .\samples\Book1\Book1.twb --out .\out --refine --reference-images 
 
   What a run has spent, across every session, is in `<out>/.t2pbi/spend.json`.
 
+  A run that has finished can be given more rounds: `t2pbi resume .\out --more-rounds 2` (with
+  `--add-budget` if it has a budget). They count from its last round, work on the problems still
+  open first and, once none is left, retry the ones set aside. To choose what they work on, add
+  `--problem "<key>"` once per problem (the keys are in `problems.csv`): the rounds work on
+  those only, and end once none of them is open. Close the project in Power BI
+  Desktop first: the rounds open their own and change its files. Edits you made since the run
+  ended are kept, committed as "Changes after round k, not the agent's".
+
   A run cut off in the middle of a step (a crash, a reboot, closing the terminal, Ctrl+C) resumes
   the same way: `t2pbi resume .\out`. It closes the Power BI Desktop the run left, puts the
   project's files back as the last finished step left them, and does the step that was cut off
@@ -308,7 +319,8 @@ screenshots, and the signs that the agents are stuck. It can pause a run at its 
 stop it now, resume it (with more budget, or to finish), and open a copy of the latest round in
 Power BI Desktop. A finished run's page leads with what it hands over, each with its full path: the
 project (open it in Desktop from there), the handover brief (shown as a page), the problem ledger
-and the git history of its rounds.
+and the git history of its rounds. From there it can be given more rounds, on the problems you
+tick if you choose them.
 
 ```powershell
 pip install -e ".[ui]"

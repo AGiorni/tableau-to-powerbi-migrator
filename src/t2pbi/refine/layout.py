@@ -75,10 +75,11 @@ def layout_key(page: str, label: str, check: str) -> str:
     return f"{page}::{LAYOUT_CHECK}visual '{label}' {check}"
 
 
-def left_key(page: str, label: str, aspect: str) -> str:
-    """The key of a problem the layout agent left (t2pbi.refine.layout_agent)."""
+def left_key(page: str, label: str) -> str:
+    """The key of what the layout agent left on a visual (t2pbi.refine.layout_agent): one per
+    visual, its aspect in the note, so it keeps its key whatever word the agent uses for it."""
 
-    return f"{page}::{LAYOUT_LEFT_CHECK}visual '{label}' {aspect}"
+    return f"{page}::{LAYOUT_LEFT_CHECK}visual '{label}'"
 
 
 def describe(visual: Visual) -> str:

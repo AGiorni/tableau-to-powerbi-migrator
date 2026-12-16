@@ -19,10 +19,11 @@ from pathlib import Path
 
 from t2pbi import control
 from t2pbi.config import load_budget, load_env_file, load_prices
-from t2pbi.desktop import missing_desktop
+from t2pbi.desktop import bridge, missing_desktop
 from t2pbi.graph import MigrationContext, MigrationResult, migrate, resume
 from t2pbi.graph.checkpoint import run_dir
-from t2pbi.graph.pipeline import RunStatus, saved_status
+from t2pbi.graph.pipeline import RunStatus, check_more_rounds, saved_run, saved_status
+from t2pbi.graph.state import MigrationState
 from t2pbi.llm import build_chat_model, check_available
 from t2pbi.mapping.report import IssueSeverity
 from t2pbi.observe import LiveLog
@@ -100,6 +101,12 @@ def main(argv: list[str] | None = None) -> int:
                       help="Give the run this much more to spend, and carry it on.")
     what.add_argument("--finish", action="store_true",
                       help="End the run now: the project ends on its latest round that opens and validates.")
+    resume_cmd.add_argument("--more-rounds", type=int, metavar="N",
+                            help="For a run that finished: N more rounds, from where it ended (with --add-budget "
+                                 "to give it more to spend). The open problems first, then the ones set aside.")
+    resume_cmd.add_argument("--problem", action="append", default=[], metavar="KEY",
+                            help="With --more-rounds: work on this problem only (its key, as in problems.csv); "
+                                 "repeat it for several. The rounds end once none is open.")
     _quiet(resume_cmd)
 
     ui_cmd = sub.add_parser("ui", help="Open the supervisor UI: watch, start, pause, stop and resume runs.")
@@ -159,10 +166,21 @@ def _run_resume(args: argparse.Namespace) -> int:
 
 
 def _resume(settings: dict, args: argparse.Namespace, heartbeat: control.Heartbeat) -> int:
+    more = args.more_rounds
+    if args.problem and more is None:
+        print("--problem picks the problems for --more-rounds: give that too.", file=sys.stderr)
+        return 2
+    if more is not None:
+        refused = _more_rounds(settings, more, args.finish, args.problem)
+        if refused:
+            print(f"Can't add rounds: {refused}", file=sys.stderr)
+            return 2
     recorder = RunRecorder(events=run_dir(settings["out"]) / EVENTS)
     context = _context(settings, args.quiet, fresh=False, recorder=recorder)
     if isinstance(context, int):
         return context
+    if more is not None:  # the raised round limit, for this run and every later resume (and the UI)
+        (run_dir(settings["out"]) / RUN_SETTINGS).write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     status = saved_status(settings["out"])
     if status is RunStatus.NONE:
         print(f"No run to resume in {args.out}: nothing was saved there.", file=sys.stderr)
@@ -173,13 +191,44 @@ def _resume(settings: dict, args: argparse.Namespace, heartbeat: control.Heartbe
         return 2
     if status is RunStatus.INTERRUPTED:
         print("Recovering a run that was cut off mid-step: the step is done again from its start.", file=sys.stderr)
-    action: dict = {"action": "finish"} if args.finish else {"action": "continue", "add_budget": args.add_budget}
+    if more is not None:
+        action: dict = {"action": "more_rounds", "rounds": more, "add_budget": args.add_budget,
+                        "problems": list(args.problem)}
+    elif args.finish:
+        action = {"action": "finish"}
+    else:
+        action = {"action": "continue", "add_budget": args.add_budget}
     try:
         with recorder:
             result = resume(settings["out"], context, action)
     except KeyboardInterrupt:
         return _stopped(settings, heartbeat)
     return _finish(result, settings)
+
+
+def _more_rounds(settings: dict, more: int, finish: bool, problems: list[str]) -> str | None:
+    """Check that the run in ``settings`` can be given ``more`` rounds, on the ``problems`` picked
+    if any, and raise its round limit in ``settings`` to its last round plus ``more``; why not, if
+    it can't."""
+
+    if finish:
+        return "--more-rounds and --finish ask for opposite things"
+    if more < 1:
+        return "--more-rounds needs a number of rounds, 1 or more"
+    saved = saved_run(settings["out"])
+    if saved.status is not RunStatus.FINISHED:
+        return ("the run hasn't finished: resume it as it is (it still has its rounds)" if saved.status is not RunStatus.NONE
+                else "nothing was saved there")
+    state = MigrationState.model_validate(saved.values)
+    refused = check_more_rounds(state, problems)
+    if refused:
+        return refused
+    assert state.pbip_path is not None
+    if bridge.showing(state.pbip_path):  # most likely the user's own, perhaps with unsaved changes
+        return (f"Power BI Desktop has {Path(state.pbip_path).name} open. Close it first (save what you want to "
+                "keep): the rounds open their own Desktop and change the project's files.")
+    settings["rounds"] = state.round + more  # saved once the run can start (_resume)
+    return None
 
 
 def _stopped(settings: dict, heartbeat: control.Heartbeat) -> int:

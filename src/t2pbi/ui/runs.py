@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -36,10 +35,11 @@ from pydantic import BaseModel, Field
 
 from t2pbi import control
 from t2pbi.graph.checkpoint import CHECKPOINTS
-from t2pbi.graph.pipeline import RunStatus, SavedRun, saved_run
+from t2pbi.graph.pipeline import RunStatus, SavedRun, check_more_rounds, saved_run
 from t2pbi.graph.state import MigrationContext, MigrationState
 from t2pbi.refine import pictures
 from t2pbi.refine.ledger import ledger
+from t2pbi.refine.problems import rank, retryable
 from t2pbi.ui import words
 
 RUN_SETTINGS = "run.json"
@@ -83,6 +83,7 @@ class RunSummary(BaseModel):
     currency: str = "USD"
     problems: ProblemCounts = Field(default_factory=ProblemCounts)
     can_resume: bool = False  # a CLI run (it has its settings); run_example runs resume from the script
+    can_extend: bool = False  # a CLI run that finished and can be given more rounds (pipeline.check_more_rounds)
     resume_hint: str = ""
     pause_requested: bool = False
     updated: str | None = None  # the last thing it wrote
@@ -140,7 +141,8 @@ class PauseView(BaseModel):
 class Signal(BaseModel):
     """Something that says the agents are struggling, computed so nobody has to eyeball it."""
 
-    kind: Literal["tried", "set_aside", "came_back", "no_progress", "call_budget", "llm"]
+    # No signal for a problem set aside (the owner, 2026-12-15): the problem list's own filter shows them.
+    kind: Literal["tried", "came_back", "no_progress", "call_budget", "llm"]
     title: str
     detail: str = ""
     key: str | None = None  # the problem it is about
@@ -191,6 +193,22 @@ class Deliverable(BaseModel):
     path: str
 
 
+class MoreRounds(BaseModel):
+    """What more rounds would work on, and what a round has cost so far: the "More rounds" box."""
+
+    open: int  # open problems the agent can work on: first
+    set_aside: int  # set-aside ones it could still work on: once no open one is left
+    plan: str = ""  # the two, in a sentence
+    # The problems the user can pick for them instead (the owner's decision, 2026-12-15): the open
+    # ones in the order the rounds would take them, then the ones set aside.
+    candidates: list[str] = Field(default_factory=list)
+    picked_plan: str = ""  # what picked rounds work on, in a sentence
+    per_round: float | None = None  # what a round has cost so far: agent, layout agent and judge
+    cost: str = ""  # that, in a sentence
+    budgeted: bool = False  # the run has a budget, so more rounds need more of it
+    currency: str = "USD"
+
+
 class Result(BaseModel):
     """A finished run's hand-off: what it made, where, and where to start."""
 
@@ -198,6 +216,7 @@ class Result(BaseModel):
     counts: str = ""  # the problems, in a line
     start_here: str = ""
     deliverables: list[Deliverable] = Field(default_factory=list)
+    more: MoreRounds | None = None  # set when it can be given more rounds
 
 
 class HandoverView(BaseModel):
@@ -434,6 +453,8 @@ class RunReader:
             spent=spend.get("spent"), budget=spend.get("budget", settings.get("budget")),
             currency=spend.get("currency") or "USD", problems=counts,
             can_resume=settings.get("kind") == "cli" and status in ("paused", "interrupted"),
+            can_extend=(settings.get("kind") == "cli" and status == "finished" and state is not None
+                        and check_more_rounds(state) is None),
             resume_hint=("" if settings.get("kind") == "cli" else
                          f'Started by scripts/run_example.py: resume it with --resume "{folder.parent}"'),
             pause_requested=control.pause_requested(folder),
@@ -499,6 +520,8 @@ class RunReader:
             view.console = _tail(folder / control.RUN_DIR / CONSOLE, 40)
         if summary.status == "finished":
             view.result = _result(folder, summary, state)
+            if summary.can_extend and state is not None:
+                view.result.more = _more_rounds(state, view.spending)
         return view
 
     def handover(self, folder: Path) -> HandoverView | None:
@@ -674,11 +697,6 @@ def _signals(problems: list[dict], state: MigrationState, events: list[dict]) ->
         if row.get("status") == "open" and int(row.get("attempts") or 0) >= 2:
             signals.append(Signal(kind="tried", key=row["key"], title=f"Tried {row['attempts']} times, still open",
                                   detail=f"{where}: {row.get('description', '')}"))
-        if row.get("status") == "set aside":
-            # The ledger's reason starts "set aside: ", which the badge already says.
-            why = re.sub(r"^set aside:\s*", "", row.get("why_not_resolved") or "", flags=re.IGNORECASE)
-            signals.append(Signal(kind="set_aside", key=row["key"], title="Set aside",
-                                  detail=f"{where}: {why or row.get('description', '')}"))
         if row.get("came_back_in_rounds"):
             rounds = ", ".join(str(r) for r in row["came_back_in_rounds"])
             signals.append(Signal(kind="came_back", key=row["key"], title=f"Came back in round {rounds}",
@@ -864,3 +882,25 @@ def _result(folder: Path, summary: RunSummary, state: MigrationState | None) -> 
         start = "Open the project in Power BI Desktop."
     headline = words.RESULT["no_llm" if state.llm_stopped else "ready"]
     return Result(headline=headline, counts=line, start_here=start, deliverables=made)
+
+
+# The steps a refinement round pays for: the agent, the layout agent, the judge.
+ROUND_SPENDERS = ("fix_round", "fix_layout", "judge_pages")
+
+
+def _more_rounds(state: MigrationState, spending: Spending | None) -> MoreRounds:
+    """What more rounds would work on, and what a round has cost so far (the first look's layout
+    and judgement included, so it errs high)."""
+
+    rounds = max(len(state.rounds) - 1, 0)
+    per_round = None
+    if spending is not None and rounds:
+        cost = sum(row.cost for row in spending.rows if row.step in ROUND_SPENDERS)
+        per_round = round(cost / rounds, 2) if cost else None
+    first, then = rank(state.problems), retryable(state.problems)
+    currency = spending.currency if spending is not None else "USD"
+    return MoreRounds(open=len(first), set_aside=len(then), plan=words.more_rounds_plan(len(first), len(then)),
+                      candidates=[p.key for p in [*first, *then]], picked_plan=words.MORE_ROUNDS_PICKED,
+                      per_round=per_round,
+                      cost=f"A round has cost about {per_round:.2f} {currency} so far." if per_round else "",
+                      budgeted=spending is not None and spending.budget is not None, currency=currency)
