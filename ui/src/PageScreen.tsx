@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { captureUrl, referenceUrl } from "./api";
 import { useRun } from "./hooks";
+import { SevBadge, SeverityLegend } from "./Severity";
 
 // One page: the Tableau screenshot beside the Power BI capture, round by round, with what the
 // judge found.
@@ -74,10 +75,11 @@ export function PageScreen({ runKey, page }: { runKey: string; page: string }) {
           {current.summary && <p>{current.summary}</p>}
           <h2>What the judge found</h2>
           {current.findings.length === 0 && <p className="muted">Nothing.</p>}
+          {current.findings.length > 0 && <SeverityLegend scale={view.severities} note={view.severity_note} />}
           <ul>
             {current.findings.map((f) => (
               <li key={f.key}>
-                <span className={`sev S${f.severity}`}>S{f.severity}</span> <strong>{f.check.replace(/^judge: /, "")}</strong>
+                <SevBadge name={`S${f.severity}`} scale={view.severities} /> <strong>{f.check.replace(/^judge: /, "")}</strong>
                 <span> {f.note}</span>
               </li>
             ))}

@@ -9,6 +9,35 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-16 — The UI's banners: open problems only, one per kind, and a click lists them
+
+**What prompted it.** After 12 rounds, Book1's run page had 13 "Came back in round N" banners
+above the tabs.
+- **You couldn't tell them apart.** Each was one line cut off with "…", and most began the same
+  way ("Executive Overview · visual 'Sales by …").
+- **They never went away.** A banner came from the problem's history (`came_back_in_rounds`),
+  whatever its status now, so 10 of the 13 were about problems already resolved.
+- **A click didn't help much.** It opened the problem's row in its status's list, among 25
+  resolved problems.
+
+**The owner's decision.**
+- **A banner only while its problems are open.** A resolved or set-aside problem gets none; its
+  row keeps the history ("Came back in rounds 7, 10").
+- **One banner per kind** (came back, tried twice or more), naming its problems. `Signal.keys`
+  lists them, and `Signal.label` names the filter chip.
+- **A click lists exactly those problems** under a chip of their own. The chip's ×, or any
+  status chip, goes back to the usual lists.
+
+The run-level banners (a round that resolved nothing, a used-up call budget, LLM trouble) are
+unchanged.
+
+**Verified:**
+- `test_ui_runs`: one banner per kind with its keys, and none once its problems are no longer
+  open.
+- Book1's run: 1 came-back banner for 3 open problems, down from 13.
+- Screenshots at 1280 and 720 px: the click lists the 3 problems with their descriptions, and
+  "Open" brings back the usual list.
+
 ## 2026-12-15 — One problem, one row: titles from a measure, and the layout agent's leftovers
 
 **What prompted it.** Book1's first extension (rounds 6–10) took its problem list from 29 rows

@@ -113,6 +113,21 @@ DELIVERABLES: dict[str, tuple[str, str]] = {
 }
 
 
+# The severity scale (refine.problems; the judge is given the same one), for a reader new to it:
+# a short name, then what it covers. Lower is more serious, and the rounds take it first.
+SEVERITIES: dict[str, tuple[str, str]] = {
+    "S0": ("won't open", ("Power BI Desktop won't open the project, or it fails validation. Nothing else "
+                          "can be checked until it's fixed.")),
+    "S1": ("missing or empty", "An element, or what it must show, isn't there, or shows no data."),
+    "S2": ("means something else", ("A reader would draw another conclusion: a different chart type, fields, "
+                                    "date level, values or colour meaning.")),
+    "S3": ("behaves differently", ("Sort, filters and slicers, interactions, or a layout that changes how the "
+                                   "page reads.")),
+    "S4": ("looks different", "Titles, shades, fonts, label formats, legend placement, minor readability."),
+}
+SEVERITY_NOTE = "Lower is more serious: the agent's rounds take S1 before S4."
+
+
 # More rounds on the problems the user picked (the owner's decision, 2026-12-15).
 MORE_ROUNDS_PICKED = ("Works only on the problems you pick (one set aside goes back in the queue), and ends early "
                       "once each is resolved or set aside.")

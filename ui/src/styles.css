@@ -186,9 +186,17 @@ table.runs tbody tr:hover, table.runs tbody tr:focus { background: var(--panel);
   border-radius: 0; background: transparent; padding: 10px 4px; }
 .problem-row .what { display: grid; }
 .problem-row .what span { color: var(--soft); font-size: 14px; }
+.problem-row .what .came-back { color: var(--warn); font-size: 12px; margin-top: 2px; }
+.sev-legend { font-size: 13px; color: var(--soft); margin: 0 0 8px; }
+.sev-legend summary { cursor: pointer; }
+.sev-legend .sev-key { margin-left: 12px; white-space: nowrap; }
+.sev-legend dl { display: grid; gap: 6px; margin: 8px 0 4px; }
+.sev-legend dl div { display: grid; grid-template-columns: 13em minmax(0, 1fr); gap: 10px; }
+.sev-legend dt { color: var(--ink); }
+.sev-legend dd { margin: 0; }
 .tag { font-size: 12px; color: var(--soft); white-space: nowrap; }
 .sev { font-weight: 700; color: var(--warn); font-size: 13px; }
-.sev.S1 { color: var(--bad); }
+.sev.S0, .sev.S1 { color: var(--bad); }
 .resolved .sev { color: var(--ok); }
 .problem-detail { padding: 0 8px 14px 3.4em; font-size: 14px; }
 .problem-detail ul { margin: 0 0 8px; padding-left: 18px; }

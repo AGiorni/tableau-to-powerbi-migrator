@@ -25,3 +25,13 @@ def test_where_a_paused_run_goes_has_plain_words():
     for state in states:
         for node in nodes._pause_points(state):
             assert node in words.NEXT
+
+
+def test_the_severity_legend_covers_the_whole_scale():
+    from annotated_types import Ge, Le
+
+    from t2pbi.refine.problems import Problem
+
+    bounds = {type(m): m for m in Problem.model_fields["severity"].metadata}
+    scale = range(bounds[Ge].ge, bounds[Le].le + 1)
+    assert list(words.SEVERITIES) == [f"S{n}" for n in scale]

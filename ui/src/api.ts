@@ -80,7 +80,8 @@ export interface Signal {
   kind: "tried" | "came_back" | "no_progress" | "call_budget" | "llm";
   title: string;
   detail: string;
-  key: string | null;
+  keys: string[]; // the problems it is about; none for the run's own signals
+  label: string; // the problem list's filter chip that lists them
 }
 
 export interface Activity {
@@ -202,6 +203,14 @@ export interface RunView {
   pbip: string | null;
   result: Result | null;
   console: string;
+  severities: Severity[]; // the legend for S0–S4
+  severity_note: string;
+}
+
+export interface Severity {
+  name: string; // "S1"
+  label: string; // "missing or empty"
+  meaning: string;
 }
 
 export interface CheckPage {

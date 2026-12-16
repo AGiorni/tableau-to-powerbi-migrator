@@ -141,11 +141,13 @@ class PauseView(BaseModel):
 class Signal(BaseModel):
     """Something that says the agents are struggling, computed so nobody has to eyeball it."""
 
-    # No signal for a problem set aside (the owner, 2026-12-15): the problem list's own filter shows them.
+    # Only open problems get one, one signal per kind, and a click lists them (the owner, 2026-12-15
+    # and 16): a problem set aside or resolved is in the problem list's own filters.
     kind: Literal["tried", "came_back", "no_progress", "call_budget", "llm"]
     title: str
     detail: str = ""
-    key: str | None = None  # the problem it is about
+    keys: list[str] = Field(default_factory=list)  # the problems it is about; none for the run's own
+    label: str = ""  # the problem list's filter chip that lists them
 
 
 class Activity(BaseModel):
@@ -227,6 +229,18 @@ class HandoverView(BaseModel):
     html: str
 
 
+class Severity(BaseModel):
+    """One step of the severity scale, in words for a reader new to it (``words.SEVERITIES``)."""
+
+    name: str  # "S1"
+    label: str  # "missing or empty"
+    meaning: str
+
+
+def severities() -> list[Severity]:
+    return [Severity(name=name, label=label, meaning=meaning) for name, (label, meaning) in words.SEVERITIES.items()]
+
+
 class RunView(BaseModel):
     """A run in full, as its own screen shows it."""
 
@@ -244,6 +258,8 @@ class RunView(BaseModel):
     pbip: str | None = None
     result: Result | None = None  # a finished run's hand-off
     console: str = ""  # the end of the process's console output, for a run that couldn't start
+    severities: list[Severity] = Field(default_factory=severities)  # the legend for S0–S4
+    severity_note: str = words.SEVERITY_NOTE
 
 
 # ---------------------------------------------------------------------------- finding runs
@@ -692,15 +708,21 @@ def _round(outcome: Any) -> RoundView:
 
 def _signals(problems: list[dict], state: MigrationState, events: list[dict]) -> list[Signal]:
     signals: list[Signal] = []
-    for row in problems:
-        where = " · ".join(x for x in (row.get("page"), row.get("element")) if x) or row["key"]
-        if row.get("status") == "open" and int(row.get("attempts") or 0) >= 2:
-            signals.append(Signal(kind="tried", key=row["key"], title=f"Tried {row['attempts']} times, still open",
-                                  detail=f"{where}: {row.get('description', '')}"))
-        if row.get("came_back_in_rounds"):
-            rounds = ", ".join(str(r) for r in row["came_back_in_rounds"])
-            signals.append(Signal(kind="came_back", key=row["key"], title=f"Came back in round {rounds}",
-                                  detail=f"{where}: {row.get('description', '')}"))
+    still_open = [row for row in problems if row.get("status") == "open"]
+    groups = (
+        ("tried", "tried twice or more", "Tried twice or more, still open",
+         [r for r in still_open if int(r.get("attempts") or 0) >= 2]),
+        ("came_back", "came back after being resolved", "Came back, still open",
+         [r for r in still_open if r.get("came_back_in_rounds")]),
+    )
+    for kind, what, label, rows in groups:
+        if rows:
+            many = len(rows) > 1
+            signals.append(Signal(
+                kind=kind, keys=[row["key"] for row in rows], label=label,
+                title=f"{len(rows)} open problem{'s' if many else ''} {what}",
+                detail="; ".join(" · ".join(x for x in (r.get("page"), r.get("element")) if x) or r["key"] for r in rows),
+            ))
     for outcome in state.rounds:
         if outcome.round > 0 and outcome.targets and not outcome.resolved:
             signals.append(Signal(kind="no_progress", title=f"Round {outcome.round} resolved nothing",

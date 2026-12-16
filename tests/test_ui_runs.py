@@ -263,23 +263,41 @@ def test_signals_say_where_the_agents_struggle():
     problems = [
         {"key": "p::a", "page": "Overview", "element": "sheet 'Sales'", "status": "open", "attempts": 2,
          "description": "wrong totals", "came_back_in_rounds": []},
+        {"key": "p::c", "page": "Overview", "element": "visual 'Map'", "status": "open", "attempts": 0,
+         "description": "no legend", "came_back_in_rounds": [2, 4]},
+        {"key": "p::d", "page": "Detail", "element": "", "status": "open", "attempts": 1,
+         "description": "clipped", "came_back_in_rounds": [3]},
+        # Came back, but no longer open: no banner, the problem list's filters have them.
         {"key": "p::b", "page": "Overview", "element": "", "status": "set aside", "attempts": 1,
          "why_not_resolved": "set aside: the agent can't change its cause", "came_back_in_rounds": [2]},
+        {"key": "p::e", "page": "Overview", "element": "sheet 'KPIs'", "status": "resolved", "attempts": 1,
+         "description": "captions", "came_back_in_rounds": [3]},
     ]
     calls = [{"kind": "call", "step": "fix_round", "phase": "round 1", "session": 1}] * MigrationContext.max_round_steps
     failures = [{"kind": "failure", "failure": "retried attempt"}] * 2 + [{"kind": "failure", "failure": "failed call"}]
 
     signals = runs._signals(problems, state, calls + failures)
 
-    assert [(s.kind, s.title) for s in signals] == [
-        ("tried", "Tried 2 times, still open"),
-        ("came_back", "Came back in round 2"),  # no signal for being set aside: the list's filter has them
-        ("no_progress", "Round 1 resolved nothing"),
-        ("call_budget", "Round 1 used its whole call budget"),
-        ("llm", "LLM trouble"),
+    # One banner per kind, naming the open problems it is about.
+    assert [(s.kind, s.title, s.keys) for s in signals] == [
+        ("tried", "1 open problem tried twice or more", ["p::a"]),
+        ("came_back", "2 open problems came back after being resolved", ["p::c", "p::d"]),
+        ("no_progress", "Round 1 resolved nothing", []),
+        ("call_budget", "Round 1 used its whole call budget", []),
+        ("llm", "LLM trouble", []),
     ]
-    assert signals[0].detail == "Overview · sheet 'Sales': wrong totals"
+    assert signals[0].detail == "Overview · sheet 'Sales'"
+    assert signals[1].detail == "Overview · visual 'Map'; Detail"
+    assert [s.label for s in signals[:2]] == ["Tried twice or more, still open", "Came back, still open"]
     assert signals[-1].detail == "2 retried attempts, 1 failed call"
+
+
+def test_no_banner_once_the_problems_it_named_are_resolved():
+    state = MigrationState(input_path="x", out_dir="y", rounds=[RoundOutcome(round=0)])
+    problems = [{"key": "p::a", "page": "Overview", "element": "", "status": "resolved", "attempts": 2,
+                 "description": "x", "came_back_in_rounds": [2, 3]}]
+
+    assert runs._signals(problems, state, []) == []
 
 
 def test_a_page_capture_per_round_and_the_latest_for_older_runs(tmp_path):

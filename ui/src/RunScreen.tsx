@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  captureUrl, get, moreRounds, openItem, post, type Deliverable, type MoreRounds, type HandoverView, type Problem, type RunView, type Signal,
+  captureUrl, get, moreRounds, openItem, post, type Deliverable, type MoreRounds, type HandoverView, type Problem, type RunView, type Severity, type Signal,
 } from "./api";
 import { clock, duration, money, since, tokens, when } from "./format";
 import { useRun, useTick } from "./hooks";
 import { go } from "./nav";
 import { StatusPill } from "./RunsScreen";
+import { SevBadge, SeverityLegend } from "./Severity";
 
 const TABS: readonly (readonly [string, string])[] = [
   ["problems", "Problems"],
@@ -26,8 +27,8 @@ export function RunScreen({ runKey, tab }: { runKey: string; tab?: string }) {
   const tabs = handover ? [["handover", "Handover"] as const, ...TABS] : TABS;
   const current = tabs.some(([k]) => k === tab) ? tab! : handover ? "handover" : "problems";
 
-  const showProblem = (key: string) => {
-    setFocus({ key, at: Date.now() });
+  const showProblems = (signal: Signal) => {
+    setFocus({ keys: signal.keys, label: signal.label, at: Date.now() });
     go("run", runKey, "problems");
   };
 
@@ -51,7 +52,7 @@ export function RunScreen({ runKey, tab }: { runKey: string; tab?: string }) {
       <div className="columns">
         <CostPanel view={view} />
         <div className="tabs-area">
-          {view.signals.length > 0 && <Signals signals={view.signals} onProblem={showProblem} />}
+          {view.signals.length > 0 && <Signals signals={view.signals} onProblems={showProblems} />}
           <nav className="tabs" role="tablist">
             {tabs.map(([key, label]) => (
               <a key={key} role="tab" aria-selected={current === key} className={current === key ? "on" : ""}
@@ -62,7 +63,10 @@ export function RunScreen({ runKey, tab }: { runKey: string; tab?: string }) {
             ))}
           </nav>
           {current === "handover" && <HandoverTab runKey={run.key} />}
-          {current === "problems" && <Problems problems={view.problems} focus={focus} />}
+          {current === "problems" && (
+            <Problems problems={view.problems} focus={focus} onClear={() => setFocus(null)}
+                      scale={view.severities} note={view.severity_note} />
+          )}
           {current === "pages" && <Pages view={view} />}
           {current === "rounds" && <Rounds view={view} />}
           {current === "activity" && <ActivityFeed view={view} />}
@@ -228,7 +232,7 @@ function ResultPanel({ view }: { view: RunView }) {
       )}
       {message && <p className="error">{message}</p>}
       {opened && <p className="note">Opening <code>{opened}</code></p>}
-      {result.more && <MoreRoundsBox runKey={run.key} more={result.more} problems={view.problems} />}
+      {result.more && <MoreRoundsBox runKey={run.key} more={result.more} problems={view.problems} scale={view.severities} />}
     </div>
   );
 }
@@ -237,7 +241,7 @@ function ResultPanel({ view }: { view: RunView }) {
 // rule, 2026-12-15); or only the problems the user picks (the owner's decision, the same day).
 // A run with a budget needs more of it; the default covers N rounds at what a round has cost so
 // far, rounded up to the half.
-function MoreRoundsBox({ runKey, more, problems }: { runKey: string; more: MoreRounds; problems: Problem[] }) {
+function MoreRoundsBox({ runKey, more, problems, scale }: { runKey: string; more: MoreRounds; problems: Problem[]; scale: Severity[] }) {
   const [act, message, busy] = useAction();
   const [rounds, setRounds] = useState("2");
   const [budget, setBudget] = useState<string | null>(null); // null: follow the rounds
@@ -279,7 +283,7 @@ function MoreRoundsBox({ runKey, more, problems }: { runKey: string; more: MoreR
               <li key={p.key} className={p.status.replace(" ", "-")}>
                 <label>
                   <input type="checkbox" checked={picked.has(p.key)} onChange={() => toggle(p.key)} />
-                  <span className={`sev ${p.severity}`}>{p.severity}</span>
+                  <SevBadge name={p.severity} scale={scale} />
                   <span className="what">
                     <strong>{[p.page, p.element].filter(Boolean).join(" · ") || p.key}</strong>
                     <span>{p.description}</span>
@@ -472,12 +476,12 @@ function Times({ view }: { view: RunView }) {
   );
 }
 
-function Signals({ signals, onProblem }: { signals: Signal[]; onProblem: (key: string) => void }) {
+function Signals({ signals, onProblems }: { signals: Signal[]; onProblems: (signal: Signal) => void }) {
   return (
     <div className="signals" aria-label="Where the agents struggle">
       {signals.map((s, i) => (
         <button key={i} className={`signal ${s.kind}`} title={s.detail}
-                onClick={() => (s.key ? onProblem(s.key) : undefined)}>
+                onClick={() => (s.keys.length ? onProblems(s) : undefined)}>
           <strong>{s.title}</strong> <span>{s.detail}</span>
         </button>
       ))}
@@ -510,30 +514,49 @@ function HandoverTab({ runKey }: { runKey: string }) {
   );
 }
 
-// A problem picked from a signal: when, so picking the same one again shows it again.
-type Focus = { key: string; at: number };
+// The problems a signal is about, picked by a click on it: when, so a second click shows them again.
+type Focus = { keys: string[]; label: string; at: number };
 
-function Problems({ problems, focus }: { problems: Problem[]; focus: Focus | null }) {
+const PICKED = "picked"; // the status filter that lists a signal's problems
+
+function inRounds(rounds: number[]) {
+  return `round${rounds.length > 1 ? "s" : ""} ${rounds.join(", ")}`;
+}
+
+function Problems({ problems, focus, onClear, scale, note }: {
+  problems: Problem[]; focus: Focus | null; onClear: () => void; scale: Severity[]; note: string;
+}) {
   const [status, setStatus] = useState<string>("open");
   const [page, setPage] = useState<string>("");
   const [open, setOpen] = useState<string | null>(null);
-  // A pick shows the problem in its own status's list, opened; the filters then work as ever.
+  // A click on a signal lists just its problems, under a chip of their own; the list's own filters
+  // (or the chip's ×) go back to the usual lists.
   useEffect(() => {
-    const picked = focus && problems.find((p) => p.key === focus.key);
-    if (!picked) return;
-    setStatus(picked.status);
+    if (!focus) return;
+    setStatus(PICKED);
     setPage("");
-    setOpen(picked.key);
+    setOpen(focus.keys.length === 1 ? focus.keys[0] : null);
     window.requestAnimationFrame(() =>
-      document.getElementById(`problem-${picked.key}`)?.scrollIntoView({ block: "center" }));
+      document.getElementById("problem-list")?.scrollIntoView({ block: "start" }));
   }, [focus]); // only a new pick moves the list, not the problems updating
+  const choose = (s: string) => {
+    setStatus(s);
+    onClear();
+  };
+  const picked = status === PICKED && focus ? focus : null;
   const pages = useMemo(() => [...new Set(problems.map((p) => p.page).filter(Boolean))].sort(), [problems]);
-  const shown = problems.filter((p) => (status === "all" || p.status === status) && (!page || p.page === page));
+  const shown = problems.filter((p) =>
+    (picked ? picked.keys.includes(p.key) : status === "all" || p.status === status) && (!page || p.page === page));
   return (
-    <div>
+    <div id="problem-list">
       <div className="filters">
+        {picked && (
+          <button className="chip on" onClick={() => choose("open")} title="Show the open problems again">
+            {picked.label} ({problems.filter((p) => picked.keys.includes(p.key)).length}) <span aria-label="clear">×</span>
+          </button>
+        )}
         {["open", "resolved", "set aside", "all"].map((s) => (
-          <button key={s} className={`chip ${status === s ? "on" : ""}`} onClick={() => setStatus(s)}>
+          <button key={s} className={`chip ${status === s ? "on" : ""}`} onClick={() => choose(s)}>
             {s === "all" ? "All" : s[0].toUpperCase() + s.slice(1)} ({s === "all" ? problems.length : problems.filter((p) => p.status === s).length})
           </button>
         ))}
@@ -542,15 +565,18 @@ function Problems({ problems, focus }: { problems: Problem[]; focus: Focus | nul
           {pages.map((p) => <option key={p}>{p}</option>)}
         </select>
       </div>
+      <SeverityLegend scale={scale} note={note} />
       {shown.length === 0 && <p className="muted">Nothing here.</p>}
       <ul className="problems">
         {shown.map((p) => (
-          <li key={p.key} id={`problem-${p.key}`} className={`${p.status.replace(" ", "-")} ${focus?.key === p.key ? "focus" : ""}`}>
+          <li key={p.key} id={`problem-${p.key}`}
+              className={`${p.status.replace(" ", "-")} ${picked?.keys.length === 1 && picked.keys[0] === p.key ? "focus" : ""}`}>
             <button className="problem-row" onClick={() => setOpen(open === p.key ? null : p.key)} aria-expanded={open === p.key}>
-              <span className={`sev ${p.severity}`}>{p.severity}</span>
+              <SevBadge name={p.severity} scale={scale} />
               <span className="what">
                 <strong>{[p.page, p.element].filter(Boolean).join(" · ") || p.key}</strong>
                 <span>{p.description}</span>
+                {p.came_back_in_rounds.length > 0 && <span className="came-back">Came back in {inRounds(p.came_back_in_rounds)}</span>}
               </span>
               <span className="tag">{p.status === "resolved" ? `resolved in round ${p.resolved_in_round}` : `${p.attempts} ${p.attempts === 1 ? "try" : "tries"}`}</span>
             </button>
@@ -566,8 +592,8 @@ function Problems({ problems, focus }: { problems: Problem[]; focus: Focus | nul
                 {p.why_not_resolved && <p><strong>Why it isn't resolved:</strong> {p.why_not_resolved}</p>}
                 <p className="muted small">
                   Found {p.found_in_round ? `after round ${p.found_in_round}` : "at the start"} by {p.source}
-                  {p.came_back_in_rounds.length > 0 && ` · came back in round ${p.came_back_in_rounds.join(", ")}`}
-                  {p.targeted_in_rounds.length > 0 && ` · targeted in round ${p.targeted_in_rounds.join(", ")}`}
+                  {p.came_back_in_rounds.length > 0 && ` · came back in ${inRounds(p.came_back_in_rounds)}`}
+                  {p.targeted_in_rounds.length > 0 && ` · targeted in ${inRounds(p.targeted_in_rounds)}`}
                   {!p.agent_can_fix && " · the agent can't change its cause"}
                 </p>
                 <details>
