@@ -5,10 +5,11 @@ model, the calculations in DAX, and report pages laid out like the dashboards. A
 compare the result with your Tableau screenshots and fix what differs, checking their work in Power
 BI Desktop.
 
-![The top of a dashboard three times: in Tableau, in Power BI before the first round of fixes, and in Power BI after five rounds, when the map's colours and the number formats match Tableau's](docs/images/book1.png)
+![The same sales dashboard in Tableau and in Power BI: a row of totals, a map of profit ratio by state, and monthly sales by segment and by category](docs/images/book1.png)
 
-*The top of [Book1](samples/Book1/), the sample dashboard in this repo. These runs are from before a
-fix to how dates load, so their Order Date filter shows the wrong range.*
+*[Book1](samples/Book1/), the sample dashboard in this repo, after one run: 59 minutes, $2.90. The run
+is from before t2pbi migrated range filters, so its sales charts show points that Tableau filters
+out.*
 
 ## How it works
 
@@ -75,8 +76,8 @@ Anything it can't migrate is left out or left blank, and listed in the report.
 
 This is an early project. Expect to finish the report by hand.
 
-- **Not every difference gets fixed.** Book1's longest run, 12 rounds, ended with 14 of the 39
-  problems it found still open.
+- **Not every difference gets fixed.** The run in the picture found 20 problems and ended with 10
+  still open.
 - **Refinement works from pictures.** It doesn't check what happens when you click or hover, or
   compare the loaded data with Tableau's.
 - **It runs on Windows only,** because it needs Power BI Desktop.
