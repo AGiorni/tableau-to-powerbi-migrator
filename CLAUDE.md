@@ -22,8 +22,16 @@
   reordered, a visual-mapping rule, an LLM touchpoint, a gotcha fixed. Bump the commit and date in
   its footer. Its graph is drawn from the `graph-spec` JSON in the file (each node's purpose,
   reads, writes, settings, tools, routes and code); `tests/test_architecture_doc.py` fails when the
-  spec no longer matches the graph or the code, so a graph change means editing the spec. Look at
-  the rendered page after a layout change (headless Edge: `msedge --headless=new --screenshot`).
+  spec no longer matches the graph or the code, so a graph change means editing the spec. The
+  drawing is for reading at a glance, not an exact copy (the owner, 2026-12-16):
+  - A node marked `"hidden": true` isn't drawn, nor are its routes. Its card and the tables still
+    list it.
+  - `shortcuts` draws one route across a hidden node; the test checks that it stands for real
+    routes.
+  - Keep the drawing light: leave a new node that isn't key to the flow out of it.
+
+  Look at the rendered page after a layout change (headless Edge: `msedge --headless=new
+  --screenshot`).
 - Propose these updates as part of the change; don't wait to be asked.
 
 ## Architecture in one line
@@ -53,6 +61,25 @@ orchestration path.
   still take a `MigrationReport`; a node creates a fresh one and returns its `issues`.
 - `tests/test_graph.py` pins the topology and routing — update it with any graph change.
 
+## The supervisor UI
+
+`t2pbi ui` ([ui/server.py](src/t2pbi/ui/server.py), FastAPI; the React page in `ui/`) starts and
+watches runs; it is not a runner. It starts each run as its own `python -m t2pbi migrate|resume`
+process and only reads run folders, so closing it leaves a run going.
+
+- **What the UI shows must be written to the run folder** (`<out>/.t2pbi/`): the checkpointed
+  state, `events.jsonl` (the `RunRecorder`'s live record), `spend.json`, `process.json` (the
+  heartbeat). Need something new on screen? Record it there; never reach into a live process.
+- **Controls are requests, read at the graph's existing gates** ([control.py](src/t2pbi/control.py)):
+  `pause.request` is one more reason for the `pause` route; `stop.request` makes the run's
+  heartbeat thread interrupt it as Ctrl+C would, and `recover` redoes the step on resume.
+- **Display logic lives in Python** ([ui/runs.py](src/t2pbi/ui/runs.py), [ui/words.py](src/t2pbi/ui/words.py)),
+  where pytest covers it; the TypeScript types in `ui/src/api.ts` mirror its views. Every graph
+  node needs a plain name in `words.STEPS` (`tests/test_ui_words.py`).
+- **Build the page** after changing `ui/`: `npm ci` then `npm run build` in `ui/` (type-checks,
+  then writes `ui/dist/`, gitignored). `npm run dev` serves it with hot reload against a running
+  `t2pbi ui`.
+
 ## Conventions
 
 - Deterministic code parses and generates; LLMs are used **only** where the workbook is genuinely
@@ -71,9 +98,11 @@ orchestration path.
 - A run can have a spending budget (`--budget`, priced per token type: `t2pbi.observe.budget`;
   the user's decision, 2026-12-14). Spent, it pauses between steps, never inside a round: before
   its next round or translate pass, with its cost by step; `t2pbi resume <out> --add-budget N`
-  or `--finish`. A pause must lose nothing: new state goes in `MigrationState` (saved), never in
-  a node's memory, and a node that runs again on resume gives the same answer before its
-  `interrupt`.
+  or `--finish`. A finished run can be given more rounds (`--more-rounds N`; the open problems
+  first, then the ones set aside, or only those picked with `--problem KEY`: the user's
+  decisions, 2026-12-15). A pause must lose nothing:
+  new state goes in `MigrationState` (saved), never in a node's memory, and a node that runs again
+  on resume gives the same answer before its `interrupt`.
 - A run cut off mid-step (a crash, Ctrl+C) is recovered by `t2pbi resume` (`recover` node): the
   cut-off step runs again from its start, with the project's files put back to `files_at`. So a
   node that changes the project's files returns `files_at` (a commit, or `Workspace.snapshot()`),
@@ -111,6 +140,11 @@ means "use the default". Never print or commit `.env` values. Tests that read se
 
 ## External tools
 
+A new machine is set up with `scripts\setup.ps1` (prerequisites via winget, asking first; the
+venv, tools, validator, UI and `.env`); `t2pbi check` lists everything still missing, at once.
+Keep the script, `t2pbi check` and CI in step when a tool or setting is added: CI installs
+through the script (`-NonInteractive`), and the script must run in Windows PowerShell 5.1.
+
 Microsoft's Power BI tools are pinned in `tools/package.json`; install them with `npm ci` in
 `tools/`. The TMDL validator is a small .NET 8 project:
 `dotnet publish tools/tmdl-validate -c Release -o tools/tmdl-validate/bin/publish` (set
@@ -139,3 +173,7 @@ its EULA (`PBI_MODELING_MCP_ACCEPT_EULA=true`) — never accept it from code or 
 
 `refactor/source-pluggable` (Spotfire / multi-source refactor) is parked — see BACKLOG.md. Don't
 merge it or port its changes unless asked.
+
+`feature/visual-cycle` redesigns refinement visual by visual (DEVLOG 2026-12-16, "What the judge
+can't see"). It is developed in parallel, in a worktree of its own. Don't start that redesign on
+another branch, and don't port its changes unless asked.

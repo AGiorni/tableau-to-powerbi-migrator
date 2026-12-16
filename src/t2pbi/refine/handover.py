@@ -49,8 +49,10 @@ class HandoverInputs:
     screenshots: set[str] = field(default_factory=set)
     final_round: int | None = None
     issues: list[MigrationIssue] = field(default_factory=list)
-    # The run's pauses (its budget spent, the LLM lost), each "why: what was decided".
+    # The run's pauses (its budget spent, the LLM lost, the user asked), each "why; decided: what".
     pauses: list[str] = field(default_factory=list)
+    # More rounds given after it finished, each "after round k: N more round(s)…".
+    extensions: list[str] = field(default_factory=list)
 
 
 def render(h: HandoverInputs) -> str:
@@ -90,7 +92,10 @@ def _summary(h: HandoverInputs) -> list[str]:
     else:
         lines.append("- **Refinement:** not run: this is the first pass as the rules and the translator wrote it.")
     if h.pauses:
-        lines.append(f"- **Paused {len(h.pauses)} time(s):** " + "; ".join(h.pauses) + ".")
+        lines.append(f"- **Paused {len(h.pauses)} time(s):**")
+        lines.extend(f"  - {pause}." for pause in h.pauses)
+    for extension in h.extensions:
+        lines.append(f"- **Extended** {extension}.")
     lines.append("- Severity: S0 doesn't open or validate, S1 missing or empty, S2 means something else, "
                  "S3 behaves or slices differently, S4 looks different.")
     return lines
@@ -201,7 +206,7 @@ def _rounds(h: HandoverInputs) -> list[str]:
         return [*lines, "No refinement round ran."]
     for r in h.rounds[1:]:
         lines.append(f"- **Round {r.round}** (commit `{r.commit}`" + ("" if r.opened else ", Desktop refused it")
-                     + f"): {r.summary or 'no summary'}. Resolved {len(r.resolved)}, new {len(r.new)}, "
+                     + f"): {(r.summary or 'no summary').rstrip('. ')}. Resolved {len(r.resolved)}, new {len(r.new)}, "
                      f"{len(r.still_open)} of its targets still open, {len(r.parked)} set aside"
                      + (f"; files changed: {', '.join(r.changed)}" if r.changed else "") + ".")
     return lines

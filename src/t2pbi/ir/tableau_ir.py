@@ -47,6 +47,18 @@ class TableauConnection(BaseModel):
 
     model_config = {"populate_by_name": True}
 
+    @property
+    def file_path(self) -> str:
+        """The path a file connection names: ``directory`` joined with ``filename``, unless the
+        filename is already a full path. As saved; ``ingest/data_files.py`` finds it here."""
+
+        filename = self.filename or ""
+        directory = self.directory
+        if directory and not filename.startswith(("/", "\\")) and ":" not in filename:
+            sep = "/" if "/" in directory else "\\"
+            return directory.rstrip("/\\") + sep + filename
+        return filename
+
 
 class TableauRelation(BaseModel):
     """A physical table referenced by a datasource (``<relation type='table'/'text'>``)."""

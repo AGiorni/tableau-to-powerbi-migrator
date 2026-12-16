@@ -9,6 +9,461 @@ cover. Keep [BACKLOG.md](../BACKLOG.md) in sync when an entry opens or closes wo
 
 ---
 
+## 2026-12-16 — Clone, set up, run Book1
+
+**The aim (the owner's).** A colleague clones the repo, enters their own Azure OpenAI deployment
+and runs t2pbi on their machine. Three things stood in the way:
+- **Book1's data wasn't in the repo.** Its workbook named the Excel file by a path in the
+  owner's Downloads folder, so the migrated model loaded nothing anywhere else.
+- **Setup was a dozen manual steps:** Python, Node, .NET, two `npm ci`, a UI build, a
+  `dotnet publish`, `.env` and the EULA.
+- **The CLI's checks stop at the first missing group** (validators, then Desktop's tools, then
+  the LLM). A newcomer fixes one, tries again, and meets the next.
+
+**The decisions:**
+- **Book1 is the only example shipped** (the owner's decision). The Tableau Public workbooks of
+  `samples/local/` belong to their authors, and this repo is public. Book1 carries its
+  screenshots, and now its data, `samples/Book1/data/sample_-_superstore.xls`. Tableau publishes
+  no terms for that file, and its website terms forbid distributing its materials without
+  permission. The owner decided to commit it anyway.
+- **A setup script, not Docker.** Every run opens its project in Power BI Desktop, which needs a
+  signed-in Windows session with a real window. A Linux container can't run it, and a Windows
+  container has no desktop for it. `scripts/setup.ps1`:
+  - checks the prerequisites and offers winget for what's missing, asking first, with no
+    `--accept-*` flag, so winget shows each package's agreements;
+  - installs or builds each piece, skipping what's up to date;
+  - fills the empty lines of `.env`, the key typed hidden;
+  - ends with `t2pbi check`.
+
+  It runs in Windows PowerShell 5.1, the one every Windows has. The EULA line is written only if
+  the person types `yes`, so the operator accepts it, not code.
+- **`t2pbi check` lists every missing piece at once,** each with how to get it (`check.py`). It
+  reuses `missing_validators()` and `missing_desktop()`, so it can't disagree with what a run
+  refuses. It adds the prerequisites themselves: Python, git, Node, the .NET 8 runtime, Desktop
+  installed, the UI, the LLM's test call. It prints whether a setting is there, never its value.
+- **Data files are found as Tableau finds them** (`ingest/data_files.py`, in the `ingest` node).
+  The order:
+  1. the saved path (relative to the workbook if relative);
+  2. the same name beside the workbook;
+  3. in a `data` folder beside it.
+
+  A file found gets its full path, since Power Query's `File.Contents` needs one. A file found
+  nowhere keeps its saved path with a warning: the project still opens, without its rows. The
+  workbooks now say `data/sample_-_superstore.xls`, which also takes the owner's user name out
+  of them.
+- **CI runs `setup.ps1 -NonInteractive`** instead of its own install steps, so each CI run proves
+  the script on a clean Windows.
+
+**Found on the way:**
+- **From PowerShell, call `npm.cmd`, never `npm`.**
+  - The trap: in PowerShell, `npm` resolves to `npm.ps1`, the wrapper Node installs. It re-reads
+    the text of the line that called it, cuts the length of the name it was called by off the
+    front, and runs what's left.
+  - What happened: setup's first run in a fresh clone called it as `& $exe @arguments` and lost
+    "& $". npm read `exe ci`, completed `exe` to `exec`, and fetched and ran a registry package
+    named `ci`.
+  - Why no harm came of it: that package (MIT, by a known author) happens to run `npm ci`. Then
+    `npm run build` became `npm exec run build`; npm fetched the `run` package's manifest, found
+    no program in it, and failed.
+  - The fix: `npm.cmd` passes its arguments as given. The stray package was removed from npm's
+    cache.
+- **The validator needs the .NET 8 runtime, not just an SDK from 8 on.** `tmdl-validate` targets
+  `net8.0` and is framework-dependent, and .NET doesn't roll forward to a new major version.
+  This machine builds it with the 9 SDK and runs it on a separately installed 8 runtime. So the
+  check asks for the 8 runtime, and setup accepts any SDK from 8 on.
+- **A stale `PBI_DESKTOP_PATH` is harmless.** The owner's named a Store folder that an update had
+  renamed. `bridge.desktop_exe()` ignores a path that names no file and looks the Store install
+  up, so the check passes it with a note rather than failing.
+
+**Verified:**
+- `snapshot_outputs.py` before and after: only the Excel path in Book1's and Book1_hidden's
+  Orders and Returns tables changed, and superstore gained the new warning for `/data/orders.csv`.
+  The snapshot now masks the repo's folder (`<repo>`), which differs between checkouts.
+- `fidelity.py --local`: 2895/3249 derived checks and 826 validator errors, as before.
+- `setup.ps1` in a fresh clone of the branch, in Windows PowerShell 5.1:
+  - From nothing, it built everything and took the endpoint and deployment from piped answers.
+    The hidden key prompt reads the console, not piped input, so the questions after it (key,
+    reasoning model, prices, EULA) weren't tested this way.
+  - Run again with `-NonInteractive`, it skipped every step (16 s), and `t2pbi check` named the
+    missing EULA.
+  - With the owner's settings copied in, `t2pbi check` passed, the LLM's test call included.
+- A first pass of Book1 from that clone, 4 model calls, $0.01. Both tables read
+  `<clone>\samples\Book1\data\sample_-_superstore.xls`, and Desktop opened the project and loaded
+  its data, with no error.
+
+## 2026-12-16 — The architecture diagram is for reading at a glance
+
+**The owner's decision.** The graph on `docs/architecture.html` had become too cluttered to follow.
+It is there to understand at a glance what goes on, not to copy the LangGraph graph exactly.
+
+**What changed:**
+- Four nodes are no longer drawn:
+  - `stop_without_llm`: that the whole run needs an LLM is enough to know;
+  - `extend_refine`: more rounds for a finished run;
+  - `prepare_workspace`: the git baseline and the screenshots matched to pages;
+  - `close_desktop`: reached only by `open_desktop`'s route that skips refinement.
+- Their routes go with them. One arrow, `open_desktop` → `fix_layout` (refine), is drawn across
+  `prepare_workspace`.
+- `pause` moved beside `open_desktop`; in its old place, `fix_layout`'s reopen route crossed it.
+
+**How.** The spec still lists every node and route, so the tests still hold it to the graph, and
+each node's card and the state tables are complete. A node is marked `"hidden"`; `shortcuts` draws
+a route across it, and a new test checks that it stands for real routes. A line under the drawing
+names what isn't drawn, each name opening its card.
+
+## 2026-12-16 — What the judge can't see, and a redesign visual by visual
+
+**What prompted it.** One of Book1's set-aside problems was an S2 on the map's colour:
+`Executive Overview::judge: sheet 'profit ratio by geography' colour`. The owner asked whether it
+was a problem at all, or a fix our checks can't confirm.
+
+**What was found** (Book1's run `2026-12-15_1121`, checked with DAX on the open model):
+- **The fix was right.** The map's fill and its legend card share their scale measures. Their
+  minimum and maximum match with no filter, with Region = West and with Category = Technology.
+  - The sibling "fields" problem was false too: the map's tooltip is the "Tooltip: Profit Ratio
+    by City" page (`visualTooltip`).
+  - Since round 5 the judge had answered "does not establish that it updates" at 8 looks.
+- **A real problem the judge can't see.** Clicking a state on the map filters the legend card,
+  so the card reads "-0.1512 to 0.0000" for Texas while the map keeps its full scale. Checked
+  under the state's filter, not by clicking.
+- **The judge's answers stick.**
+  - 138 of 157 earlier findings were answered "still" (88%).
+  - A finding it doesn't mention is carried over. A finding it doesn't repeat counts as resolved
+    and later "comes back" (8 did). The KPI title came back in rounds 7 and 10: the finding is
+    about a title that follows the selection, which no still picture settles.
+- **The rounds did little.** 15 of 48 targets were resolved in the round that took them on.
+  Rounds 1, 2 and 5 resolved none of their 5. The agents were 86% of the $5.71 spent, the judge
+  14%.
+  - The agent fixing problems has no tool to look at what it changed. Its round summaries say
+    "Desktop rendering was not verified".
+  - Each round spread its 5 targets over 4 or 5 visuals.
+
+**The owner's decision.** Refinement is to be redesigned visual by visual. For each visual:
+compare the Tableau sheet with the Power BI visual, fix it, check it independently, then go to
+the next. The work happens in parallel on `feature/visual-cycle`; this branch keeps the rounds.
+
+The details, and the proposals not yet decided ("can't tell" as a verdict, code checks for
+behaviour, a verifier apart from discovery), are in BACKLOG, "The judge can't settle what it
+can't see".
+
+## 2026-12-16 — The UI's banners: open problems only, one per kind, and a click lists them; a severity legend
+
+**What prompted it.** After 12 rounds, Book1's run page had 13 "Came back in round N" banners
+above the tabs.
+- **You couldn't tell them apart.** Each was one line cut off with "…", and most began the same
+  way ("Executive Overview · visual 'Sales by …").
+- **They never went away.** A banner came from the problem's history (`came_back_in_rounds`),
+  whatever its status now, so 10 of the 13 were about problems already resolved.
+- **A click didn't help much.** It opened the problem's row in its status's list, among 25
+  resolved problems.
+
+**The owner's decision.**
+- **A banner only while its problems are open.** A resolved or set-aside problem gets none; its
+  row keeps the history ("Came back in rounds 7, 10").
+- **One banner per kind** (came back, tried twice or more), naming its problems. `Signal.keys`
+  lists them, and `Signal.label` names the filter chip.
+- **A click lists exactly those problems** under a chip of their own. The chip's ×, or any
+  status chip, goes back to the usual lists.
+
+The run-level banners (a round that resolved nothing, a used-up call budget, LLM trouble) are
+unchanged.
+
+**A severity legend** (the owner's request, the same day). A new user didn't know what S1–S4
+mean.
+- A legend sits under the problem filters and above a page's judge findings.
+- Every S badge explains itself on hover ("S4, looks different: …").
+- The words are in `ui/words.py` (`SEVERITIES`, `SEVERITY_NOTE`), taken from the scale the judge
+  is given. `test_ui_words` checks that they cover S0–S4, the range a problem's severity allows.
+
+**Verified:**
+- `test_ui_runs`: one banner per kind with its keys, and none once its problems are no longer
+  open.
+- Book1's run: 1 came-back banner for 3 open problems, down from 13.
+- Screenshots at 1280 and 720 px: the click lists the 3 problems with their descriptions, and
+  "Open" brings back the usual list.
+
+## 2026-12-15 — One problem, one row: titles from a measure, and the layout agent's leftovers
+
+**What prompted it.** Book1's first extension (rounds 6–10) took its problem list from 29 rows
+to 37, and 15 problems came back. A problem that comes back isn't counted again: it reopens its
+row, keyed `<page>::<check>`. Of the 8 new rows:
+- 3 came from a wrong check;
+- 2 were the judge's set-aside problems filed again by the layout agent;
+- 3 were genuinely new.
+
+Of the 15 that came back:
+- 6 were titles;
+- 5 were the layout agent renaming its own leftovers;
+- 4 were the judge mentioning again what it had stopped mentioning.
+
+**The title check read a title bound to a measure as no title.**
+- Round 7's judge found that the three titles showed a fixed "All" where Tableau's follow the
+  State/Province selection.
+- Round 8 made them measures, `"Sales by Category " & [Selected State or Province Caption]`: the
+  faithful translation.
+- `fidelity/project._title` reads only a literal title, so the check said "got None, want 'Sales by
+  Category'". Round 10 obeyed it and put fixed text back, without "All". The judge flagged that,
+  and the run ended on worse titles than round 8 had.
+- `report_files.title_text`, which the agents and the judge get the files through, had the same
+  blind spot.
+
+Now:
+- `title_expression` reads a literal or a measure;
+- `read_project` gives a measure-bound title the text its DAX starts with (also as `CONCATENATE`'s
+  first argument);
+- the check compares that text, a suffix allowed as before;
+- a measure whose text the files can't tell (`SELECTEDVALUE(...)`) passes, and the judge sees it
+  drawn;
+- the agents' and the judge's view of the files shows the measure and its DAX, so "a selection-driven
+  title" is now documented for the judge;
+- the check's detail names Tableau's inserted fields: `want 'Sales by Category', then the filter
+  values of State/Province`.
+
+A fixed title still passes: requiring the dynamic part waits until the first pass can emit it
+(BACKLOG).
+
+**The layout agent's leftovers had no stable identity.**
+- **The aspect it picks was part of the key** (`layout-left: visual '<x>' <aspect>`). Sales by
+  Category went unreadable-text → needs-other-type → unreadable-text → needs-other-type: each
+  switch counted as one problem resolved and another one new.
+- **Unlike the judge, it wasn't shown its earlier leftovers,** nor the page's other problems. It
+  filed the judge's set-aside date-range and profit-ratio problems again under its own keys, and
+  filed "the plotted values differ" as unreadable-text. Its prompt invited that: severity 2 was "it
+  shows something else than Tableau".
+
+Now:
+- leftovers are keyed by visual alone, `layout-left: visual '<x>'`, the aspect in the note; a second
+  `leave` on the same visual merges into the first;
+- its brief lists what it left on earlier looks (record again what is still so; what isn't
+  recorded again counts as fixed) and the page's other problems that aren't resolved (don't file
+  them);
+- the prompt says a difference in what a visual shows isn't layout.
+
+A saved run keeps its old keys: resumed or extended, it sees them resolved and the new ones appear,
+once. The ledger reads both forms.
+
+**Verified:**
+- **Book1's real files** (`out/Book1/2026-12-15_1121`, rounds 8 and 10 checked out of its git):
+  round 8's three title checks failed before the fix and pass after it, reading `Sales by Category`
+  from the measure `Sales by Category Title`. Round 10's fixed titles pass both before and after.
+- **Tests:**
+  - round 8 replayed on Book1's project (`test_refine_agent`);
+  - the measure forms, and a failure's detail (`test_fidelity_structural`);
+  - one record per visual, and the brief's two lists (`test_layout_agent`, `test_layout`);
+  - the second layout look told its first leftover under the same key (`test_graph`);
+  - the ledger reading both key forms;
+  - the layout agent refused a change to the measure a title comes from.
+
+  The snapshot compare and the local corpus show no change: the first pass writes literal titles.
+- **Not yet verified on a real run:** whether the agent now re-uses its leftovers and leaves the
+  judge's alone is for the next real run to show.
+
+## 2026-12-15 — More rounds for a finished run; no more "set aside" banners
+
+**The owner asked for rounds past the limit** once a run has finished (Book1 ended at 5 of 5,
+with 5 problems open and 7 set aside). `t2pbi resume <out> --more-rounds N` gives a finished run N
+more, with `--add-budget` if it has a budget; the UI asks for them from a "More rounds" box in the
+hand-off panel. This was one of the parked steering items, built on its own.
+- **The rounds count from where the run ended:** the new limit is its last round plus N, written
+  to `run.json` before the run goes on, so the UI's stage track shows the new rounds at once.
+- **Open first, then set aside** (the owner's rule, 15 Dec). The extra rounds work on the open
+  problems the agent can change. Once none is left, `plan_round` takes its targets from the ones set
+  aside (`problems.retryable`): each goes back in the queue with 0 attempts, and its note says it
+  was retried. Reconcile's usual rules then apply: not resolved in 2 rounds, or skipped again, and
+  it is set aside again. A run never extended plans exactly as before; `route_rounds` only
+  counts the set-aside ones in a run that has been extended.
+- **A new node, `extend_refine`, reached from START as `recover` is.** `pipeline.resume`
+  starts the finished thread again with `{"extend": ...}`, the way `recover` re-enters a saved run.
+  The node:
+  - commits edits made in the project since the run ended as "Changes after round k, not the
+    agent's", so they are kept, show in git, and are measured with the rest;
+  - clears `llm_stopped`, for a fresh attempt;
+  - records the extension, which the handover's summary names.
+
+  Its route goes to `plan_round`, or to `pause` when the budget is spent and none was added.
+- **Refused while Power BI Desktop has the project open** (CLI and UI, via a new
+  `bridge.showing`). That Desktop is most likely the user's own, from "Open in Power BI Desktop",
+  perhaps with unsaved changes; the rounds open their own and rewrite the files under it.
+  Also refused: a run that didn't refine, whose project is gone, or with nothing left to work on
+  (`pipeline.check_more_rounds`), and any run that hasn't finished (a paused one still has rounds;
+  resume carries it on).
+- **`recover` doesn't put the files back when `extend_refine` was cut off.** `files_at` is still the
+  end of the run, from before the user's edits, so restoring it would undo them; the node only
+  adds a commit, so it is safe to run again.
+- **Known edge:** if `finalize_refine` went back to an earlier round (the last one broke the
+  project), the first extra round plans from the last round's list; the assessment after it
+  re-measures the whole list.
+- **The box's figures:** what the rounds would work on (open, then set aside), and what a round
+  has cost so far (the agent's, the layout agent's and the judge's spend, over the rounds that
+  ran; it includes the first look's, so it errs high). The budget field defaults to that times N,
+  rounded up to the half.
+
+**Picking the problems** (the owner's request, later the same day). The user can choose what the
+extra rounds work on: `--problem KEY`, once per problem, or the box's "Choose the problems"
+checklist (the open problems in the rounds' order, then the set-aside ones; nothing ticked).
+The owner's decisions:
+- **Only the picked ones.** `plan_round` targets the picks still open. `extend_refine` reopens a
+  picked set-aside one with 0 attempts ("picked for more rounds (was set aside: …)"). `_work_left`
+  ends the rounds once no pick is open, even with rounds left and other problems open. Problems
+  found along the way go on the list, untouched.
+- **Optional.** Without picks, the order is as above.
+
+The picks are saved in the `Extension` (the latest one's count), so a pause or a recovery keeps
+them. A key that isn't on the list, is resolved, or whose cause the agent can't change is refused
+by `check_more_rounds`, with the key named. The UI passes each key as `--problem=KEY`, so a key is
+never read as an option.
+
+Verified offline (`test_extend`): one pick on Book1, 3 rounds asked. It was targeted in rounds 2
+and 3, set aside after its second try, and the run ended there, with its third round unused.
+
+**The "set aside" banners are gone.** They repeated the problem list's "Set aside" filter, and a
+problem picked from one stayed listed whatever status filter was chosen next. Picking a problem
+from the signals that remain ("came back", "no progress") now switches the list to its status and
+scrolls to it.
+
+**Verified offline:**
+- `tests/test_extend.py`: extension, edits kept, a pause for budget, recovery, open-then-set-aside,
+  and the refusals;
+- `test_cli`: the round limit, the Desktop refusal, `--finish`;
+- `test_ui_runs` / `test_ui_server`: the box's figures and the endpoint's refusals;
+- the snapshot compare against main.
+
+A real extension is the owner's to start: it costs money.
+
+## 2026-12-15 — What a finished run hands over, and the agents' 1 GB of checkpoints
+
+**The UI didn't say where the work was.** The owner's first run from the UI (Book1, $2.93 of a
+$3 budget, 5 rounds) finished, and its page looked like a running one's: nothing named the
+project's path or showed the handover. Now a finished run leads with a hand-off panel:
+- **The deliverables, each with its full path and a button:**
+  - the project, opened in Desktop from there;
+  - the handover brief, shown as a page in a Handover tab, the run's first tab;
+  - the problem ledger;
+  - the data snapshots of a packaged run;
+  - the git history of the rounds.
+- **Where to start:** the handover's "Still open" section.
+
+Every run's header also names its folder.
+
+- **A finished run opens the project itself, not a copy.** A copy (`open_copy`) is for a run that
+  can still go on: its own Desktop may have the folder open, and saving there would overwrite
+  the agent's work under git. A finished run has nothing left working in that folder. The
+  project is what the developer carries on from, and their changes show in git on top of the
+  last round. The server refuses `project` for a run that hasn't finished (409).
+- **Paths never come from a request.** `POST .../open {what}` names one of four things, and the
+  server works out each path from the run's state.
+- **The handover is rendered in Python, with raw HTML off** (markdown-it-py, CommonMark preset
+  with tables). The brief holds what the LLM wrote and names from a third-party workbook, so the
+  page must show any markup in them as text. Book1's handover has a DAX measure that builds an
+  SVG: it shows as code. markdown-it also refuses `javascript:` links. The page puts the HTML in
+  with `dangerouslySetInnerHTML`, safe only because of this. Keep the renderer's `html: False`.
+- **A run's start time comes from its event log's first line.** `process.json` says when the
+  latest session started, and a resume rewrites it, so a resumed run showed its resume time.
+
+**The agents' checkpoints: a subgraph inherits the run's checkpointer.** Book1's
+`.t2pbi/checkpoints.sqlite` was 1.19 GB:
+- 460 checkpoints in `fix_layout`'s namespace and 335 in `fix_round`'s, up to 5 MB each;
+- the run's own 54 checkpoints, 5 MB in all.
+
+A graph compiled with no checkpointer of its own (`create_agent`'s default) and invoked inside
+a node picks the parent's up from the config (`pregel/main.py`). The agents' graphs therefore
+saved their whole conversation, screenshots included, after every model and tool call. Nothing
+reads those checkpoints: a run never pauses inside a round, and `recover` redoes a cut-off step
+from its start.
+
+`run_agent` now builds the agent with `checkpointer=False`. LangGraph then uses none, even with
+one in the config. The agent's namespace still comes from the run's config, so cost by step and
+the live log still charge its calls to `fix_round` or `fix_layout`.
+
+Verified by `test_pause.py`'s budget test, a saved run whose round runs a scripted agent:
+- it asserts the checkpoint file holds only the root namespace;
+- the assertion fails without the fix;
+- its existing check that the agent's call is charged to `fix_round` still passes.
+
+A real run's file should now be a few MB; to be checked on the next one.
+
+**The handover's wording.** A pause now reads "why; decided: what", one line per pause, where it
+used to read "Paused at your request. continue." A round's summary no longer ends in "..".
+
+---
+
+## 2026-12-15 — A supervisor UI, iteration 1: watch a run, and control it
+
+**The owner's decisions** (15 Dec, from a brainstorm in another session; sketch in
+`notes/UI_catchup.html`):
+- **Who it's for:** the owner first, but consultant-ready: plain words on every screen, with file
+  names, diffs and logs one click away.
+- **Stack:** FastAPI, with a React front end (Vite, TypeScript).
+- **One process per run.** The UI starts `python -m t2pbi migrate|resume` and only reads run
+  folders, so closing it leaves a run going, and the graph stays the only runner.
+- **Two stop buttons:** "Pause at the next stop point" (through the `pause` node, losing nothing)
+  and "Stop now" (the process ends; crash recovery redoes the step on resume).
+- **First iteration: the monitor and the controls.** Steering (telling the agent what to work on)
+  is **parked** for its own session.
+- **The report:** the page view (Tableau beside Power BI, per round), and a button that opens a
+  copy of the latest round in Desktop, never the folder the run works in.
+- **Starting a run:** a short form now; the full setup wizard later (BACKLOG).
+
+**Is a run alive? A heartbeat, not a process id.** `control.Heartbeat` writes
+`.t2pbi/process.json` every 2 s, and the run counts as running while its beat is under 10 s old.
+- **Why not the pid:** Windows reuses pids, so a live pid doesn't prove it is our run, and
+  checking it would need psutil.
+- **What it tells apart:**
+  - a beat that has stopped is a run that was killed;
+  - an exit code with no checkpoint is a run that couldn't start, for example a missing
+    validator.
+
+**"Stop now" asks the run to stop itself.** The UI writes `.t2pbi/stop.request`. The run's
+heartbeat thread sees it and calls `_thread.interrupt_main()`, so the CLI goes through its Ctrl+C
+path:
+- Desktop is closed in `_run`'s `finally`, and the run exits with 130;
+- `recover` redoes the step on resume.
+
+The UI doesn't send a signal: a child started with `CREATE_NEW_PROCESS_GROUP` ignores Ctrl+C, and
+`CTRL_BREAK_EVENT` would skip that cleanup. `interrupt_main` only takes effect when the main
+thread runs Python again, so a call stuck in C (a socket read) delays it. That's why the UI waits
+30 s and then forces the stop:
+- it runs `taskkill /T /F` on the run's process;
+- it closes only the Desktop showing this run's project (`bridge.close_showing`, the check
+  `recover` makes).
+
+**"Pause" is one more reason at the existing gates.** No new route was added.
+`nodes._pause_due` = a run that can pause, AND either its budget is spent or a pause was asked
+(`.t2pbi/pause.request`). The `pause` node gives `"asked"` as the reason. It clears the request
+only after `interrupt()` returns: the node runs again on resume and must give the same answer.
+`migrate()` clears requests left from an earlier run in the same folder, and the CLI clears a
+request the run ended without using.
+
+**What the UI reads, the run writes:**
+- **`events.jsonl`:** the `RunRecorder` appends each step, model call, tool call and LLM failure
+  as it happens, with a session number; `resume` adds a session.
+- **One capture per round:** each round's page capture is kept as
+  `.refine/shots/round-<n>/<page>.png`, so the page view can move between rounds. Runs from before
+  this fall back to the latest capture.
+- **Display logic in Python:** the views are built in `ui/runs.py`, where pytest covers them,
+  and every node needs a plain name in `ui/words.py`.
+
+**Safety:**
+- the server listens on 127.0.0.1 and checks the Host header (DNS rebinding);
+- a POST needs the `X-T2PBI` header and our own Origin, so a web page can't start processes;
+- run ids are folder paths that must resolve inside the runs root.
+
+**Verified:**
+- offline tests for the control files, the gates, the recorder, the reader and the server
+  (`Popen` and Desktop faked);
+- the screens in headless Edge at 1280 and 720 px, over the Book1 run of 14 Dec and over offline
+  run folders (paused, cut off, couldn't start, finished).
+
+Not yet verified: a real run started, paused, stopped and resumed from the UI.
+
+**A trap for screenshots of the UI:**
+- `msedge --headless --screenshot` shoots at the load event, before the page's data arrives;
+- `--virtual-time-budget` never ends, because the live stream keeps the page busy;
+- what works: shoot through the DevTools protocol (`--remote-debugging-port`, wait,
+  `Page.captureScreenshot`).
+
+---
+
 ## 2026-12-14 — Verified on Book1 with GPT-sol: the layout stage, a crash, a budget pause
 
 The owner asked for a real test on Book1 within $3 before the branch goes up for review. The run

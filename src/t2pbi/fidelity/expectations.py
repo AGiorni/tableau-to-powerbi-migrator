@@ -94,6 +94,8 @@ class SheetExpectation:
     page: str | None = None
     # The static part of the title Tableau displays; dynamic inserts (filter values) may follow it.
     title: str | None = None
+    # The fields whose filter values Tableau inserts into the title ("State/Province").
+    title_fields: list[str] = field(default_factory=list)
     visual_types: list[str] = field(default_factory=list)
     roles: dict[str, list[FieldSpec]] = field(default_factory=dict)
     fields: list[FieldSpec] = field(default_factory=list)

@@ -34,7 +34,7 @@
       <connection class='federated'>
         <named-connections>
           <named-connection caption='sample_-_superstore' name='excel-direct.08tapii1vct8n91esenns0h8p3al'>
-            <connection class='excel-direct' cleaning='no' compat='no' dataRefreshTime='' filename='C:/Users/andrea.giorni/Downloads/sample_-_superstore.xls' interpretationMode='0' password='' server='' validate='no' workgroup-auth-mode='as-is' />
+            <connection class='excel-direct' cleaning='no' compat='no' dataRefreshTime='' filename='../Book1/data/sample_-_superstore.xls' interpretationMode='0' password='' server='' validate='no' workgroup-auth-mode='as-is' />
           </named-connection>
         </named-connections>
         <relation type='collection'>

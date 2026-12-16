@@ -97,6 +97,7 @@ def _worksheet(
         name=ws.name,
         kind="tooltip" if is_tooltip else "worksheet",
         title=ws.title or ws.name,
+        title_fields=list(ws.title_fields) if ws.title else [],
         fields=fields,
         sort=sort,
     )

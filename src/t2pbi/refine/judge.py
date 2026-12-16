@@ -215,6 +215,9 @@ def _same_text(shown: str | None, text: str) -> bool:
 
 def describe_visual(visual: Visual) -> str:
     title = f", '{visual.title}'" if visual.title else ""
+    if visual.title_measure:  # a title that follows the selection
+        title = f", '{visual.title} …'" if visual.title else ", a title"
+        title += f" from the measure '{visual.title_measure}'"
     return f"visual {visual.name} ({visual.visual_type}{title})"
 
 
@@ -531,7 +534,8 @@ def _checks_on(element: str, found: Element | None, kind: str, checks: list[str]
         mine = [c for c in checks if c.startswith(f"slicer[{name}")]
     if found is not None and found.visual is not None:  # the layout checks on its visual
         label = f"visual '{found.visual.sheet or found.visual.name}' "
-        mine += [c for c in checks if c.startswith((f"{LAYOUT_CHECK}{label}", f"{LAYOUT_LEFT_CHECK}{label}"))]
+        mine += [c for c in checks if c.startswith((f"{LAYOUT_CHECK}{label}", f"{LAYOUT_LEFT_CHECK}{label}"))
+                 or c == f"{LAYOUT_LEFT_CHECK}{label.rstrip()}"]  # the layout agent's: one per visual
     return mine
 
 

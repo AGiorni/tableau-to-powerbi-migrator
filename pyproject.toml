@@ -38,6 +38,13 @@ dev = [
 extract = [
     "tableauhyperapi>=0.0.26963",
 ]
+# The supervisor UI (t2pbi ui): a local web server; its React front end is built in ui/.
+ui = [
+    "fastapi>=0.110",
+    "uvicorn>=0.30",
+    "markdown-it-py>=3",  # the handover brief, shown as a page
+    "httpx>=0.27",  # FastAPI's TestClient, for the UI's tests
+]
 # Traces in a local Arize Phoenix (T2PBI_PHOENIX=true; scripts/phoenix_server.py).
 trace = [
     "arize-phoenix>=22",

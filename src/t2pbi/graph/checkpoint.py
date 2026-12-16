@@ -23,15 +23,13 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-# Where a run keeps what it needs to pause and resume: its checkpoints, its spending, its settings.
-RUN_DIR = ".t2pbi"
+from t2pbi.control import RUN_DIR, run_dir
+
+__all__ = ["CHECKPOINTS", "RUN_DIR", "THREAD_ID", "clear", "run_dir", "saver", "serializer", "state_types"]
+
 CHECKPOINTS = "checkpoints.sqlite"
 # One run per output folder, so one thread.
 THREAD_ID = "migration"
-
-
-def run_dir(out_dir: str | Path) -> Path:
-    return Path(out_dir) / RUN_DIR
 
 
 def state_types() -> set[type]:

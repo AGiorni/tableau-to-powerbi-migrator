@@ -77,11 +77,11 @@ def test_the_reference_is_the_first_pass_and_the_problems_are_rated_by_code_and_
     project = Project(pages=[page], measures={})
     assert reference_boxes(project) == {"viz::t": (0, 0, 268, 49)}
 
-    left = {left_key("viz", "Job Satisfaction", "needs-other-type"): (1, "a card would show the counts")}
+    left = {left_key("viz", "Job Satisfaction"): (1, "needs-other-type: a card would show the counts")}
     problems = {p.key: p for p in layout_problems(project, check_project(project), left)}
 
     hard = problems["viz::layout: visual 'Job Satisfaction' too-small"]
-    soft = problems["viz::layout-left: visual 'Job Satisfaction' needs-other-type"]
+    soft = problems["viz::layout-left: visual 'Job Satisfaction'"]
     assert (hard.source, hard.severity, hard.level, hard.soft) == (ProblemSource.LAYOUT, 2, "visual", False)
     assert (soft.severity, soft.level, soft.soft) == (2, "visual", True)  # S1 is code's: kept to S2-S4
 
@@ -89,7 +89,7 @@ def test_the_reference_is_the_first_pass_and_the_problems_are_rated_by_code_and_
 def test_layout_problems_are_measured_like_the_others_and_leftovers_carried_for_pages_not_looked_at():
     page = _page(_visual("t", "tableEx", (0, 0, 268, 49), sheet="J"))
     project = Project(pages=[page], measures={})
-    left = {left_key("viz", "J", "clipped"): (3, "the last column is cut")}
+    left = {left_key("viz", "J"): (3, "clipped: the last column is cut")}
     first, _ = reconcile([], layout_problems(project, check_project(project), left), ["layout"], round_no=0)
 
     # The next assessment: the table was made taller; the page wasn't looked at again by the agent.
@@ -98,4 +98,29 @@ def test_layout_problems_are_measured_like_the_others_and_leftovers_carried_for_
     after, outcome = reconcile(first, found, ["layout"], round_no=1, unmeasured=["viz::layout-left: "])
 
     assert outcome.resolved == ["viz::layout: visual 'J' too-small"]
-    assert {p.key: p.status for p in after}["viz::layout-left: visual 'J' clipped"] == "open"
+    assert {p.key: p.status for p in after}["viz::layout-left: visual 'J'"] == "open"
+
+
+def test_the_layout_agent_is_told_its_earlier_leftovers_and_the_pages_other_problems():
+    """Book1's extra rounds: its leftovers changed their word each look, and it re-filed the
+    judge's set-aside problems as its own. Its brief lists both, from the problem list."""
+
+    from t2pbi.graph.nodes import _layout_listed
+    from t2pbi.refine.problems import Problem
+
+    def problem(key, source, status="open", detail="d"):
+        return Problem(key=key, source=source, level="visual", severity=3, status=status, detail=detail, pages=["viz"])
+
+    problems = [
+        problem("viz::layout-left: visual 'Dates'", ProblemSource.LAYOUT, detail="clipped: the end date is cut"),
+        problem("viz::layout-left: visual 'Gone'", ProblemSource.LAYOUT, status="resolved"),
+        problem("viz::layout: visual 'Dates' too-small", ProblemSource.LAYOUT),  # in the brief as it fails now
+        problem("viz::judge: filter 'Order Date' filters", ProblemSource.JUDGE, status="parked",
+                detail="Power BI ends on 11/12/2026, Tableau on 30/12/2026"),
+        problem("other::judge: page layout", ProblemSource.JUDGE),
+    ]
+
+    assert _layout_listed(problems, "viz", left=True) == ["- S3 layout-left: visual 'Dates' (open): clipped: the end date is cut"]
+    assert _layout_listed(problems, "viz") == [
+        "- S3 judge: filter 'Order Date' filters (set aside): Power BI ends on 11/12/2026, Tableau on 30/12/2026"]
+

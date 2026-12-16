@@ -39,6 +39,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from t2pbi import control
 from t2pbi.config import load_azure_openai_config, load_budget, load_env_file, load_prices
 from t2pbi.desktop import missing_desktop
 from t2pbi.graph import MigrationContext, migrate, resume
@@ -144,13 +145,17 @@ def run_example(run_dir: Path, chat, action: dict | None = None) -> str:
         raise SystemExit("A budget needs the model's prices: set T2PBI_PRICE_* in .env.")
     with (run_dir / "live.log").open("a" if action else "w", encoding="utf-8") as log_file:
         live = LiveLog(stream=_Tee(sys.stderr, log_file), max_round_steps=MigrationContext.max_round_steps)
-        with RunRecorder() as recorder:
+        events = saved_run_dir(project_dir) / "events.jsonl"  # the live record the supervisor UI reads
+        if action is None:
+            events.unlink(missing_ok=True)
+        with control.Heartbeat(project_dir, "run_example") as heartbeat, RunRecorder(events=events) as recorder:
             context = MigrationContext(
                 chat_model=chat, refine=True, use_packaged_data=True,
                 reference_images=str(screenshots) if screenshots.is_dir() else None,
                 callbacks=(live, recorder), pausable=True, budget_meter=meter,
             )
             result = migrate(workbook, project_dir, context) if action is None else resume(project_dir, context, action)
+            heartbeat.exit_code = 3 if result.paused else 0
     started = datetime.fromisoformat(settings["started"])
 
     config = load_azure_openai_config()

@@ -1,9 +1,11 @@
 """docs/architecture.html draws the graph from a JSON spec; these tests keep it true to the code.
 
-The diagram is how the owner follows the architecture and reviews design choices, so it must not
-drift: the nodes and named routes are the graph's, every state field and setting is listed, each
-node's reads match the code and its writes cover what the code returns, and every file it names
-exists.
+The diagram is how the owner follows the architecture and reviews design choices, so its spec
+must not drift: the nodes and named routes are the graph's, every state field and setting is
+listed, each node's reads match the code and its writes cover what the code returns, and every
+file it names exists. The drawing itself is for reading at a glance (the owner, 2026-12-16): a node
+marked ``hidden`` isn't drawn, nor its routes, and a shortcut is drawn across it. A shortcut must
+stand for real routes.
 """
 
 from __future__ import annotations
@@ -38,6 +40,17 @@ def test_the_diagram_has_the_graphs_nodes_and_routes(spec):
     drawn = {(e["from"], e["to"], e.get("route")) for e in spec["edges"]}
     real = {(e.source, e.target, e.data if e.conditional else None) for e in graph.edges}
     assert drawn == real, f"missing from the diagram: {real - drawn}; not in the graph: {drawn - real}"
+
+
+def test_a_shortcut_stands_for_the_routes_across_a_node_left_out(spec):
+    nodes = {n["id"]: n for n in spec["nodes"]}
+    routes = {(e["from"], e["to"], e.get("route")) for e in spec["edges"]}
+    for cut in spec.get("shortcuts", []):
+        via = cut["via"]
+        assert nodes[via].get("hidden"), f"{cut}: {via} is drawn"
+        assert not nodes[cut["from"]].get("hidden") and not nodes[cut["to"]].get("hidden"), cut
+        assert any(a == cut["from"] and b == via and r == cut.get("route") for a, b, r in routes), cut
+        assert any(a == via and b == cut["to"] for a, b, _r in routes), cut
 
 
 def test_every_state_field_and_setting_is_described(spec):

@@ -96,6 +96,17 @@ def desktop_exe() -> Path | None:
     return exe if exe and exe.is_file() else None
 
 
+def desktop_installed() -> Path | None:
+    """Where Power BI Desktop is installed, either kind: :func:`desktop_exe`, or the classic (MSI)
+    install the bridge CLI finds by itself. None when it isn't."""
+
+    found = desktop_exe()
+    if found is not None or sys.platform != "win32":
+        return found
+    classic = Path(os.getenv("ProgramFiles", r"C:\Program Files")) / "Microsoft Power BI Desktop" / "bin" / "PBIDesktop.exe"
+    return classic if classic.is_file() else None
+
+
 def _run(*args: str, timeout: float = 120.0) -> dict:
     exe = find_node_tool(_CLI)
     if exe is None:
@@ -291,6 +302,48 @@ def close(pid: int) -> None:
         ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60, check=False
     )
     _LAUNCHED.discard(pid)
+
+
+def close_if_showing(pid: int, pbip: str | Path) -> bool:
+    """Close Desktop ``pid`` only if it has ``pbip`` open; whether it did. A process id alone is
+    never trusted: after a crash or a reboot it may be another program's (``nodes.recover``, the
+    supervisor UI's "Stop now")."""
+
+    try:
+        shown = (instance(pid) or {}).get("currentFilePath") or ""
+    except BridgeError:
+        shown = ""
+    if shown and same_file(shown, pbip):
+        close(pid)
+        return True
+    return False
+
+
+def instances() -> list[dict]:
+    """Every Desktop the bridge sees: each with its ``pid`` and ``currentFilePath``."""
+
+    return list(_run("status").get("instances", []))
+
+
+def showing(pbip: str | Path) -> list[int]:
+    """The pids of every Desktop that has ``pbip`` open (none if the bridge can't tell)."""
+
+    try:
+        found = instances()
+    except BridgeError:
+        return []
+    return [int(item["pid"]) for item in found
+            if item.get("pid") and item.get("currentFilePath") and same_file(item["currentFilePath"], pbip)]
+
+
+def close_showing(pbip: str | Path) -> list[int]:
+    """Close every Desktop that has ``pbip`` open (the supervisor UI's "Stop now": a run cut off
+    in the step that opened Desktop never saved its pid); the pids it closed."""
+
+    closed = showing(pbip)
+    for pid in closed:
+        close(pid)
+    return closed
 
 
 def close_all() -> None:

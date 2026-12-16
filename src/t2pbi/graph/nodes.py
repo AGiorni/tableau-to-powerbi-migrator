@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
 from langgraph.runtime import Runtime
 
+from t2pbi import control
 from t2pbi.desktop import bridge
 from t2pbi.desktop.look import PageLooker, page_fingerprint
 from t2pbi.desktop.refusal import DesktopRefusal, describe_refusal
@@ -35,7 +37,7 @@ from t2pbi.fidelity.derived import derive_expectations
 from t2pbi.fidelity.project import Page, Project
 from t2pbi.fidelity.references import match_screenshots
 from t2pbi.graph.state import MigrationContext, MigrationState, Pause
-from t2pbi.ingest import extracts, load_workbook
+from t2pbi.ingest import data_files, extracts, load_workbook
 from t2pbi.ir.powerbi_ir import PBIMeasure
 from t2pbi.ir.tableau_ir import strip_brackets
 from t2pbi.llm.events import report_progress, report_unusable
@@ -79,6 +81,7 @@ from t2pbi.refine.problems import (
     layout_problems,
     object_name,
     rank,
+    retryable,
 )
 from t2pbi.refine.problems import reconcile as reconcile_problems
 from t2pbi.refine.report_files import ReportFileError, ReportFiles
@@ -105,7 +108,8 @@ from t2pbi.validate.report_refs import check_report_references
 
 
 def ingest(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
-    """Read the .twb/.twbx and parse it into the Tableau IR.
+    """Read the .twb/.twbx and parse it into the Tableau IR, with its data files found on this
+    machine (``ingest/data_files.py``: beside the workbook, as Tableau looks for them).
 
     The graph's entry, so it also enforces what every run needs: a chat model. t2pbi has no
     no-LLM mode; tests and offline scoring pass ``t2pbi.llm.NoAnswerChat``. Refinement also needs
@@ -122,13 +126,17 @@ def ingest(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
         raise ValueError("Refinement needs the validators and Power BI Desktop: their evidence decides what is kept.")
     workbook = parse_workbook(load_workbook(state.input_path))
     report = MigrationReport()
-    if not runtime.context.use_packaged_data and extracts.packaged_extracts(workbook, state.input_path):
+    packaged = extracts.packaged_extracts(workbook, state.input_path)
+    if packaged and not runtime.context.use_packaged_data:
         report.add(
             IssueSeverity.INFO, "ingest", "extract",
             "The package also carries its data as a Tableau extract. The model keeps the workbook's "
             "own connections (the live source); for a preview with the packaged data instead, run "
             "with --use-packaged-data.",
         )
+    # A source whose packaged extract will be unpacked needn't be found: its data comes from there.
+    unpacking = packaged if runtime.context.use_packaged_data else {}
+    workbook = data_files.locate(workbook, state.input_path, report, skip=unpacking)
     return {"workbook": workbook, "issues": report.issues}
 
 
@@ -312,7 +320,8 @@ def stop_without_llm(state: MigrationState, runtime: Runtime[MigrationContext]) 
 
 def pause(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     """Pause the run: its budget is spent, or the LLM stopped answering (the owner's decisions,
-    2026-12-14). Everything done so far is saved (the checkpointer saved the state after the last
+    2026-12-14), or the user asked for a pause (``t2pbi.control``, from the supervisor UI:
+    2026-12-15). Everything done so far is saved (the checkpointer saved the state after the last
     step; the project's files are as that step left them), Desktop is closed, and the run waits
     for the user, with what it has cost so far.
 
@@ -328,7 +337,8 @@ def pause(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     - after the layout stage (the LLM lost): reopen Desktop and go on, or end.
 
     Runs again from the start when resumed (LangGraph's rule): what comes before ``interrupt``
-    must give the same answer twice.
+    must give the same answer twice. So a pause request is cleared only once the user has
+    answered.
     """
 
     from langgraph.types import interrupt
@@ -339,6 +349,8 @@ def pause(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
         reason, detail = "llm_lost", f"The LLM stopped answering: {context.llm_breaker.reason}."
     elif meter is not None and meter.exceeded:
         reason, detail = "budget", f"The run has spent its budget ({meter.spent:.2f} of {meter.budget:.2f} {meter.currency})."
+    elif control.pause_requested(state.out_dir):
+        reason, detail = "asked", "Paused at your request."
     else:  # resumed in a new process after the LLM stopped answering: its breaker is a new one
         reason, detail = "llm_lost", "The LLM stopped answering."
     resume_to, finish_to = _pause_points(state)
@@ -353,6 +365,7 @@ def pause(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     })
 
     answer = answer if isinstance(answer, dict) else {}
+    control.clear_pause_request(state.out_dir)  # answered: a request made before it is spent
     report = MigrationReport()
     update: dict = {"desktop_pid": None}
     if answer.get("action") == "finish":
@@ -414,20 +427,16 @@ def recover(state: MigrationState) -> dict:
     report = MigrationReport()
     closed = False
     if state.desktop_pid is not None and state.pbip_path is not None:
-        try:
-            shown = (bridge.instance(state.desktop_pid) or {}).get("currentFilePath") or ""
-        except bridge.BridgeError:
-            shown = ""
-        if shown and bridge.same_file(shown, state.pbip_path):
-            bridge.close(state.desktop_pid)
-            closed = True
+        closed = bridge.close_if_showing(state.desktop_pid, state.pbip_path)
     restored = None
-    if state.pbip_path is not None and state.files_at is not None:
+    interrupted = state.recover.interrupted
+    # extend_refine only adds a commit, and files_at is the end of the run before it: putting it
+    # back would undo the edits the user made after the run ended.
+    if state.pbip_path is not None and state.files_at is not None and interrupted != "extend_refine":
         workspace = Workspace(state.pbip_path)
         if workspace.exists:
             workspace.restore(state.files_at)
             restored = state.files_at
-    interrupted = state.recover.interrupted
     if interrupted in ("fix_layout", "assess", "judge_pages") and state.desktop_status == "open":
         resume_to = "sync_desktop"
     elif interrupted == "prepare_workspace" and state.desktop_status in ("open", "refused"):
@@ -444,6 +453,45 @@ def recover(state: MigrationState) -> dict:
         + f"it goes on with {resume_to}. The step's work before the stop is done again.",
     )
     return {"recover": done, "recoveries": [*state.recoveries, done], "desktop_pid": None, "issues": report.issues}
+
+
+def extend_refine(state: MigrationState) -> dict:
+    """More rounds for a run that had finished (``t2pbi resume --more-rounds N``; the owner's
+    request, 2026-12-15). The round limit was raised by whoever resumed it (the run's settings);
+    this takes the run back into refinement where it ended:
+
+    - Changes made to the project after the run ended (someone edited it in Desktop) are kept as
+      a commit of their own, before the agent's: the next assessment measures them with the rest.
+    - A run that ended because the LLM stopped answering gets a fresh attempt.
+    - From here the rounds work on the open problems first, then retry the ones set aside
+      (``plan_round``, ``route_rounds``); or, when the user picked problems for them, on those
+      only, the set-aside ones among them back in the queue with a fresh count.
+
+    Desktop is closed (the run closed it when it ended); the round reopens it after the agent.
+    Safe to run again: it only adds a commit, and ``recover`` leaves its files as they are."""
+
+    assert state.extend is not None and state.pbip_path is not None
+    report = MigrationReport()
+    workspace = Workspace(state.pbip_path)
+    kept = None
+    if workspace.exists and workspace.diff().strip():
+        kept = workspace.commit(f"Changes after round {state.round}, not the agent's")
+    picked = set(state.extend.problems)
+    # A picked problem set aside goes back in the queue with a fresh count (the owner's decision).
+    again = {p.key: p.model_copy(update={"status": "open", "attempts": 0,
+                                         "note": f"picked for more rounds (was set aside: {p.note})"})
+             for p in state.problems if p.key in picked and p.status == "parked"}
+    done = state.extend.model_copy(update={"pending": False, "kept": kept, "retried": list(again)})
+    works_on = (f"only on the {len(picked)} problem(s) picked" if picked
+                else "the open problems first, then the ones set aside")
+    report.add(
+        IssueSeverity.INFO, "refine", "run",
+        f"Refinement extended after round {state.round}: {done.rounds} more round(s), {works_on}."
+        + (f" The changes made after the run ended are kept as commit {kept}." if kept else ""),
+    )
+    return {"extend": done, "extensions": [*state.extensions, done], "llm_stopped": None, "desktop_pid": None,
+            "files_at": kept or state.files_at, "problems": [again.get(p.key, p) for p in state.problems],
+            "issues": report.issues}
 
 
 def assemble(state: MigrationState) -> dict:
@@ -755,6 +803,22 @@ def sync_desktop(state: MigrationState) -> dict:
             "desktop_stale": False, "issues": report.issues}
 
 
+def _layout_listed(problems: list[Problem], page: str, *, left: bool = False) -> list[str]:
+    """The page's problems not resolved, one line each, for the layout agent's brief: what it left
+    on earlier looks (``left``), else the others, from every source but the layout stage (its
+    checks are in the brief as they fail now). It records again what is still so of the first,
+    and doesn't record the second again: Book1's extra rounds had it re-file the judge's."""
+
+    lines = []
+    for p in problems:
+        if p.scope != page or p.status == "resolved":
+            continue
+        if p.check.startswith(LAYOUT_LEFT_CHECK) == left and (left or p.source is not ProblemSource.LAYOUT):
+            status = "set aside" if p.status == "parked" else "open"
+            lines.append(f"- S{p.severity} {p.check} ({status}): {p.detail[:300]}")
+    return lines
+
+
 def fix_layout(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
     """The layout stage (refine.layout_agent, DEVLOG 2026-12-09): on each page due (one with
     Tableau screenshots that changed since the stage last looked at it; every such page the first
@@ -810,6 +874,7 @@ def fix_layout(state: MigrationState, runtime: Runtime[MigrationContext]) -> dic
             tableau=tableau_facts(workbook, name), visuals=_layout_lines(page, counts, reference), failing=failing,
             references=[Path(r) for r in state.references.get(name, [])], first_look=first,
             look_labels={v.name: f"{describe(v)} ({v.name})" for v in page.visuals},
+            earlier=_layout_listed(state.problems, name, left=True), listed=_layout_listed(state.problems, name),
         )
         run = run_layout_agent(context.chat_model, session, brief, context.max_layout_steps)
         seen[name] = page_fingerprint(project_dir, page.name)
@@ -920,6 +985,17 @@ def assess(state: MigrationState, runtime: Runtime[MigrationContext]) -> dict:
             "load_times": load_times, "data_counts": data_counts, "issues": report.issues}
 
 
+def _keep_round_shot(capture: Path, keep: Path) -> None:
+    """Keep a copy of a round's capture for the supervisor UI. Losing it loses a picture, never the
+    round."""
+
+    try:
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(capture, keep)
+    except OSError:
+        pass
+
+
 def _capture_pages(
     state: MigrationState, runtime: Runtime[MigrationContext], project: Project, sheets: list,
     report: MigrationReport,
@@ -974,6 +1050,7 @@ def _capture_pages(
                 )
             shot = pictures.PageShot(page_id=page.name, path=str(capture.path), loading=capture.loading,
                                      own_desktop=capture.own_desktop)
+            _keep_round_shot(Path(capture.path), pictures.round_shot_path(work, state.round, page.name))
             why = pictures.judgeable(capture)
             if why is not None:
                 report.add(IssueSeverity.INFO, "refine", page.display_name,
@@ -1121,14 +1198,28 @@ def plan_round(state: MigrationState, runtime: Runtime[MigrationContext]) -> dic
     """The next round's problems: the most severe on the list, then the ones that reach more pages
     (refine.problems.rank). The agent decides how to group them."""
 
-    targets = rank(state.problems)[: runtime.context.round_size]
+    picked = _picked(state)
+    targets = [p for p in rank(state.problems) if not picked or p.key in picked][: runtime.context.round_size]
     round_no = state.round + 1
     report = MigrationReport()
+    update: dict = {}
+    if not targets and state.extensions and not picked:  # extended, no open problem left: retry those set aside
+        targets = retryable(state.problems)[: runtime.context.round_size]
+        again = {p.key: p.model_copy(update={"status": "open", "attempts": 0, "note": f"retried (was set aside: {p.note})"})
+                 for p in targets}
+        targets = list(again.values())
+        update["problems"] = [again.get(p.key, p) for p in state.problems]
+        latest = state.extensions[-1]
+        update["extensions"] = [*state.extensions[:-1],
+                                latest.model_copy(update={"retried": [*latest.retried, *again]})]
+        report.add(IssueSeverity.INFO, "refine", f"round {round_no}",
+                   f"Round {round_no}: no open problem left; retrying {len(targets)} set aside.")
     report.add(
         IssueSeverity.INFO, "refine", f"round {round_no}", f"Round {round_no}: {len(targets)} problem(s).",
         detail="; ".join(p.summary for p in targets),
     )
     return {
+        **update,
         "round": round_no,
         "round_targets": [p.key for p in targets],
         "agent_summary": "",
@@ -1384,7 +1475,12 @@ def write_handover(state: MigrationState) -> dict:
         desktop_status=state.desktop_status, problems=state.problems, rounds=state.rounds, ledger=rows,
         intents=state.intents, judge_scores=state.judge_scores, screenshots=set(state.references),
         final_round=state.final_round, issues=state.issues,
-        pauses=[f"{p.detail} {p.decision or 'undecided'}" for p in state.pauses],
+        pauses=[f"{p.detail.rstrip('. ')}; decided: {p.decision or 'nothing'}" for p in state.pauses],
+        extensions=[f"after round {e.after_round}: {e.rounds} more round(s) asked"
+                    + (f", only on the {len(e.problems)} problem(s) picked" if e.problems else "")
+                    + (f"; {len(e.retried)} problem(s) set aside retried" if e.retried else "")
+                    + (f"; the changes made after it ended kept as commit `{e.kept}`" if e.kept else "")
+                    for e in state.extensions],
     ))
     (project_dir / "handover.md").write_text(brief, encoding="utf-8")
     report = MigrationReport()
@@ -1459,7 +1555,8 @@ RoundRoute = Literal["round", "done", "llm_lost", "pause"]
 SyncRoute = Literal["layout", "measure", "lost"]
 LayoutRoute = Literal["layout", "measure"]
 AfterLayoutRoute = Literal["measure", "reopen", "llm_lost", "pause"]
-StartRoute = Literal["ingest", "recover"]
+StartRoute = Literal["ingest", "recover", "extend"]
+ExtendRoute = Literal["round", "done", "pause"]
 # Where a paused run goes on, or ends (``pause`` works it out from the state).
 PauseRoute = Literal["translate_expressions", "map_visuals", "assemble", "open_desktop", "close_desktop",
                      "plan_round", "sync_desktop", "finalize_refine"]
@@ -1480,7 +1577,7 @@ def route_after_expression_validation(state: MigrationState, runtime: Runtime[Mi
 
     if runtime.context.llm_breaker.reason is not None:
         return _lost(runtime)
-    if state.pending_expressions and _over_budget(runtime):
+    if state.pending_expressions and _pause_due(state, runtime):
         return "pause"
     return "repair" if state.pending_expressions else "done"
 
@@ -1528,7 +1625,7 @@ def route_refine(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
 
     if not (runtime.context.refine and state.desktop_status in ("open", "refused")):
         return "done"
-    return "pause" if _over_budget(runtime) else "refine"
+    return "pause" if _pause_due(state, runtime) else "refine"
 
 
 def route_rounds(state: MigrationState, runtime: Runtime[MigrationContext]) -> RoundRoute:
@@ -1541,9 +1638,36 @@ def route_rounds(state: MigrationState, runtime: Runtime[MigrationContext]) -> R
     context = runtime.context
     if context.llm_breaker.reason is not None:
         return _lost(runtime)
-    if state.desktop_status == "unavailable" or not rank(state.problems) or state.round >= context.max_rounds:
+    if state.desktop_status == "unavailable" or not _work_left(state) or state.round >= context.max_rounds:
         return "done"
-    return "pause" if _over_budget(runtime) else "round"
+    return "pause" if _pause_due(state, runtime) else "round"
+
+
+def route_after_extend(state: MigrationState, runtime: Runtime[MigrationContext]) -> ExtendRoute:
+    """After taking a finished run back into refinement: its next round, after a pause first if
+    its budget is spent (more can be added there); straight to its end if there is nothing to
+    work on (whoever extends it checks that first)."""
+
+    if not _work_left(state):
+        return "done"
+    return "pause" if _pause_due(state, runtime) else "round"
+
+
+def _work_left(state: MigrationState) -> bool:
+    """Problems the next round can take: open ones, and in a run extended after it finished,
+    the ones set aside that the agent could still work on; in an extension whose problems the
+    user picked, only the picks still open."""
+
+    picked = _picked(state)
+    if picked:
+        return any(p.key in picked for p in rank(state.problems))
+    return bool(rank(state.problems)) or (bool(state.extensions) and bool(retryable(state.problems)))
+
+
+def _picked(state: MigrationState) -> set[str]:
+    """The problems the user picked for the latest extension's rounds (none: the usual order)."""
+
+    return set(state.extensions[-1].problems) if state.extensions else set()
 
 
 def route_after_sync(state: MigrationState) -> SyncRoute:
@@ -1573,9 +1697,12 @@ def route_after_layout(state: MigrationState, runtime: Runtime[MigrationContext]
 
 
 def route_start(state: MigrationState) -> StartRoute:
-    """A new run starts with ``ingest``; a run cut off mid-step and resumed, with ``recover``."""
+    """A new run starts with ``ingest``; a run cut off mid-step and resumed, with ``recover``; a
+    finished run given more rounds, with ``extend_refine``."""
 
-    return "recover" if state.recover is not None and state.recover.pending else "ingest"
+    if state.recover is not None and state.recover.pending:
+        return "recover"
+    return "extend" if state.extend is not None and state.extend.pending else "ingest"
 
 
 def route_after_recover(state: MigrationState) -> str:
@@ -1599,9 +1726,12 @@ def _lost(runtime: Runtime[MigrationContext]) -> Literal["llm_lost", "pause"]:
     return "pause" if runtime.context.pausable else "llm_lost"
 
 
-def _over_budget(runtime: Runtime[MigrationContext]) -> bool:
-    """The run has spent its budget and can pause (checked only between steps: a round in
-    progress finishes)."""
+def _pause_due(state: MigrationState, runtime: Runtime[MigrationContext]) -> bool:
+    """The run can pause, and should: it has spent its budget, or the user asked for a pause
+    (``t2pbi.control``). Checked only between steps, at the pause points: a round in progress
+    finishes."""
 
+    if not runtime.context.pausable:
+        return False
     meter = runtime.context.budget_meter
-    return runtime.context.pausable and meter is not None and meter.exceeded
+    return (meter is not None and meter.exceeded) or control.pause_requested(state.out_dir)

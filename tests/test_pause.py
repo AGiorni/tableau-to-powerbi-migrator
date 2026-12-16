@@ -5,13 +5,17 @@ with all its work saved, and goes on, or ends, as the user decides."""
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 
+from t2pbi import control
 from t2pbi.config import Prices
 from t2pbi.graph import MigrationContext, migrate, nodes, resume
 from t2pbi.graph.state import MigrationState
@@ -91,6 +95,14 @@ def test_a_run_that_spends_its_budget_pauses_before_its_next_round_and_resumes(
     assert meter.budget == 5.5 and meter.spent == 2.0
     log = [i.message for i in done.report.issues if i.stage == "pause"]
     assert len(log) == 1 and "Decided: continue, +5.00 USD; the run goes on with plan_round" in log[0]
+    brief = (out / "handover.md").read_text(encoding="utf-8")
+    assert ("- **Paused 1 time(s):**\n  - The run has spent its budget (1.00 of 0.50 USD); decided: continue, +5.00 USD.\n"
+            in brief)
+    # Only the run's own steps are saved: the agent inside a round (a subgraph) isn't, or it would
+    # save its whole conversation after every call (1.15 GB for one Book1 run, 15 Dec).
+    with closing(sqlite3.connect(out / ".t2pbi" / "checkpoints.sqlite")) as db:
+        namespaces = {ns for (ns,) in db.execute("select distinct checkpoint_ns from checkpoints")}
+    assert namespaces == {""}
 
 
 def test_a_paused_run_told_to_finish_ends_on_its_latest_sound_round(
@@ -154,3 +166,66 @@ def test_where_a_paused_run_goes_on_and_where_it_ends():
     ]
     for state, expected in cases:
         assert nodes._pause_points(state) == expected
+
+
+class _AskForPauseIn(BaseCallbackHandler):
+    """The user asking for a pause (the supervisor UI's button) while a step runs: at the first
+    model call made in ``step``."""
+
+    def __init__(self, out, step: str) -> None:
+        self.out, self.step, self.asked = out, step, False
+
+    def on_chat_model_start(self, serialized, messages, *, metadata=None, **kwargs) -> None:
+        if not self.asked and ((metadata or {}).get("checkpoint_ns") or "").startswith(self.step):
+            self.asked = True
+            control.request_pause(self.out)
+
+
+def test_a_run_asked_to_pause_pauses_at_its_next_stop_point_and_loses_nothing(
+    book1_sheets_twb, tmp_path, monkeypatch, scripted_agent_chat, fake_desktop,
+):
+    """Asked during round 1 (supervisor UI, 2026-12-15): the round finishes, and the run pauses
+    before round 2, as a budget pause does. The request stays while it waits (the pause node runs
+    again on resume and must give the same answer); answered, it is spent, and round 2 runs."""
+
+    _no_validators(monkeypatch)
+    out = tmp_path / "out"
+    chat = scripted_agent_chat(scripts=[["NO CHANGE: round 1"], ["NO CHANGE: round 2"]])
+    context = MigrationContext(chat_model=chat, refine=True, max_rounds=2, round_size=1, max_translation_attempts=1,
+                               pausable=True, callbacks=(_AskForPauseIn(out, "fix_round"),))
+
+    paused = migrate(book1_sheets_twb, out, context)
+
+    assert paused.paused is not None and paused.paused["reason"] == "asked"
+    assert paused.paused["detail"] == "Paused at your request."
+    assert (paused.paused["resume_to"], paused.paused["finish_to"]) == ("plan_round", "finalize_refine")
+    assert len(chat.briefs) == 1 and control.pause_requested(out)
+
+    done = resume(out, context, {"action": "continue"})
+
+    assert done.paused is None and len(chat.briefs) == 2 and not control.pause_requested(out)
+
+
+def test_a_pause_is_due_when_asked_only_in_a_run_that_can_pause(tmp_path):
+    state = MigrationState(input_path="x", out_dir=str(tmp_path))
+    pausable = SimpleNamespace(context=SimpleNamespace(pausable=True, budget_meter=None))
+    not_pausable = SimpleNamespace(context=SimpleNamespace(pausable=False, budget_meter=None))
+
+    assert not nodes._pause_due(state, pausable)
+    control.request_pause(tmp_path)
+    assert nodes._pause_due(state, pausable) and not nodes._pause_due(state, not_pausable)
+    control.clear_pause_request(tmp_path)
+    assert not nodes._pause_due(state, pausable)
+
+
+def test_a_new_run_forgets_a_stop_or_pause_asked_of_an_earlier_one(superstore_twb, tmp_path):
+    out = tmp_path / "out"
+    control.request_pause(out)
+    control.request_stop(out)
+    context = MigrationContext(chat_model=NoAnswerChat(), max_translation_attempts=1, pausable=True,
+                               run_output_validation=False, use_desktop=False)
+
+    done = migrate(superstore_twb, out, context)
+
+    assert done.paused is None and not control.pause_requested(out)
+    assert not (out / ".t2pbi" / control.STOP_REQUEST).exists()

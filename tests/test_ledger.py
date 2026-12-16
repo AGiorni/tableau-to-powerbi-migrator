@@ -84,9 +84,11 @@ def test_a_layout_problem_names_its_visual_and_isnt_the_judges():
     rows = ledger([
         Problem(key="viz::layout: visual 'Job Satisfaction' overlap 'Age Group'", source=ProblemSource.LAYOUT,
                 level="visual", severity=3, pages=["viz"]),
+        Problem(key="viz::layout-left: visual 'Job Satisfaction'", source=ProblemSource.LAYOUT,
+                level="visual", severity=2, pages=["viz"], soft=True),
+        # A leftover keyed before 2026-12-15, its aspect in the key: a saved run still has them.
         Problem(key="viz::layout-left: visual 'Job Satisfaction' needs-other-type", source=ProblemSource.LAYOUT,
                 level="visual", severity=2, pages=["viz"], soft=True),
     ], [])
 
-    assert [(r["element"], r["source"], r["judge"]) for r in rows] == [
-        ("visual 'Job Satisfaction'", "layout", False), ("visual 'Job Satisfaction'", "layout", False)]
+    assert [(r["element"], r["source"], r["judge"]) for r in rows] == [("visual 'Job Satisfaction'", "layout", False)] * 3

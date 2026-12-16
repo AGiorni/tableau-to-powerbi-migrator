@@ -3,10 +3,10 @@
 `Book1.twb`: Tableau's Superstore sample, six sheets. The main test case — the only sample with
 real data, screenshots and a hand-written oracle (`expected.toml`).
 
-**Data.** The workbook reads `sample_-_superstore.xls` from an absolute path in the Downloads
-folder of the machine it was made on; the migrated model points at the same path. Rendering in
-Power BI Desktop (`scripts/fidelity.py --render`, `--refine`) needs that file there. Structural
-checks and the tests don't.
+**Data.** `data/sample_-_superstore.xls`, Tableau's public Superstore sample (fictional
+orders), committed so Book1 runs from a fresh clone. The workbook reads it by a path relative to
+itself (`data/sample_-_superstore.xls`), and the migration finds it there and gives the model its
+full path on this machine. `Book1_hidden.twb` reads the same file (`../Book1/data/...`).
 
 ## Screenshots
 

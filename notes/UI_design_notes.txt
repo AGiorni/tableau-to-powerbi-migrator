@@ -1,0 +1,20 @@
+for first iteration:
+### usability. 
+pipeline would be for running several migration at the same time to save time. 
+( the parallel run can be implemented later, for now one at a time is fine).
+A user should be able to easily assess while each migration is running, the progress state,
+ the progress speed, the cost so far ($ and time per sub process), the list of problems,
+ open the powerBI project and inspect the current state of the report, assess where the
+ agents are struggling to get things right ecc. 
+ So would be good to be able to visualise where the pipeline is at (which node, how many rounds ecc.)
+ the efforts used so far by each node.
+ the list of issues with all thheir info, comments by the agents, attempts number, 
+ page, visual ecc. 
+
+ Also a user should be   able to stop a migration, close the application and resume later.
+
+ Also it is probably worth it to include a human in the loop, for now just as a manual stop,
+ human input injection and resume, while the pipeline is running.
+
+ The human agent would interact with it as a supervisor that can easiy and quickly
+ assess progress and steer development if it gets stuck.

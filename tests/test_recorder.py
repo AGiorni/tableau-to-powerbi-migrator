@@ -165,3 +165,61 @@ def test_the_cost_estimate_needs_prices():
     assert cost(usage, None) is None and cost(usage, Prices()) is None
     assert cost(usage, Prices(input=2.0, cached_input=0.5, output=8.0)) == 0.6 * 2 + 0.4 * 0.5 + 0.1 * 8
     assert cost(usage, Prices(input=2.0, output=8.0)) == 1.0 * 2 + 0.1 * 8  # cached at the input price
+
+
+def test_the_record_is_written_as_it_happens_and_a_resumed_run_adds_a_session(tmp_path):
+    """The live event log the supervisor UI reads (2026-12-15): each step, call, tool call and
+    failure is a line as soon as it happens; a resumed run appends under the next session."""
+
+    import json
+
+    events = tmp_path / ".t2pbi" / "events.jsonl"
+    clock = Clock()
+
+    def lines() -> list[dict]:
+        return [json.loads(line) for line in events.read_text(encoding="utf-8").splitlines()]
+
+    with RunRecorder(clock, events=events) as recorder:
+        assert [e["kind"] for e in lines()] == ["session"]
+
+        def agent() -> None:
+            call, tool = uuid4(), uuid4()
+            recorder.on_chat_model_start({}, [], run_id=call, metadata={"checkpoint_ns": "fix_round:1"})
+            assert lines()[-1]["kind"] == "step"  # nothing for a call until it ends
+            clock.now += 2
+            recorder.on_llm_end(_answer(), run_id=call)
+            assert lines()[-1]["kind"] == "call" and lines()[-1]["usage"]["input"] == 1000
+            recorder.on_tool_start({"name": "write_file"}, "", run_id=tool, metadata={"checkpoint_ns": "fix_round:1"},
+                                   inputs={"path": "a.json", "content": "x" * 500})
+            recorder.on_tool_error(ValueError("no such file"), run_id=tool)
+
+        _step(recorder, clock, "fix_round", {"round": 1}, 5, agent)
+
+    first = lines()
+    assert [(e["kind"], e.get("state")) for e in first] == [
+        ("session", "start"), ("step", "start"), ("call", None), ("tool", None), ("step", "end"), ("session", "end")]
+    step_end, tool = first[4], first[3]
+    assert (step_end["step"], step_end["phase"], step_end["seconds"]) == ("fix_round", "round 1", 7.0)
+    assert tool["tool"] == "write_file" and tool["error"] == "ValueError: no such file" and len(tool["args"]) <= 160
+    assert {e["session"] for e in first} == {1} and all(e["at"] for e in first)
+
+    with RunRecorder(Clock(), events=events) as again:
+        again._fail("failed call", "judge_pages", "round 1", "Timeout")
+    added = lines()[len(first):]
+    assert {e["session"] for e in added} == {2}
+    assert added[1] == {**added[1], "kind": "failure", "failure": "failed call", "what": "Timeout"}
+
+
+def test_a_pause_is_recorded_as_a_step_that_paused(tmp_path):
+    import json
+
+    from langgraph.errors import GraphInterrupt
+
+    events = tmp_path / "events.jsonl"
+    recorder = RunRecorder(Clock(), events=events)
+    run = uuid4()
+    recorder.on_chain_start({}, {}, run_id=run, metadata={"langgraph_node": "pause"}, name="pause")
+    recorder.on_chain_error(GraphInterrupt(), run_id=run)
+
+    last = json.loads(events.read_text(encoding="utf-8").splitlines()[-1])
+    assert (last["step"], last["state"]) == ("pause", "paused") and "error" not in last

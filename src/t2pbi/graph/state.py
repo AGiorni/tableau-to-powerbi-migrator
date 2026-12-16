@@ -34,7 +34,7 @@ class Pause(BaseModel):
     """A run paused (``nodes.pause``): why, where it picks up, where it ends if told to finish,
     what it had spent, and what the user decided."""
 
-    reason: Literal["budget", "llm_lost"]
+    reason: Literal["budget", "llm_lost", "asked"]  # "asked": the user asked for a pause (t2pbi.control)
     detail: str
     resume_to: str  # the node the run continues with
     finish_to: str  # the node it ends through
@@ -53,6 +53,22 @@ class Recovery(BaseModel):
     resume_to: str = ""
     restored: str | None = None  # the files' snapshot put back
     closed_desktop: bool = False
+
+
+class Extension(BaseModel):
+    """More rounds for a run that had finished (``t2pbi resume --more-rounds N``; the owner's
+    request, 2026-12-15), taken up by ``nodes.extend_refine``: how many, after which round, and
+    the commit that kept the project's changes made after it ended (none if there were none)."""
+
+    rounds: int
+    after_round: int
+    pending: bool = True  # set by ``resume`` until ``extend_refine`` has run
+    kept: str | None = None
+    retried: list[str] = Field(default_factory=list)  # problems set aside that its rounds took up again
+    # The problems the user picked for its rounds: they work on these only, and end once none is
+    # open (the owner's decision, 2026-12-15). None picked: the open ones first, then the ones set
+    # aside.
+    problems: list[str] = Field(default_factory=list)
 
 
 class MigrationState(BaseModel):
@@ -176,6 +192,10 @@ class MigrationState(BaseModel):
     recover: Recovery | None = None
     recoveries: list[Recovery] = Field(default_factory=list)
     files_at: str | None = None
+    # extend_refine: more rounds asked of a run that had finished, the latest and every one. An
+    # extended run works on the open problems first, then retries the ones set aside.
+    extend: Extension | None = None
+    extensions: list[Extension] = Field(default_factory=list)
 
     # Every node may append; the reducer concatenates instead of overwriting.
     # stop_without_llm (first pass) or finalize_refine (refinement): why the run stopped, when the
