@@ -10,6 +10,7 @@
   table of format constraints Power BI Desktop enforces. Check it before changing anything in
   `emit/`; several of those constraints look arbitrary and are not.
 - **[BACKLOG.md](BACKLOG.md)** — open work and unresolved questions.
+- **[docs/usage.md](docs/usage.md)** — the user's reference: options, refinement, budgets, resuming.
 
 ## Keeping them current
 
@@ -32,6 +33,9 @@
 
   Look at the rendered page after a layout change (headless Edge: `msedge --headless=new
   --screenshot`).
+- The repo is public and **README.md** is its front page, for someone who has never seen it: what
+  t2pbi does, its limits, how to try it. Keep it short, and its diagram to the main steps (the
+  owner, 2026-12-16). A new option or behaviour goes in **docs/usage.md**.
 - Propose these updates as part of the change; don't wait to be asked.
 
 ## Architecture in one line
